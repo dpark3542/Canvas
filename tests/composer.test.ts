@@ -1,0 +1,64 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { promptImages, promptInput } from '../server/input.ts';
+import { locateQuote } from '../src/annotations.ts';
+import { conversationTurns, messageKey } from '../src/turns.ts';
+import type { Assistant, Message } from '../shared.ts';
+import { testPng as png } from './image.ts';
+const assistant: Assistant = { role: 'assistant', content: [], timestamp: 2, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+
+test('annotations-only prompts are real native text; empty prompts without annotations stay invalid', () => {
+  const note = { quote: 'A quoted <script> & a sentence.', comment: 'Please explain this.', source: 'Pi message · 5' };
+  const command = promptInput({ message: '', annotations: [note] });
+  assert.equal(command.type, 'prompt');
+  assert(command.message.includes(note.comment)); assert(command.message.includes(JSON.stringify(note.quote)));
+  assert.equal(promptInput({ message: 'hello' }).message, 'hello');
+  assert(promptInput({ message: 'More context', annotations: [note] }).message.startsWith('More context\n\n'));
+  assert.throws(() => promptInput({ message: '', images: [{ type: 'image', data: png, mimeType: 'image/png' }] }), /Missing message/);
+  assert.throws(() => promptInput({ message: '', annotations: [] }), /Missing message/);
+  assert.throws(() => promptInput({ message: '', annotations: [{ ...note, comment: ' ' }] }), /annotation/);
+  assert.throws(() => promptInput({ message: 'hi', annotations: Array(33).fill(note) }), /32/);
+  assert.throws(() => promptInput({ message: 'hi', annotations: [{ ...note, quote: 'x'.repeat(16001) }] }), /annotation/);
+});
+
+test('native prompt streaming modes are whitelisted without changing ordinary prompts', () => {
+  assert.deepEqual(promptInput({ message: 'Redirect', streamingBehavior: 'steer', id: 'ignored' }), { type: 'prompt', message: 'Redirect', streamingBehavior: 'steer' });
+  assert.equal(promptInput({ message: 'Later', streamingBehavior: 'followUp' }).streamingBehavior, 'followUp');
+  assert.deepEqual(promptInput({ message: 'Plain', streamingBehavior: 'invalid' }), { type: 'prompt', message: 'Plain' });
+});
+
+test('image inputs are bounded, format checked, and projected to native image fields only', () => {
+  const image = { type: 'image', data: png, mimeType: 'image/png', privateName: 'not sent', id: 'ui-only' };
+  assert.deepEqual(promptImages([image]), [{ type: 'image', data: png, mimeType: 'image/png' }]);
+  assert.throws(() => promptImages([{ ...image, mimeType: 'image/svg+xml' }]), /Invalid/);
+  assert.throws(() => promptImages([{ ...image, mimeType: 'image/jpeg' }]), /format/);
+  assert.throws(() => promptImages([{ ...image, data: '<html>' }]), /Invalid/);
+  assert.throws(() => promptImages([{ ...image, data: 'A'.repeat(12 * 1024 * 1024) }]), /limit/);
+  assert.throws(() => promptImages(Array(7).fill(image)), /6 images/);
+});
+
+test('quote anchors survive preceding text changes and disambiguate repeated text', () => {
+  const anchor = { start: 7, end: 11, quote: 'text', prefix: 'second ', suffix: ' here' };
+  assert.deepEqual(locateQuote('second text here', anchor), { start: 7, end: 11 });
+  assert.deepEqual(locateQuote('first text there; second text here', anchor), { start: 25, end: 29 });
+  assert.equal(locateQuote('The excerpt has changed.', anchor), undefined);
+  assert.equal(locateQuote('anything', { ...anchor, quote: '' }), undefined);
+});
+
+test('one work log per turn chooses only the latest active thought/tool and survives prepends', () => {
+  const user: Message = { role: 'user', content: 'hello', timestamp: 1 };
+  const first: Message = { ...assistant, content: [{ type: 'thinking', thinking: 'Earlier' }, { type: 'toolCall', id: 'read', name: 'read', arguments: {} }], stopReason: 'toolUse' };
+  const last: Message = { ...assistant, timestamp: 3, stopReason: 'pending', content: [{ type: 'thinking', thinking: 'Latest' }] };
+  const initial = conversationTurns([user, first, last], 0, {}, true, new Map());
+  assert.equal(initial.turns.length, 1); assert.equal(initial.turns[0].steps.length, 3);
+  assert.equal(initial.turns[0].active, `${messageKey(last, 2)}|0`);
+  const streamingAnswer: Message = { ...last, content: [...last.content, { type: 'text', text: 'Answer' }] };
+  assert.equal(conversationTurns([user, first, streamingAnswer], 0, {}, true, initial.membership).turns[0].active, undefined, 'Earlier reasoning closes when the answer begins.');
+  const ending = conversationTurns([user, first, { ...last, stopReason: 'stop' }], 0, {}, false, initial.membership);
+  assert.equal(ending.turns[0].active, undefined);
+  const recent = conversationTurns([first, last], 1, {}, false, new Map());
+  const prepended = conversationTurns([user, first, last], 0, {}, false, recent.membership);
+  assert.equal(prepended.turns[0].id, recent.turns[0].id, 'Loading the preceding prompt cannot reset disclosure state.');
+  const two = conversationTurns([user, first, { ...user, timestamp: 4 }, { ...last, timestamp: 5 }], 0, {}, true, new Map());
+  assert.equal(two.turns.length, 2); assert.equal(two.turns[0].active, undefined);
+});

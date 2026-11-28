@@ -45,7 +45,7 @@ const ignoredSelector = 'button,input,textarea,select,script,style,svg,math,[hid
 type Span = { node: Text; start: number; end: number };
 type DomText = { text: string; spans: Span[]; paragraphs: TextRange[]; blocks: TextRange[] };
 
-function domText(root: HTMLElement): DomText {
+export function domText(root: HTMLElement): DomText {
   const document = root.ownerDocument;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   const spans: Span[] = [];
@@ -71,7 +71,7 @@ function domText(root: HTMLElement): DomText {
   }
   return { text, spans, paragraphs: ranges(paragraphSelector), blocks: ranges(blockSelector) };
 }
-function offsetAt(spans: Span[], node: Node, offset: number): number {
+export function offsetAt(spans: Span[], node: Node, offset: number): number {
   for (const span of spans) {
     if (span.node === node) return span.start + offset;
     const range = span.node.ownerDocument.createRange(); range.selectNodeContents(span.node);
@@ -84,7 +84,7 @@ function offsetAt(spans: Span[], node: Node, offset: number): number {
   }
   return spans.at(-1)?.end ?? 0;
 }
-function pointAt(spans: Span[], offset: number, end: boolean): [Node, number] {
+export function pointAt(spans: Span[], offset: number, end: boolean): [Node, number] {
   for (let i = 0; i < spans.length; i++) {
     const span = spans[i];
     if (offset < span.start) {

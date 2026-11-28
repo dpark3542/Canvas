@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { VERSION, type RpcCommand, type RpcExtensionUIResponse } from '@earendil-works/pi-coding-agent';
 import { Agent, Conflict } from './agent.ts';
 import { MetadataStore, Sessions, validatePreferences } from './sessions.ts';
+import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
 function dirnameOf(url: string) { return fileURLToPath(new URL('.', url)); }
@@ -34,13 +35,13 @@ function json(res: ServerResponse, status: number, value: unknown) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(value));
 }
-async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function body(req: IncomingMessage, limit = 1024 * 1024): Promise<Record<string, unknown>> {
   if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw new Error('Expected application/json.');
   const chunks: Buffer[] = [];
   let length = 0;
   for await (const chunk of req) {
     length += chunk.length;
-    if (length > 1024 * 1024) throw new Error('Request exceeds 1 MiB.');
+    if (length > limit) throw new Error(`Request exceeds ${limit / 1024 / 1024} MiB.`);
     chunks.push(chunk);
   }
   const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -55,7 +56,7 @@ export function controlCommand(value: unknown): RpcCommand {
   if (!value || typeof value !== 'object') throw new Error('Invalid command.');
   const c = value as Record<string, unknown>;
   switch (c.type) {
-    case 'prompt': return { type: 'prompt', message: text(c.message, 'message') };
+    case 'prompt': return promptInput(c);
     case 'abort': case 'get_available_models': case 'get_available_thinking_levels': case 'get_commands': return { type: c.type };
     case 'set_model': return { type: 'set_model', provider: text(c.provider, 'provider'), modelId: text(c.modelId, 'modelId') };
     case 'set_thinking_level':
@@ -128,12 +129,14 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           return;
         }
         if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
-        const input = await body(req);
+        const input = await body(req, path === '/api/command' ? PROMPT_REQUEST_BYTES : path === '/api/rewrite' ? 2 * 1024 * 1024 : undefined);
         switch (path) {
           case '/api/new': return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory') }));
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'session path') }));
           case '/api/history': return json(res, 200, agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
+          case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement'), input.toolCallId === undefined ? undefined : text(input.toolCallId, 'tool call id')));
+          case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'session path'), input.completed as number));
           case '/api/dialog': await agent.respond(dialogResponse(input)); return json(res, 200, {});
           case '/api/rename': await agent.rename(text(input.path, 'session path'), text(input.name, 'name')); return json(res, 200, {});
           case '/api/ui': {
@@ -174,6 +177,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       const closed = new Promise<void>((done, fail) => server.close(error => error ? fail(error) : done()));
       for (const client of clients) client.end();
       await agent.stop();
+      await metadata.flush();
       await vite?.close();
       server.closeIdleConnections();
       await closed;

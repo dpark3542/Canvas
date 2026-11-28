@@ -17,6 +17,8 @@ test('all agent APIs require launch authentication and same-origin mutation head
   assert.equal((await fetch(app.url + '/api/bootstrap')).status, 401);
   assert.equal((await post('/api/new', trusted, { cwd: directory })).status, 401);
   assert.equal((await post('/api/history', trusted, { sessionId: 'x', before: 'x:1' })).status, 401);
+  assert.equal((await post('/api/rewrite', trusted, { sessionId: 'x', revision: 'x', position: 0, text: 'not authorized' })).status, 401);
+  assert.equal((await post('/api/read', trusted, { path: '/not-authorized', completed: 1 })).status, 401);
   assert.equal((await post('/api/connect', trusted)).status, 403);
   const connected = await post('/api/connect', { ...trusted, Authorization: `Bearer ${app.token}` });
   assert.equal(connected.status, 200);
@@ -42,8 +44,9 @@ test('all agent APIs require launch authentication and same-origin mutation head
   assert.equal(html.headers.get('referrer-policy'), 'no-referrer');
 });
 test('command validation strips unrelated fields; secret comparison handles unequal lengths', () => {
-  assert.deepEqual(controlCommand({ type: 'prompt', message: 'hi', id: 'injected-id', images: 'bad', streamingBehavior: 'bad' }), { type: 'prompt', message: 'hi' });
+  assert.deepEqual(controlCommand({ type: 'prompt', message: 'hi', id: 'injected-id', streamingBehavior: 'bad' }), { type: 'prompt', message: 'hi' });
   assert.throws(() => controlCommand({ type: 'prompt', message: [] }), /Missing message/);
+  assert.throws(() => controlCommand({ type: 'prompt', message: 'hi', images: 'bad' }), /images/);
   assert.throws(() => controlCommand({ type: 'set_thinking_level', level: 'invented' }), /Invalid thinking/);
   assert.throws(() => controlCommand({ type: 'switch_session', sessionPath: '/unvalidated' }), /Unsupported/);
   assert(sameSecret('abc', 'abc'));

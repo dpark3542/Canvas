@@ -73,7 +73,7 @@ test('native Pi: HTTP/SSE create, stream, tools, abort, cross-cwd switch and CLI
   assert(!JSON.stringify(first).includes('should-not-cross-HTTP'));
   const available = await command<{ models: Record<string, unknown>[] }>('get_available_models');
   assert(available.models.length);
-  assert.deepEqual(Object.keys(available.models[0]).sort(), ['id', 'name', 'provider']);
+  assert.deepEqual(Object.keys(available.models[0]).sort(), ['id', 'input', 'name', 'provider']);
   const model = await command('set_model', { provider: 'canvas-test', modelId: 'fixture' });
   assert(!JSON.stringify(model).includes('should-not-cross-HTTP'));
   await command('prompt', { message: 'use-tool' });

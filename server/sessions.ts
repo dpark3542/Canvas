@@ -6,7 +6,8 @@ import {
   getAgentDir, SessionManager, SettingsManager, sessionEntryToContextMessages,
   type SessionEntry, type RpcSessionState,
 } from '@earendil-works/pi-coding-agent';
-import type { Message, Metadata, Preferences, SessionItem } from '../shared.ts';
+import type { Folder, Message, Metadata, Preferences, SessionItem } from '../shared.ts';
+import { UNSORTED, unsortedFolder } from '../folders.ts';
 
 export function expandPath(path: string, cwd = process.cwd()): string {
   return resolve(cwd, path === '~' ? homedir() : path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : path);
@@ -18,22 +19,34 @@ export function validatePreferences(input: unknown): Preferences {
   if (!Array.isArray(p.groups) || typeof p.sidebarCollapsed !== 'boolean' || typeof p.ungroupedCollapsed !== 'boolean' ||
       !p.sessionGroups || typeof p.sessionGroups !== 'object' || Array.isArray(p.sessionGroups)) throw new Error('Invalid sidebar preferences.');
   const ids = new Set<string>();
-  const groups = p.groups.map(folder => {
+  if (p.groups.length > 500) throw new Error('Too many folders.');
+  const groups: Folder[] = p.groups.map(folder => {
     if (!folder || typeof folder.id !== 'string' || !folder.id || ids.has(folder.id) ||
-        typeof folder.name !== 'string' || !folder.name.trim() || typeof folder.collapsed !== 'boolean') throw new Error('Invalid or duplicate folder.');
+        typeof folder.name !== 'string' || !folder.name.trim() || folder.name.length > 200 || typeof folder.collapsed !== 'boolean' ||
+        (folder.parentId !== undefined && (typeof folder.parentId !== 'string' || !folder.parentId))) throw new Error('Invalid or duplicate folder.');
     ids.add(folder.id);
-    return { id: folder.id, name: folder.name.trim(), collapsed: folder.collapsed };
+    return { id: folder.id, name: folder.name.trim(), collapsed: folder.collapsed, ...(folder.parentId ? { parentId: folder.parentId } : {}) };
   });
+  if (!ids.has(UNSORTED)) { groups.push(unsortedFolder(p.ungroupedCollapsed)); ids.add(UNSORTED); }
+  const byId = new Map(groups.map(f => [f.id, f]));
+  for (const folder of groups) {
+    const seen = new Set([folder.id]);
+    let parent = folder.parentId;
+    while (parent) {
+      if (!byId.has(parent) || seen.has(parent) || seen.size > 32) throw new Error('Invalid folder hierarchy.');
+      seen.add(parent); parent = byId.get(parent)!.parentId;
+    }
+  }
   const sessionGroups = Object.fromEntries(Object.entries(p.sessionGroups).map(([path, id]) => {
     if (!path || typeof id !== 'string' || !ids.has(id)) throw new Error('Unknown session folder.');
     return [path, id];
   }));
-  return { groups, sessionGroups, sidebarCollapsed: p.sidebarCollapsed, ungroupedCollapsed: p.ungroupedCollapsed };
+  return { groups, sessionGroups, sidebarCollapsed: p.sidebarCollapsed, ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
 export class MetadataStore {
   private value: Metadata = {
-    version: 1, groups: [], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [],
+    version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {},
   };
   private writes: Promise<unknown> = Promise.resolve();
   path: string;
@@ -44,16 +57,19 @@ export class MetadataStore {
       const stored = JSON.parse(await readFile(this.path, 'utf8')) as Metadata;
       if (stored.version !== 1 || !Array.isArray(stored.sessionDirs) || stored.sessionDirs.some(p => typeof p !== 'string') ||
           (stored.lastSession !== undefined && typeof stored.lastSession !== 'string')) throw new Error('Unsupported UI metadata.');
-      this.value = { ...validatePreferences(stored), version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs };
+      const activity = stored.sessionActivity ?? {};
+      if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(a => !a || !Number.isSafeInteger(a.completed) || !Number.isSafeInteger(a.read) || a.read < 0 || a.completed < 0)) throw new Error('Invalid session activity.');
+      this.value = { ...validatePreferences(stored), version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
     }
   }
   get(): Metadata { return structuredClone(this.value); }
+  async flush() { await this.writes; }
   update(change: (value: Metadata) => Metadata): Promise<Metadata> {
     const operation = this.writes.then(async () => {
-      const next = change(this.get());
-      validatePreferences(next);
+      const changed = change(this.get());
+      const next = { ...changed, ...validatePreferences(changed) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;
       await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
@@ -131,11 +147,13 @@ export class Sessions {
 
 // Let Pi traverse the active branch. Display raw history, including pre-compaction messages;
 // context edits must not rewrite the human-visible transcript.
-export function historyMessages(cwd: string, state: RpcSessionState, entries: SessionEntry[], leafId: string | null): Message[] {
+export function historyMessages(cwd: string, state: Pick<RpcSessionState, 'sessionId'>, entries: SessionEntry[], leafId: string | null): Message[] {
   const manager = SessionManager.inMemory(cwd, undefined, [{
     type: 'session', version: 3, id: state.sessionId, cwd, timestamp: new Date().toISOString(),
   }, ...entries]);
   if (leafId === null) manager.resetLeaf();
   else manager.branch(leafId);
-  return manager.getBranch().flatMap(sessionEntryToContextMessages);
+  const branch = manager.getBranch();
+  const edited = new Set(branch.flatMap(entry => entry.type === 'custom' && entry.customType === 'canvas.rewrite' && entry.data && typeof entry.data === 'object' && 'replacementId' in entry.data ? [String(entry.data.replacementId)] : []));
+  return branch.flatMap(entry => sessionEntryToContextMessages(entry).map(message => ({ ...message, entryId: entry.id, ...(edited.has(entry.id) ? { edited: true } : {}) })));
 }

@@ -1,0 +1,53 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { resolve, join } from 'node:path';
+import { UNSORTED, dropFolder, folderAncestors, folderLabel, orderedFolders, relocateFolder, removeFolder } from '../folders.ts';
+import { MetadataStore, validatePreferences } from '../server/sessions.ts';
+import type { Folder } from '../shared.ts';
+const preferences = { groups: [] as Folder[], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false };
+const groups: Folder[] = [{ id: 'a', name: 'A', collapsed: false }, { id: 'b', name: 'B', collapsed: false }, { id: 'c', name: 'C', collapsed: false, parentId: 'a' }, { id: UNSORTED, name: 'Unsorted', collapsed: false }];
+
+test('folder reordering, nesting, top-level moves and removal retain descendants', () => {
+  assert.deepEqual(orderedFolders(groups).map(f => f.id), ['a', 'c', 'b', UNSORTED]);
+  assert.deepEqual(orderedFolders(dropFolder(groups, 'b', 'a', 'before')).map(f => f.id), ['b', 'a', 'c', UNSORTED]);
+  const nested = dropFolder(groups, 'b', 'c', 'inside');
+  assert.equal(nested.find(f => f.id === 'b')!.parentId, 'c');
+  assert.deepEqual(folderAncestors(nested, 'b'), ['c', 'a']);
+  assert.equal(folderLabel(nested, 'b'), 'A / C / B');
+  assert.equal(dropFolder(nested, 'a', 'b', 'inside'), nested, 'A parent cannot move into its descendant.');
+  assert.equal(dropFolder(nested, 'a', 'a', 'before'), nested);
+  assert.equal(relocateFolder(nested, 'a', 'unknown'), nested);
+  const removed = removeFolder(nested, 'c');
+  assert.equal(removed.find(f => f.id === 'b')!.parentId, 'a');
+  assert(!removed.some(f => f.id === 'c'));
+  assert.deepEqual(orderedFolders(removeFolder(groups, 'a')).map(f => f.id), ['c', 'b', UNSORTED], 'Promoted children keep the removed parent’s sibling position.');
+  assert.equal(removeFolder(groups, 'missing'), groups);
+  assert.equal(removeFolder(nested, UNSORTED), nested, 'The automatic destination cannot disappear.');
+  assert.equal(relocateFolder(nested, 'b').find(f => f.id === 'b')!.parentId, undefined);
+  assert.equal(dropFolder(groups, UNSORTED, 'a', 'before')[0].id, UNSORTED, 'Unsorted is a real, reorderable folder.');
+});
+
+test('folder hierarchy validation rejects cycles, missing parents and invalid values', () => {
+  assert.equal(validatePreferences(preferences).groups[0].id, UNSORTED);
+  assert.throws(() => validatePreferences({ ...preferences, groups: [{ ...groups[0], parentId: 'missing' }] }), /hierarchy/);
+  assert.throws(() => validatePreferences({ ...preferences, groups: [{ ...groups[0], parentId: 'a' }] }), /hierarchy/);
+  assert.throws(() => validatePreferences({ ...preferences, groups: [{ ...groups[0], parentId: 'b' }, { ...groups[1], parentId: 'a' }] }), /hierarchy/);
+  assert.throws(() => validatePreferences({ ...preferences, groups: [{ ...groups[0], parentId: null }] }), /Invalid/);
+});
+
+test('legacy v1 Unfiled collapse/assignments migrate without changing storage keys; hierarchy and receipts persist', async t => {
+  await mkdir(resolve('.cache'), { recursive: true });
+  const directory = await mkdtemp(resolve('.cache/folders-')); t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'ui.json');
+  await writeFile(path, JSON.stringify({ ...preferences, version: 1, sessionDirs: ['/native'], groups: [groups[0]], sessionGroups: { '/chat': 'a' }, ungroupedCollapsed: true }));
+  const store = new MetadataStore(path); await store.load();
+  assert.equal(store.get().groups.find(f => f.id === UNSORTED)!.collapsed, true);
+  assert.equal(store.get().sessionGroups['/chat'], 'a');
+  await store.update(m => ({ ...m, groups: [...m.groups, { id: 'nested', name: 'Nested', collapsed: false, parentId: 'a' }], sessionActivity: { '/chat': { completed: 200, read: 100 } } }));
+  const loaded = new MetadataStore(path); await loaded.load();
+  assert.deepEqual(loaded.get(), store.get());
+  assert.equal(loaded.get().version, 1);
+  assert.equal(loaded.get().groups.find(f => f.id === 'nested')!.parentId, 'a');
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).ungroupedCollapsed, true);
+});

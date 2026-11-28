@@ -1,31 +1,33 @@
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import type { Transcript } from '../shared.ts';
-import { toolArguments, toolDuration, toolPresentation, toolPreview, toolState } from './activity.ts';
+import { toolArguments, toolDuration, toolPresentation, toolState } from './activity.ts';
 import { Icon } from './Icon.tsx';
 
 export function ToolOutput({ content }: { content: unknown }) {
   if (!Array.isArray(content)) return null;
   return content.map((block, index) => {
     if (block?.type === 'text') return <pre className="tool-output" key={index}>{block.text}</pre>;
-    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <img key={index} className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Pi attachment" />;
+    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <img key={index} className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Pi attachment" loading="lazy" decoding="async" />;
     return null;
   });
 }
 
-// Keep the native keyboard/disclosure behavior; expensive bodies stay unmounted.
-// Exploration groups keep only their cheap, independently lazy child headers mounted.
 type DisclosureProps = Omit<ComponentPropsWithoutRef<'details'>, 'children' | 'open' | 'onToggle'> & {
-  summary: ReactNode; children: () => ReactNode; initialOpen?: boolean; keepMounted?: boolean;
+  summary: ReactNode; children: () => ReactNode; initialOpen?: boolean; autoOpen?: boolean; keepMounted?: boolean; suspended?: boolean; onInspect?: () => void;
 };
-export function Disclosure({ summary, children, initialOpen = false, keepMounted = false, ...props }: DisclosureProps) {
-  const [open, setOpen] = useState(initialOpen);
-  return <details {...props} open={open} data-markdown-block onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{summary}</summary>{(open || keepMounted) && children()}
-  </details>;
+export function Disclosure({ summary, children, initialOpen = false, autoOpen, keepMounted = false, suspended = false, onInspect, ...props }: DisclosureProps) {
+  const [manual, setManual] = useState<boolean>();
+  const open = manual ?? autoOpen ?? initialOpen;
+  return <details {...props} open={open} data-markdown-block onToggle={event => {
+    if (event.currentTarget.open === open) return;
+    setManual(event.currentTarget.open);
+    if (event.currentTarget.open) onInspect?.();
+  }}><summary>{summary}</summary>{!suspended && (open || keepMounted) && children()}</details>;
 }
 
-export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [] }: {
+export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], sourceKey, activeId, visible = true, showAll = false, onInspect, onRewriteResult }: {
   id: string; name: string; args: unknown; raw?: string; tools: Transcript['tools']; busy: boolean; ancestors?: string[];
+  sourceKey?: string; activeId?: string; visible?: boolean; showAll?: boolean; onInspect?: () => void; onRewriteResult?: (id: string, text: string) => void;
 }) {
   const execution = tools[id];
   const actual = toolArguments(args, execution);
@@ -33,11 +35,12 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [] }: 
   const presentation = toolPresentation(name, actual, state);
   const duration = toolDuration(execution?.durationMs);
   const children = Object.entries(tools).filter(([childId, child]) => child.parentToolCallId === id && childId !== id && !ancestors.includes(childId));
-  const preview = presentation.kind === 'command' || state === 'error' ? toolPreview(execution?.result?.content) : '';
-  return <div className="tool-activity">
-    <Disclosure className={`tool-block ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state}
+  const autoOpen = activeId === id || !!activeId?.startsWith(id + '/');
+  const missingArguments = execution?.record && execution.record.arguments === undefined && actual === undefined;
+  return <div className="tool-activity" hidden={!visible} data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}` : undefined}>
+    <Disclosure className={`tool-block ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
       summary={<>
-        <span className="tool-symbol"><Icon name={presentation.icon} size={15} /></span>
+        <span className="tool-symbol"><Icon name={presentation.icon} size={16} /></span>
         <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
         {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{presentation.hint}</span>}
         {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
@@ -46,16 +49,17 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [] }: 
       </>}>
       {() => <div className="tool-body">
         <div className="tool-section-label">{name} · Arguments</div>
-        <pre className="tool-arguments">{raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(actual, null, 2)}</pre>
+        {missingArguments ? <p className="tool-history-note">Arguments not retained by Pi{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p> : <pre className="tool-arguments" data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|arguments` : undefined}>{raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(actual, null, 2)}</pre>}
         {execution?.result && <>
-          <div className="tool-section-label">{execution.running && busy ? 'Live output' : 'Output'}</div>
-          <ToolOutput content={execution.result.content} />
+          <div className="tool-section-label">{execution.result.edited ? 'Edited output' : execution.running && busy ? 'Live output' : 'Output'}</div>
+          <div data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|output` : undefined}><ToolOutput content={execution.result.content} /></div>
           {!execution.result.content.length && <p className="tool-empty-output">No output</p>}
+          {!ancestors.length && onRewriteResult && <button type="button" className="rewrite-tool" data-selection-ignore onClick={() => onRewriteResult(id, execution.result!.content.filter(b => b.type === 'text').map(b => b.text).join('\n\n'))}><Icon name="edit" size={14} />Rewrite tool output</button>}
         </>}
-        {execution?.result?.details !== undefined && <Disclosure className="tool-details" summary={<><span>Result details</span><span className="disclosure-chevron"><Icon name="chevron" size={11} /></span></>}>{() => <pre>{JSON.stringify(execution.result!.details, null, 2)}</pre>}</Disclosure>}
-        {children.length > 0 && <div className="nested-tools">{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} />)}</div>}
+        {!execution?.result && execution?.record && <div className="tool-history-note"><p>Pi retained only this nested call’s metadata, not its full output.</p>{execution.record.error && <pre data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|error` : undefined}>{execution.record.error}</pre>}</div>}
+        {execution?.result?.details !== undefined && <Disclosure className="tool-details" summary={<><span>Result details</span><span className="disclosure-chevron"><Icon name="chevron" size={11} /></span></>} onInspect={onInspect}>{() => <pre>{JSON.stringify(execution.result!.details, null, 2)}</pre>}</Disclosure>}
+        {children.length > 0 && <div className="nested-tools">{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} activeId={activeId} visible={showAll || activeId === childId || !!activeId?.startsWith(childId + '/')} showAll={showAll} onInspect={onInspect} />)}</div>}
       </div>}
     </Disclosure>
-    {preview && <pre className={`tool-preview ${state === 'error' ? 'preview-error' : ''}`} aria-label="Output preview">{preview}</pre>}
   </div>;
 }

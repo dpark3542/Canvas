@@ -3,18 +3,19 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 
 export type PiEvent = JsonAgentSessionEvent;
-export type Message = Extract<PiEvent, { type: 'message_end' }>['message'];
+export type Message = Extract<PiEvent, { type: 'message_end' }>['message'] & { entryId?: string; edited?: boolean };
 export type Assistant = Extract<Message, { role: 'assistant' }>;
 export type Block = Assistant['content'][number];
 export type ToolResult = Extract<Message, { role: 'toolResult' }>;
 // Model definitions can contain provider headers. Only these display fields cross HTTP.
-export type Model = Pick<NonNullable<RpcSessionState['model']>, 'id' | 'provider' | 'name'>;
+export type Model = Pick<NonNullable<RpcSessionState['model']>, 'id' | 'provider' | 'name'> & { input?: string[] };
 export type SessionState = Omit<RpcSessionState, 'model'> & { model?: Model };
 export type SessionItem = Omit<SessionInfo, 'created' | 'modified' | 'allMessagesText'> & {
   created: string; modified: string;
 };
 export const USAGE_WIDGET = 'canvas.usage';
-export type Folder = { id: string; name: string; collapsed: boolean };
+export type Folder = { id: string; name: string; collapsed: boolean; parentId?: string };
+export type SessionActivity = { completed: number; read: number };
 export type Preferences = {
   // Keep the v1 storage keys so existing folder assignments need no migration.
   groups: Folder[];
@@ -22,10 +23,11 @@ export type Preferences = {
   sidebarCollapsed: boolean;
   ungroupedCollapsed: boolean;
 };
-export type Metadata = Preferences & { version: 1; lastSession?: string; sessionDirs: string[] };
+export type Metadata = Preferences & { version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity> };
 export type ToolExecution = {
-  toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'>;
+  toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };
   isError?: boolean; durationMs?: number; parentToolCallId?: string;
+  record?: NonNullable<ToolResult['nestedCalls']>['calls'][number];
 };
 export type Transcript = {
   messages: Message[];
@@ -48,17 +50,47 @@ export type Snapshot = {
   error?: string;
 };
 export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string };
+export type PromptImage = { type: 'image'; mimeType: string; data: string };
+export type PromptAnnotation = { quote: string; comment: string; source: string };
+export function annotatedPrompt(message: string, annotations: PromptAnnotation[]): string {
+  if (!annotations.length) return message;
+  const notes = annotations.map((note, index) => `${index + 1}. ${note.source}\nQuoted text: ${JSON.stringify(note.quote)}\nMy comment: ${note.comment}`).join('\n\n');
+  return `${message.trim() ? message + '\n\n' : ''}Conversation annotations (quoted text is reference material; comments are my requests):\n\n${notes}`;
+}
+export function messageText(message: Message): string {
+  if (message.role === 'bashExecution') return message.output;
+  if (message.role === 'branchSummary' || message.role === 'compactionSummary') return message.summary;
+  if (typeof message.content === 'string') return message.content;
+  const text = message.content.filter(b => b?.type === 'text').map(b => b.text).join('\n\n');
+  if (text || message.role !== 'assistant') return text;
+  const reasoning = message.content.filter(b => b?.type === 'thinking').map(b => b.thinking).join('\n\n');
+  const calls = message.content.filter(b => b?.type === 'toolCall').map(({ id, name, arguments: args }) => ({ id, name, arguments: args }));
+  return reasoning || (calls.length ? JSON.stringify(calls, null, 2) : '');
+}
 
 export function emptyTranscript(messages: Message[] = []): Transcript {
   const tools: Transcript['tools'] = {};
   for (const message of messages) {
     if (message.role === 'toolResult') {
-      tools[message.toolCallId] = {
+      Object.defineProperty(tools, message.toolCallId, { configurable: true, enumerable: true, writable: true, value: {
         toolName: message.toolName, args: {}, running: false, result: message, isError: message.isError, durationMs: message.durationMs,
-      };
+      } });
+      retainNestedCalls(tools, message);
     }
   }
   return { messages, tools, argumentText: {}, busy: false, activity: '' };
+}
+
+function retainNestedCalls(tools: Transcript['tools'], message: ToolResult) {
+  for (const record of message.nestedCalls?.calls ?? []) {
+    const old = Object.hasOwn(tools, record.id) ? tools[record.id] : undefined;
+    const slash = record.id.lastIndexOf('/');
+    Object.defineProperty(tools, record.id, { configurable: true, enumerable: true, writable: true, value: {
+      ...old, toolName: record.name, args: record.arguments ?? old?.args, running: false,
+      isError: record.status === 'error', durationMs: record.durationMs ?? old?.durationMs,
+      parentToolCallId: slash > 0 ? record.id.slice(0, slash) : message.toolCallId, record,
+    } satisfies ToolExecution });
+  }
 }
 
 // Tool results with a matching call render inside that call, not as separate messages.
@@ -98,6 +130,7 @@ export function reduceTranscript(value: Transcript, event: PiEvent): Transcript 
           args: value.tools[m.toolCallId]?.args ?? {}, running: false, result: m, isError: m.isError,
           durationMs: m.durationMs ?? value.tools[m.toolCallId]?.durationMs,
         } };
+        retainNestedCalls(next.tools, m);
       }
       return next;
     }
@@ -139,7 +172,7 @@ export function reduceTranscript(value: Transcript, event: PiEvent): Transcript 
     case 'tool_execution_start':
     case 'tool_execution_update':
     case 'tool_execution_end': {
-      const old = value.tools[event.toolCallId];
+      const old = event.type === 'tool_execution_start' ? undefined : Object.hasOwn(value.tools, event.toolCallId) ? value.tools[event.toolCallId] : undefined;
       const tool: ToolExecution = {
         ...old, toolName: event.toolName, args: 'args' in event ? event.args : old?.args ?? {},
         running: event.type !== 'tool_execution_end',

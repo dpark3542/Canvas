@@ -7,9 +7,10 @@ const kinds: Record<string, Kind> = { read: 'read', grep: 'search', find: 'searc
 export function toolKind(name: string): Kind { return Object.hasOwn(kinds, name) ? kinds[name] : 'other'; }
 export function toolState(execution: ToolExecution | undefined, busy: boolean): ToolState {
   // A settled/aborted run must not leave a stale execution looking animated forever.
+  if (execution?.record?.status === 'unfinished') return 'incomplete';
   if (execution?.running) return busy ? 'running' : 'incomplete';
   if (execution?.isError) return 'error';
-  if (execution?.result) return 'complete';
+  if (execution?.result || execution?.record?.status === 'ok') return 'complete';
   return busy ? 'pending' : 'incomplete';
 }
 export function toolArguments(args: unknown, execution?: ToolExecution) {

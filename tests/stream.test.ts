@@ -71,6 +71,28 @@ test('native tool durations survive history projection and authoritative result 
   assert.equal(emptyTranscript([legacy]).tools.timed.durationMs, undefined);
   assert.equal(reduceTranscript(updated, { type: 'message_end', message: legacy }).tools.timed.durationMs, 1234);
 });
+test('native nested-call records restore status/arguments without inventing missing output', () => {
+  const message = { role: 'toolResult' as const, toolCallId: 'root', toolName: 'fixture', content: [{ type: 'text' as const, text: 'Done' }], isError: false, timestamp: 3,
+    nestedCalls: { complete: false, calls: [
+      { id: 'root/1', name: 'read', arguments: { path: 'a' }, status: 'ok' as const, durationMs: 4 },
+      { id: 'root/2', name: 'read', status: 'error' as const, error: 'Missing file', argumentsBytes: 20000 },
+      { id: 'root/3', name: 'bash', status: 'unfinished' as const },
+    ] },
+  };
+  const history = emptyTranscript([message]);
+  assert.equal(history.tools['root/1'].parentToolCallId, 'root');
+  assert.deepEqual(history.tools['root/1'].args, { path: 'a' });
+  assert.equal(history.tools['root/1'].result, undefined);
+  assert.equal(history.tools['root/2'].record?.error, 'Missing file');
+  assert.equal(history.tools['root/2'].isError, true);
+  assert.equal(history.tools['root/3'].running, false);
+  const live = emptyTranscript(); live.tools['root/1'] = { toolName: 'read', args: { path: 'a' }, running: false, result: { content: [{ type: 'text', text: 'Live output' }], details: {} }, parentToolCallId: 'root' };
+  const merged = reduceTranscript(live, { type: 'message_end', message });
+  assert.deepEqual(merged.tools['root/1'].result?.content, [{ type: 'text', text: 'Live output' }]);
+  const reused = reduceTranscript(merged, { type: 'tool_execution_start', toolCallId: 'root/3', toolName: 'bash', args: { command: 'new call' }, parentToolCallId: 'root' });
+  assert.equal(reused.tools['root/3'].record, undefined);
+  assert(reused.tools['root/3'].running);
+});
 test('parallel tool events correlate by call id; final results win over partial output', () => {
   let transcript = emptyTranscript();
   const apply = (event: PiEvent) => { transcript = reduceTranscript(transcript, event); };

@@ -70,7 +70,17 @@ export async function createFixture() {
   await mkdir(join(agentDir, 'extensions'));
   await writeFile(join(agentDir, 'extensions', 'fixture.ts'), `import { Type } from '@earendil-works/pi-ai';
   export default function(pi) {
-    let veto = false;
+    let veto = false, vetoFork = false;
+    pi.on('session_start', (event, ctx) => { if (process.env.CANVAS_FIXTURE_FORK_EDITOR && event.reason === 'fork') { delete process.env.CANVAS_FIXTURE_FORK_EDITOR; ctx.ui.setEditorText('Native fork draft.'); } });
+    pi.registerCommand('fork-editor', { handler: async () => { process.env.CANVAS_FIXTURE_FORK_EDITOR = '1'; } });
+    pi.on('input', async (event, ctx) => {
+      if (event.text.includes('preflight-held')) {
+        ctx.ui.setStatus('fixture-preflight', 'Preparing fixture input');
+        await new Promise(done => setTimeout(done, 1000));
+        ctx.ui.setStatus('fixture-preflight', undefined);
+      }
+      return { action: 'continue' };
+    });
     pi.registerTool({
       name: 'fixture_nested', label: 'Nested fixture', description: 'Exercise native nested parallel tools', parameters: Type.Object({}),
       reachesTools: () => 'all',
@@ -94,15 +104,21 @@ export async function createFixture() {
       ctx.ui.setWidget('canvas.usage', ['5 hr 12.5% used · Reset 8:00 PM', 'Week 48.2% used · Reset Fri 8:00 PM', 'Reset Nov 30, 8:00 PM']);
     }});
     pi.registerCommand('veto', { handler: async () => { veto = true; } });
+    pi.registerCommand('veto-fork', { handler: async () => { vetoFork = true; } });
+    pi.on('session_before_fork', () => { if (vetoFork) { vetoFork = false; return { cancel: true }; } });
     pi.on('session_before_switch', () => { if (veto) { veto = false; return { cancel: true }; } });
   }`);
   const timers = new Set<ReturnType<typeof setInterval>>();
   const toolGates = new Set<string>();
+  const thinkingReleases = new Set<() => void>();
+  const thinkingUpdates = new Set<(text: string) => void>();
+  const requests: Record<string, unknown>[] = [];
   let calls = 0;
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    requests.push(body);
     const messages = body.messages as { role: string; content?: unknown }[];
     const user = messages.findLast(m => m.role === 'user');
     const prompt = typeof user?.content === 'string' ? user.content : JSON.stringify(user?.content);
@@ -114,6 +130,14 @@ export async function createFixture() {
     })}\n\n`);
     const finish = (reason = 'stop') => { send({}, reason); res.end('data: [DONE]\n\n'); };
     send({ role: 'assistant' });
+    if (prompt.includes('thinking-live')) {
+      send({ reasoning_content: 'The latest thought is visible while I am working. ' });
+      const update = (text: string) => send({ reasoning_content: text });
+      const release = () => { thinkingReleases.delete(release); thinkingUpdates.delete(update); send({ content: 'Finished thinking.' }); finish(); };
+      thinkingReleases.add(release); thinkingUpdates.add(update);
+      res.on('close', () => { thinkingReleases.delete(release); thinkingUpdates.delete(update); });
+      return;
+    }
     if (/activity-tools|activity-abort|nested-tools/.test(prompt) && messages.at(-1)?.role !== 'tool') {
       const tools: { name: string; args: unknown }[] = [];
       if (prompt.includes('nested-tools')) tools.push({ name: 'fixture_nested', args: {} });
@@ -150,14 +174,17 @@ export async function createFixture() {
   const port = (server.address() as { port: number }).port;
   await writeFile(join(agentDir, 'models.json'), JSON.stringify({ providers: { 'canvas-test': {
     baseUrl: `http://127.0.0.1:${port}/v1`, api: 'openai-completions', apiKey: 'local-fixture',
-    models: [{ id: 'fixture', name: 'Local test model', reasoning: true, input: ['text'], contextWindow: 100000, maxTokens: 4096, headers: { 'X-Fixture-Secret': 'should-not-cross-HTTP' } }],
+    models: [
+      { id: 'fixture', name: 'Local test model', reasoning: true, input: ['text', 'image'], contextWindow: 100000, maxTokens: 4096, headers: { 'X-Fixture-Secret': 'should-not-cross-HTTP' } },
+      { id: 'fixture-text', name: 'Text-only test model', reasoning: true, input: ['text'], contextWindow: 100000, maxTokens: 4096 },
+    ],
   } } }));
   await writeFile(join(agentDir, 'settings.json'), JSON.stringify({
     defaultProvider: 'canvas-test', defaultModel: 'fixture', defaultThinkingLevel: 'low', enableAnalytics: false,
     compaction: { enabled: false },
   }));
   return {
-    root, agentDir, cwd, otherCwd, env: { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
+    root, agentDir, cwd, otherCwd, requests, extendThought(text: string) { for (const update of thinkingUpdates) update(text); }, releaseThoughts() { for (const release of [...thinkingReleases]) release(); }, env: { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
     async releaseTools() { await Promise.all([...toolGates].map(path => writeFile(path, 'released'))); toolGates.clear(); },
     async close() {
       for (const timer of timers) clearInterval(timer);

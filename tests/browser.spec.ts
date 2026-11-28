@@ -55,10 +55,9 @@ test('Codex-like UI: native stream, rendering, folders, extensions, usage, recon
   expect(await page.evaluate(() => (window as unknown as { canvasInjected?: boolean }).canvasInjected)).toBeUndefined();
   await expect(page.locator('.thinking > .markdown')).toHaveCount(0);
   await expect(page.locator('.tool-body')).toHaveCount(0);
+  await page.locator('.work-log-toggle').first().click();
   await page.locator('.thinking > summary').first().click();
   await expect(page.getByText('Checking the local session.', { exact: false }).first()).toBeVisible();
-  const exploration = page.locator('.activity-group').first();
-  if (await exploration.getAttribute('open') === null) await exploration.locator(':scope > summary').click();
   await page.locator('.tool-block > summary').filter({ hasText: 'Read' }).first().click();
   await expect(page.getByText('native-tool-result', { exact: false }).first()).toBeVisible();
 
@@ -80,7 +79,7 @@ test('Codex-like UI: native stream, rendering, folders, extensions, usage, recon
   expect(app.agent.view.state!.sessionId).toBe(currentId);
   // The native select remains available for keyboard/non-drag workflows.
   await page.getByLabel('Options for Proof of concept', { exact: true }).click();
-  await page.getByRole('combobox', { name: 'Folder for Proof of concept' }).selectOption({ label: 'Unfiled' });
+  await page.getByRole('combobox', { name: 'Folder for Proof of concept' }).selectOption({ label: 'Unsorted' });
   await expect(folder.locator('.session-row')).toHaveCount(0);
   await folderToggle.click();
   await page.locator('.session-row').filter({ hasText: 'Proof of concept' }).dragTo(folderToggle);
@@ -160,13 +159,14 @@ test('compact tool activity keeps live identities, raw details, errors and manua
   await expect(command).toHaveAttribute('data-tool-state', 'running');
   await expect(command.locator('.tool-label')).toHaveText('Running');
   await expect(command.locator('.tool-label')).toHaveCSS('animation-name', 'activity-shimmer');
-  await expect(page.locator('.tool-preview').last()).toHaveText('reading configuration\nrunning tests\nwaiting for release');
-  await expect(page.locator('.tool-body')).toHaveCount(0);
-  const group = page.locator('.activity-group');
-  await expect(group.locator('.activity-count')).toHaveText('3 files');
-  await expect(group.locator('.activity-error')).toHaveText('1 failed');
-  if (await group.getAttribute('open') === null) await group.locator(':scope > summary').click();
-  const calls = group.locator('.tool-block');
+  await expect(command.locator('.tool-output')).toContainText('waiting for release');
+  await expect(page.locator('.tool-body')).toHaveCount(1);
+  const group = page.locator('.work-log-toggle');
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  await expect(group.locator('.work-log-count')).toHaveText('5 steps');
+  await expect(group.locator('.work-log-error')).toHaveText('1 failed');
+  await group.click();
+  const calls = page.locator('.tool-block').filter({ has: page.locator('.tool-hint:not(.command-hint)') });
   await expect(calls).toHaveCount(3);
   await expect(calls.nth(0).locator('.tool-hint')).toHaveText('hello.txt');
   await expect(calls.nth(1).locator('.tool-hint')).toHaveText('guide.md');
@@ -174,31 +174,31 @@ test('compact tool activity keeps live identities, raw details, errors and manua
   await expect(calls.nth(2).locator('.tool-label')).toHaveText('Read failed');
   await calls.first().locator(':scope > summary').click();
   await expect(calls.first().locator('.tool-output')).toContainText('native-tool-result');
-  await group.locator(':scope > summary').click();
-  await command.locator(':scope > summary').click();
+  await group.click();
+  await expect(calls.first()).not.toBeVisible();
   await expect(command.locator('.tool-arguments')).toContainText('printf');
   await expect(command.locator('.tool-output')).toContainText('waiting for release');
-  await expect(page.locator('.tool-preview').last()).toBeHidden();
+  await expect(page.locator('.tool-preview')).toHaveCount(0);
   const retained = await command.evaluate(node => {
     (window as unknown as { retainedTool: Element }).retainedTool = node;
     const text = node.querySelector('.tool-arguments')!.firstChild!;
     window.getSelection()!.setBaseAndExtent(text, 0, text, 8);
     return window.getSelection()!.toString();
   });
+  await expect(page.getByRole('button', { name: 'Annotate selected text' })).toBeVisible();
   await fixture.releaseTools();
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
   await expect(command).toHaveAttribute('data-tool-state', 'complete');
   await expect(command.locator('.tool-label')).toHaveText('Ran');
   await expect(command.locator('.tool-label')).toHaveCSS('animation-name', 'none');
   await expect(command).toHaveAttribute('open', '');
-  await expect(group).not.toHaveAttribute('open', '');
+  await expect(group).toHaveAttribute('aria-expanded', 'true');
   expect(await command.evaluate(node => node === (window as unknown as { retainedTool: Element }).retainedTool)).toBe(true);
   expect(await page.evaluate(() => window.getSelection()!.toString())).toBe(retained);
-  await group.locator(':scope > summary').click();
   await expect(calls.first()).toHaveAttribute('open', '');
-  await calls.first().locator(':scope > summary').click();
-  await command.locator(':scope > summary').click();
-  await expect(page.locator('.tool-preview').last()).toHaveText('running tests\nwaiting for release\nchecks passed');
+  await group.click();
+  await expect(page.locator('.tool-body')).toHaveCount(0);
+  await expect(page.locator('.thinking > .markdown')).toHaveCount(0);
   await page.screenshot({ path: '.reference/canvas-tool-activity.png', fullPage: true, animations: 'disabled' });
   expect(errors).toEqual([]);
 });
@@ -211,6 +211,7 @@ test('nested parallel calls stay correlated and disclose independently across re
   const parent = page.locator('.tool-block').filter({ has: page.locator('.tool-hint', { hasText: 'fixture_nested' }) });
   await expect(parent.locator(':scope > summary')).toContainText('2 sub-tools');
   await expect(page.locator('.nested-tools')).toHaveCount(0);
+  await page.locator('.work-log-toggle').click();
   await parent.locator(':scope > summary').focus();
   await page.keyboard.press('Enter');
   const children = parent.locator('.nested-tools .tool-block');
@@ -225,6 +226,7 @@ test('nested parallel calls stay correlated and disclose independently across re
   await page.reload();
   await expect(parent.locator(':scope > summary')).toContainText('2 sub-tools');
   await expect(page.locator('.tool-body')).toHaveCount(0);
+  await page.locator('.work-log-toggle').click();
   await parent.locator(':scope > summary').click();
   await expect(children).toHaveCount(2);
   expect(await children.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-id')))).toEqual(ids);
@@ -286,7 +288,7 @@ test('an unfinished historical call does not start running again with a newer tu
 test('new chats center the composer; model controls and title actions follow the Codex layout', async ({ page }) => {
   await connect(page);
   await createChat(page, fixture.cwd);
-  await expect(page.locator('.activity')).toBeEmpty();
+  await expect(page.locator('.composer .activity, .composer .activity-shimmer, .composer-hint')).toHaveCount(0);
   const heading = (await page.getByRole('heading', { name: 'What will you build?' }).boundingBox())!;
   const composer = (await page.locator('.composer').boundingBox())!;
   const model = (await page.getByRole('combobox', { name: 'Model', exact: true }).boundingBox())!;
@@ -391,8 +393,8 @@ test('recent history first; prepending preserves viewport, selection, disclosure
   expect(requests.length).toBe(0);
   await expect(page.getByText('History prompt 0', { exact: true })).toHaveCount(0);
   await expect(page.locator('.thinking > .markdown')).toHaveCount(0);
-  const exploration = page.locator('.activity-group').last();
-  await exploration.locator(':scope > summary').click();
+  const exploration = page.locator('.work-log-toggle').last();
+  await exploration.click();
   const disclosure = page.locator('.tool-block').last();
   await disclosure.locator(':scope > summary').click();
   await expect(disclosure.locator('.tool-output')).toHaveText('History tool output 79');
@@ -415,7 +417,7 @@ test('recent history first; prepending preserves viewport, selection, disclosure
   }, retained.y)).toBeLessThan(2);
   expect(await page.evaluate(() => window.getSelection()!.toString())).toBe(retained.selected);
   await expect(disclosure).toHaveAttribute('open', '');
-  await expect(exploration).toHaveAttribute('open', '');
+  await expect(exploration).toHaveAttribute('aria-expanded', 'true');
   expect(requests.length).toBe(1);
   await page.keyboard.press('Alt+Shift+ArrowUp');
   expect(await page.evaluate(() => window.getSelection()!.toString())).toContain('Saved reply number 66.');
