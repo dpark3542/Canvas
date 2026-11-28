@@ -33,8 +33,10 @@ test('native branch edits, fork vetoes, image/annotation input and durable read 
   const original = await readFile(originalPath, 'utf8');
   let snapshot = app.agent.snapshot();
   const answerPosition = visibleMessages(app.agent.view.transcript.messages).findLastIndex(m => m.role === 'assistant');
-  const vetoed = await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: answerPosition, text: 'Must be vetoed' }, 409);
+  const vetoed = await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: 0, text: 'Must be vetoed' }, 409);
   assert.match(vetoed.error, /extension cancelled/);
+  const blockedAssistant = await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: answerPosition, text: 'Must not edit Pi' }, 400);
+  assert.match(blockedAssistant.error, /Only your messages/);
   assert.equal(app.agent.view.state!.sessionFile, originalPath);
   assert.equal(await readFile(originalPath, 'utf8'), original);
 
@@ -47,23 +49,18 @@ test('native branch edits, fork vetoes, image/annotation input and durable read 
   assert(SessionManager.open(userBranch).buildSessionContext().messages.some(m => m.role === 'user' && JSON.stringify(m.content).includes('Edited prompt')));
   assert.equal(await readFile(originalPath, 'utf8'), original);
   const userBranchBytes = await readFile(userBranch, 'utf8');
-  const beforeCalls = fixture.requests.length;
   snapshot = app.agent.snapshot();
   const responsePosition = visibleMessages(app.agent.view.transcript.messages).findLastIndex(m => m.role === 'assistant');
-  await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: responsePosition, text: 'Your revised reply.' });
-  const replyBranch = app.agent.view.state!.sessionFile!;
-  assert.notEqual(replyBranch, userBranch);
-  assert.equal(fixture.requests.length, beforeCalls, 'Editing an assistant response cannot invent another inference.');
+  const blockedReply = await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: responsePosition, text: 'Your revised reply.' }, 400);
+  assert.match(blockedReply.error, /Only your messages/);
+  assert.equal(app.agent.view.state!.sessionFile, userBranch);
   assert.equal(await readFile(userBranch, 'utf8'), userBranchBytes);
-  assert(app.agent.view.transcript.messages.some(m => m.edited && m.role === 'assistant'));
-  await prompt('Continue with this edit.'); await wait(() => !app.agent.view.transcript.busy);
-  assert(JSON.stringify(fixture.requests.at(-1)).includes('Your revised reply.'));
 
   await request('/api/open', { path: originalPath });
   snapshot = app.agent.snapshot();
   const owner = visibleMessages(app.agent.view.transcript.messages).findIndex(m => m.role === 'assistant' && m.content.some(b => b.type === 'toolCall'));
-  await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: owner, toolCallId: 'read-fixture', text: 'Manually corrected tool output' });
-  assert(JSON.stringify(app.agent.view.transcript.tools['read-fixture'].result).includes('Manually corrected tool output'));
+  const blockedTool = await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: owner, toolCallId: 'read-fixture', text: 'Manually corrected tool output' }, 400);
+  assert.match(blockedTool.error, /Only your messages/);
   assert.equal(await readFile(originalPath, 'utf8'), original);
 
   await request('/api/new', { cwd: fixture.cwd });

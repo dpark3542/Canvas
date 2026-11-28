@@ -10,6 +10,7 @@ import { Annotations } from './Annotations.tsx';
 import type { Annotation } from './annotations.ts';
 import { conversationTurns, messageKey, type Turn } from './turns.ts';
 import { Icon } from './Icon.tsx';
+import { CopyButton } from './CopyButton.tsx';
 
 const mermaidConfig = { securityLevel: 'strict' as const, startOnLoad: false, fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif' };
 const plugins = { code, math: createMathPlugin({ singleDollarTextMath: true }), mermaid: createMermaidPlugin({ config: mermaidConfig }) };
@@ -17,7 +18,7 @@ const mermaidOptions = { config: mermaidConfig };
 export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
   return <Streamdown className="markdown" plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={false} lineNumbers={false} skipHtml>{text}</Streamdown>;
 });
-export type RewriteRequest = { position: number; text: string; userMessage: boolean; toolCallId?: string };
+export type RewriteRequest = { position: number; text: string };
 const noAnnotations: Annotation[] = [];
 
 const MessageView = memo(function MessageView({ message, position, tools, argumentText, turn, expanded, pins, busy, canRewrite, onExpand, onInspect, onRewrite }: {
@@ -28,9 +29,9 @@ const MessageView = memo(function MessageView({ message, position, tools, argume
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Pi' : message.role;
   const streaming = busy && message.role === 'assistant' && message.stopReason === 'pending';
   const header = turn.steps[0]?.key.split('|')[0] === key;
-  const failures = header ? Object.entries(tools).filter(([id, tool]) => tool.isError && turn.callIds.some(root => id === root || id.startsWith(root + '/'))).length : 0;
   const stepKeys = new Set(turn.steps.map(step => step.key));
   const disclosed = expanded || turn.steps.some(step => pins.has(step.key));
+  const finalText = message.role === 'assistant' ? message.content.filter((block, index) => block?.type === 'text' && !stepKeys.has(`${key}|${index}`)).map(block => block.type === 'text' ? block.text : '').join('\n\n') : '';
   const show = (index: number) => !stepKeys.has(`${key}|${index}`) || expanded || turn.active === `${key}|${index}` || pins.has(`${key}|${index}`);
   const folded = message.role === 'assistant' && !header && !message.content.some((_, index) => show(index)) && !message.errorMessage;
   const summaryOnly = header && message.role === 'assistant' && !message.content.some((_, index) => show(index)) && !message.errorMessage;
@@ -45,17 +46,17 @@ const MessageView = memo(function MessageView({ message, position, tools, argume
       const lastChild = Object.entries(tools).findLast(([id, tool]) => id.startsWith(block.id + '/') && tool.running)?.[0];
       const pinnedId = [...pins].map(source => source.startsWith(`${key}|tool:`) ? source.split('|tool:')[1].split('|')[0] : undefined).findLast(id => id === block.id || id?.startsWith(block.id + '/'));
       return <div key={block.id} className="activity-item" data-activity-key={blockKey} hidden={!visible}>
-        <ToolBlock id={block.id} name={block.name} args={block.arguments} raw={streaming ? argumentText[block.id] : undefined} tools={tools} busy={busy} sourceKey={key} visible={visible} showAll={expanded} activeId={active ? lastChild ?? block.id : pinned ? pinnedId ?? block.id : undefined} onInspect={inspect} onRewriteResult={canRewrite ? (id, text) => onRewrite({ position, text, userMessage: false, toolCallId: id }) : undefined} />
+        <ToolBlock id={block.id} name={block.name} args={block.arguments} raw={streaming ? argumentText[block.id] : undefined} tools={tools} busy={busy} sourceKey={key} visible={visible} showAll={expanded} activeId={active ? lastChild ?? block.id : pinned ? pinnedId ?? block.id : undefined} onInspect={inspect} />
       </div>;
     }
     return <div key={index} className={stepKeys.has(blockKey) ? 'activity-item' : 'answer-block'} data-activity-key={stepKeys.has(blockKey) ? blockKey : undefined} data-annotation-source={blockKey} hidden={!visible}>
-      {block.type === 'thinking' ? <Disclosure className="thinking" autoOpen={active || pinned} suspended={!visible} onInspect={inspect} summary={<><span className={active ? 'activity-shimmer' : undefined}>{active ? 'Thinking' : 'Reasoning'}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
-        {() => <Markdown text={block.thinking || (active ? 'Thinking…' : 'Thinking is not available for this response.')} streaming={active} />}
+      {block.type === 'thinking' ? active && !expanded && !pinned ? <div className="thinking live-thinking"><Markdown text={block.thinking || 'Thinking…'} streaming /></div> : <Disclosure className="thinking" autoOpen={pinned} suspended={!visible} onInspect={inspect} summary={<><span>Reasoning</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
+        {() => <Markdown text={block.thinking || 'Thinking is not available for this response.'} />}
       </Disclosure> : <Markdown text={block.text} streaming={streaming} />}
     </div>;
   }
   return <article data-message data-message-key={key} data-position={position} data-folded={folded || undefined} className={`message ${message.role}${summaryOnly ? ' work-summary-only' : ''}`} aria-label={`${label} message`}>
-    {header && <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={onExpand} title={disclosed ? 'Hide earlier activity' : 'Show reasoning and tool activity'}><span>{busy ? 'Working' : 'Worked'}</span><span className="work-log-count">{turn.steps.length} {turn.steps.length === 1 ? 'step' : 'steps'}</span>{failures > 0 && <span className="work-log-error">{failures} failed</span>}<span className="disclosure-chevron" style={{ transform: disclosed ? 'rotate(90deg)' : undefined }}><Icon name="chevron" size={12} /></span></button>}
+    {header && (!busy || expanded) && <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={onExpand} title={disclosed ? 'Hide activity' : 'Show activity'}><span>Worked</span><span className="disclosure-chevron" style={{ transform: disclosed ? 'rotate(90deg)' : undefined }}><Icon name="chevron" size={12} /></span></button>}
     {message.edited && <div className="edited-label">Edited by you · branched copy</div>}
     {message.role === 'assistant' ? <>
       {message.content.map(blockView)}
@@ -64,9 +65,10 @@ const MessageView = memo(function MessageView({ message, position, tools, argume
       : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <div data-annotation-source={`${key}|summary`}><Disclosure className="thinking" summary={message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}>{() => <Markdown text={message.summary} />}</Disclosure></div>
       : 'content' in message ? <div data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
-    <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Rewrite in a new branch" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message), userMessage: message.role === 'user' })}><Icon name="edit" size={15} /></button></div>
+    {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Rewrite in a new branch" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={15} /></button></div>}
+    {finalText && <div className="message-actions assistant-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
   </article>;
-});
+}, (previous, next) => previous.message === next.message && previous.position === next.position && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.turn === next.turn && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.canRewrite === next.canRewrite);
 
 export function Conversation({ transcript, cwd, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, onAddAnnotation, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable }: {
   transcript: Transcript; cwd: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
@@ -106,18 +108,26 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     const element = scroller.current;
     if (!element) return;
     const previousTop = element.scrollTop;
+    // A programmatic/user scroll can arrive between browser paint and React's
+    // onScroll callback. Detect it before deciding whether to follow new output.
+    if (Math.abs(previousTop - lastScroll.current) > 1) {
+      const remaining = element.scrollHeight - previousTop - element.clientHeight;
+      sticking.current = remaining < 80;
+      if (!sticking.current) rememberAnchor();
+    }
     const selection = window.getSelection();
     const selecting = selection && !selection.isCollapsed && selection.anchorNode && element.contains(selection.anchorNode);
     if (sticking.current && !selecting) element.scrollTop = element.scrollHeight;
     else if (anchor.current?.node.isConnected) element.scrollTop += anchor.current.node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.current.top;
     if (Math.abs(element.scrollTop - previousTop) > .5) restoredScrollTop.current = element.scrollTop;
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
-    if (selecting && remaining >= 80) sticking.current = false;
     reading.current(remaining < 2);
     lastScroll.current = element.scrollTop;
   }
-  useLayoutEffect(restorePosition, [offset]);
+  useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.busy]);
   useEffect(() => {
+    const element = scroller.current!;
+    element.scrollTop = element.scrollHeight; lastScroll.current = element.scrollTop;
     reading.current(true);
     const observer = new ResizeObserver(restorePosition);
     observer.observe(inner.current!); observer.observe(scroller.current!);
@@ -145,6 +155,8 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     const index = visible.findIndex((message, index) => messageKey(message, offset + index) === key);
     const turn = plan.byMessage.get(index);
     if (!turn) return;
+    // A deliberate text selection must remain stationary while output grows.
+    if (window.getSelection()?.anchorNode && scroller.current?.contains(window.getSelection()!.anchorNode)) { sticking.current = false; rememberAnchor(); }
     const toolId = sourceKey.split('|tool:')[1]?.split('|')[0];
     const activityKey = toolId ? turn.steps.find(step => {
       const message = visible[step.message];
@@ -178,7 +190,7 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     reading.current(element.scrollHeight - element.scrollTop - element.clientHeight < 2);
     if (element.scrollTop < lastScroll.current) setReadingEarlier(true); else if (sticking.current) setReadingEarlier(false);
     lastScroll.current = element.scrollTop; rememberAnchor();
-  }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) setReadingEarlier(true); }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) setReadingEarlier(true); }} onKeyDown={event => { if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) setReadingEarlier(true); }}>
+  }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }} onKeyDown={event => { if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }}>
     <div className="conversation-inner" ref={inner}>
       {before && <div className="history-loader" ref={sentinel}><button disabled={loading} onClick={() => void loadEarlier()}>{loading ? 'Loading earlier messages…' : error ? 'Retry loading earlier messages' : 'Load earlier messages'}</button>{error && <p role="alert">{error}</p>}</div>}
       {!visible.length && <div className="empty"><h1>What will you build?</h1><span className="workspace-label" title={cwd}><Icon name="folder" size={17} />{cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd}</span></div>}

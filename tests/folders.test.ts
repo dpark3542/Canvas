@@ -34,6 +34,9 @@ test('folder hierarchy validation rejects cycles, missing parents and invalid va
   assert.throws(() => validatePreferences({ ...preferences, groups: [{ ...groups[0], parentId: 'a' }] }), /hierarchy/);
   assert.throws(() => validatePreferences({ ...preferences, groups: [{ ...groups[0], parentId: 'b' }, { ...groups[1], parentId: 'a' }] }), /hierarchy/);
   assert.throws(() => validatePreferences({ ...preferences, groups: [{ ...groups[0], parentId: null }] }), /Invalid/);
+  assert.equal(validatePreferences({ ...preferences, sidebarWidth: 318 }).sidebarWidth, 318);
+  assert.throws(() => validatePreferences({ ...preferences, sidebarWidth: 200 }), /sidebar width/);
+  assert.throws(() => validatePreferences({ ...preferences, sidebarWidth: Number.NaN }), /sidebar width/);
 });
 
 test('legacy v1 Unfiled collapse/assignments migrate without changing storage keys; hierarchy and receipts persist', async t => {
@@ -44,10 +47,11 @@ test('legacy v1 Unfiled collapse/assignments migrate without changing storage ke
   const store = new MetadataStore(path); await store.load();
   assert.equal(store.get().groups.find(f => f.id === UNSORTED)!.collapsed, true);
   assert.equal(store.get().sessionGroups['/chat'], 'a');
-  await store.update(m => ({ ...m, groups: [...m.groups, { id: 'nested', name: 'Nested', collapsed: false, parentId: 'a' }], sessionActivity: { '/chat': { completed: 200, read: 100 } } }));
+  await store.update(m => ({ ...m, groups: [...m.groups, { id: 'nested', name: 'Nested', collapsed: false, parentId: 'a' }], sessionActivity: { '/chat': { completed: 200, read: 100 } }, sidebarWidth: 332 }));
   const loaded = new MetadataStore(path); await loaded.load();
   assert.deepEqual(loaded.get(), store.get());
   assert.equal(loaded.get().version, 1);
   assert.equal(loaded.get().groups.find(f => f.id === 'nested')!.parentId, 'a');
+  assert.equal(loaded.get().sidebarWidth, 332);
   assert.equal(JSON.parse(await readFile(path, 'utf8')).ungroupedCollapsed, true);
 });

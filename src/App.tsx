@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import type { RpcCommand, RpcExtensionUIRequest } from '@earendil-works/pi-coding-agent';
 import { emptyTranscript, reduceTranscript, visibleMessages, USAGE_WIDGET, type Bootstrap, type Snapshot, type SessionItem, type Metadata, type Preferences, type PiEvent, type Model, type Folder, type SessionState, type HistoryPage } from '../shared.ts';
 import { folderAncestors, relocateFolder } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
+import { SidebarResize } from './SidebarResize.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
-import { Composer, type PiCommand } from './Composer.tsx';
+import { Composer } from './Composer.tsx';
 import { getDraft, saveDraft, type Draft } from './drafts.ts';
 import { Dialog, TextDialog, ExtensionPrompt, FolderDialog, RewriteDialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
@@ -32,7 +33,7 @@ export function App() {
   const [modal, setModal] = useState<Modal>();
   const [models, setModels] = useState<Model[]>([]);
   const [levels, setLevels] = useState<string[]>([]);
-  const [commands, setCommands] = useState<PiCommand[]>([]);
+  const [sidebarWidth, setSidebarWidth] = useState<number>();
   const [focused, setFocused] = useState(() => document.visibilityState === 'visible' && document.hasFocus());
   const [annotationFocus, setAnnotationFocus] = useState<{ id: string; request: number }>();
   const sentReceipts = useRef(new Map<string, number>());
@@ -55,7 +56,16 @@ export function App() {
   }, []);
   useEffect(() => {
     let events: EventSource | undefined;
+    let refreshTimer: ReturnType<typeof setInterval> | undefined;
     let disposed = false;
+    let refreshing = false;
+    async function refreshSessions() {
+      if (refreshing || disposed) return;
+      refreshing = true;
+      try { const value = await api<SessionItem[]>('/api/sessions'); if (!disposed) setSessions(value); }
+      catch { /* Keep the existing list; SSE shows connection loss separately. */ }
+      finally { refreshing = false; }
+    }
     async function connect() {
       const token = location.hash.slice(1);
       if (token) {
@@ -80,7 +90,8 @@ export function App() {
       listen<Metadata>('metadata', setMetadata);
       listen<string>('notice', setNotice);
       listen<Snapshot['dialogs']>('dialogs', dialogs => setView(v => ({ ...v, dialogs })));
-      listen('sessions-changed', () => { void api<SessionItem[]>('/api/sessions').then(value => { if (!disposed) setSessions(value); }).catch(report); });
+      listen('sessions-changed', () => { void refreshSessions(); });
+      refreshTimer = setInterval(() => { void refreshSessions(); }, 30_000);
       listen<RpcExtensionUIRequest & { sessionId?: string }>('extension', event => {
         switch (event.method) {
           case 'select': case 'confirm': case 'input': case 'editor': setView(v => ({ ...v, dialogs: [...v.dialogs.filter(d => d.id !== event.id), event] })); break;
@@ -95,15 +106,15 @@ export function App() {
       events.onerror = () => { setConnected(false); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
     }
     void connect().catch(error => { if (!disposed) report(error); });
-    return () => { disposed = true; events?.close(); };
+    return () => { disposed = true; clearInterval(refreshTimer); events?.close(); };
   }, []);
   const loadEarlier = useCallback((before: string) => api<HistoryPage>('/api/history', { sessionId, before }), [sessionId]);
   const modelId = view.state?.model?.id, provider = view.state?.model?.provider;
   useEffect(() => {
-    if (!sessionId) { setModels([]); setLevels([]); setCommands([]); return; }
+    if (!sessionId) { setModels([]); setLevels([]); return; }
     let disposed = false;
     const command = <T,>(type: string) => api<T>('/api/command', { sessionId, command: { type } });
-    void Promise.all([command<{ models: Model[] }>('get_available_models'), command<{ levels: string[] }>('get_available_thinking_levels'), command<{ commands: PiCommand[] }>('get_commands')]).then(([m, l, c]) => { if (!disposed) { setModels(m.models); setLevels(l.levels); setCommands(c.commands); } }).catch(error => { if (!disposed) report(error); });
+    void Promise.all([command<{ models: Model[] }>('get_available_models'), command<{ levels: string[] }>('get_available_thinking_levels')]).then(([m, l]) => { if (!disposed) { setModels(m.models); setLevels(l.levels); } }).catch(error => { if (!disposed) report(error); });
     return () => { disposed = true; };
   }, [sessionId, modelId, provider]);
   useEffect(() => {
@@ -168,10 +179,12 @@ export function App() {
   const selected = allSessions.find(s => s.path === active);
   const title = view.state?.sessionName || (selected ? sessionTitle(selected) : 'New chat');
   const hasMessages = visibleMessages(view.transcript.messages).length > 0;
-  return <div className={`app ${metadata?.sidebarCollapsed ? 'sidebar-hidden' : ''}`}>
+  const width = sidebarWidth ?? metadata?.sidebarWidth ?? 284;
+  return <div className={`app ${metadata?.sidebarCollapsed ? 'sidebar-hidden' : ''}`} style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
     <div className="sidebar-slot" inert={metadata?.sidebarCollapsed ?? true} aria-hidden={metadata?.sidebarCollapsed ?? true}>
-      {metadata && <Sidebar metadata={metadata} sessions={allSessions} active={active} working={view.transcript.busy ? active : undefined} pending={pending || !connected} usage={view.widgets[USAGE_WIDGET]} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onFolder={(folder, parentId) => setModal({ kind: 'folder', folder, parentId })} onSave={value => { void savePreferences(value); }} onRefresh={() => { void api<SessionItem[]>('/api/sessions').then(setSessions).catch(report); }} />}
+      {metadata && <Sidebar metadata={metadata} sessions={allSessions} active={active} working={view.transcript.busy ? active : undefined} pending={pending || !connected} usage={view.widgets[USAGE_WIDGET]} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onFolder={(folder, parentId) => setModal({ kind: 'folder', folder, parentId })} onSave={value => { void savePreferences(value); }} />}
     </div>
+    {metadata && !metadata.sidebarCollapsed && <SidebarResize width={width} onResize={setSidebarWidth} onCommit={value => { void savePreferences({ ...metadata, sidebarWidth: value }).finally(() => setSidebarWidth(undefined)); }} />}
     <main className={hasMessages ? undefined : 'new-chat'}>
       <header className="session-header">
         {metadata?.sidebarCollapsed && <button className="icon-button" aria-label="Expand sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={() => void savePreferences({ ...metadata, sidebarCollapsed: false })}><Icon name="panel" /></button>}
@@ -183,7 +196,7 @@ export function App() {
       <div className="composer-area">
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
         {Object.entries(view.widgets).filter(([key]) => key !== USAGE_WIDGET).map(([key, lines]) => <div className="extension-widget" key={key}>{lines.join('\n')}</div>)}
-        <Composer key={draftKey} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} models={models} levels={levels} commands={commands} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
+        <Composer key={draftKey} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} models={models} levels={levels} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
         {Object.keys(view.statuses).length > 0 && <div className="extension-status">{Object.values(view.statuses).join(' · ')}</div>}
       </div>
     </main>
@@ -195,7 +208,7 @@ export function App() {
       const ancestors = new Set(parentId ? [parentId, ...folderAncestors(groups, parentId)] : []);
       await api('/api/ui', { ...metadata, groups: groups.map(f => ancestors.has(f.id) ? { ...f, collapsed: false } : f) });
     }} />}
-    {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} userMessage={modal.userMessage} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text, toolCallId: modal.toolCallId }))} />}
+    {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
     {modal?.kind === 'switch' && <Dialog title="Switch chat?" onClose={() => setModal(undefined)}><p>This will interrupt the current response. Pi keeps the partial conversation.</p><div className="dialog-actions"><button onClick={() => setModal(undefined)}>Cancel</button><button className="primary" onClick={() => { perform(() => api('/api/open', { path: modal.path })); setModal(undefined); }}>Interrupt and switch</button></div></Dialog>}
     {view.dialogs[0] && <ExtensionPrompt key={view.dialogs[0].id} request={view.dialogs[0]} respond={value => api('/api/dialog', value)} />}
   </div>;

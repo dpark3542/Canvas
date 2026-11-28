@@ -21,6 +21,7 @@ export type Preferences = {
   groups: Folder[];
   sessionGroups: Record<string, string>;
   sidebarCollapsed: boolean;
+  sidebarWidth?: number;
   ungroupedCollapsed: boolean;
 };
 export type Metadata = Preferences & { version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity> };

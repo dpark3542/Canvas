@@ -18,6 +18,7 @@ export function validatePreferences(input: unknown): Preferences {
   const p = input as Preferences;
   if (!Array.isArray(p.groups) || typeof p.sidebarCollapsed !== 'boolean' || typeof p.ungroupedCollapsed !== 'boolean' ||
       !p.sessionGroups || typeof p.sessionGroups !== 'object' || Array.isArray(p.sessionGroups)) throw new Error('Invalid sidebar preferences.');
+  if (p.sidebarWidth !== undefined && (!Number.isFinite(p.sidebarWidth) || p.sidebarWidth < 220 || p.sidebarWidth > 480)) throw new Error('Invalid sidebar width.');
   const ids = new Set<string>();
   if (p.groups.length > 500) throw new Error('Too many folders.');
   const groups: Folder[] = p.groups.map(folder => {
@@ -41,7 +42,7 @@ export function validatePreferences(input: unknown): Preferences {
     if (!path || typeof id !== 'string' || !ids.has(id)) throw new Error('Unknown session folder.');
     return [path, id];
   }));
-  return { groups, sessionGroups, sidebarCollapsed: p.sidebarCollapsed, ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
+  return { groups, sessionGroups, sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
 export class MetadataStore {

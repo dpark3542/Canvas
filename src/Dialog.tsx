@@ -54,16 +54,16 @@ export function FolderDialog({ groups, folder, parentId, onSubmit, onClose }: {
   </Dialog>;
 }
 
-export function RewriteDialog({ initial, userMessage, onSubmit, onClose }: { initial: string; userMessage: boolean; onSubmit: (text: string) => Promise<unknown>; onClose: () => void }) {
+export function RewriteDialog({ initial, onSubmit, onClose }: { initial: string; onSubmit: (text: string) => Promise<unknown>; onClose: () => void }) {
   const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  return <Dialog title="Rewrite message" onClose={() => { if (!busy) onClose(); }}>
+  return <Dialog title="Edit your message" onClose={() => { if (!busy) onClose(); }}>
     <form onSubmit={event => { event.preventDefault(); setBusy(true); setError(''); void onSubmit(text).then(onClose, e => setError(e.message)).finally(() => setBusy(false)); }}>
       <label>Replacement text<textarea autoFocus rows={10} required value={text} disabled={busy} onChange={event => setText(event.target.value)} /></label>
-      <p className="dialog-help">{userMessage ? 'Fork from this prompt and generate a new response. Existing images are retained.' : 'Create a native branch ending with your edited replacement. It is marked as edited by you, not a new model response.'} The original conversation stays available. Later messages stay on the original branch. Tool/file changes are not undone or re-run.</p>
+      <p className="dialog-help">This forks from your message and generates a new response. Existing images are retained. The original conversation stays available; tool/file changes are not undone.</p>
       {error && <p className="dialog-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={busy || !text.trim()}>{busy ? 'Creating branch…' : userMessage ? 'Fork and send' : 'Save edited branch'}</button></div>
+      <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={busy || !text.trim()}>{busy ? 'Creating branch…' : 'Fork and send'}</button></div>
     </form>
   </Dialog>;
 }

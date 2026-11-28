@@ -149,53 +149,36 @@ test('Codex-like UI: native stream, rendering, folders, extensions, usage, recon
   expect(errors).toEqual([]);
 });
 
-test('compact tool activity keeps live identities, raw details, errors and manual disclosures', async ({ page }) => {
+test('activity shows only the latest live step, then keeps details behind one folded log', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await connect(page);
   await createChat(page, fixture.cwd);
   await prompt(page, 'activity-tools');
-  const command = page.locator('.tool-block').filter({ has: page.locator('.command-hint') });
-  await expect(command).toHaveAttribute('data-tool-state', 'running');
-  await expect(command.locator('.tool-label')).toHaveText('Running');
-  await expect(command.locator('.tool-label')).toHaveCSS('animation-name', 'activity-shimmer');
-  await expect(command.locator('.tool-output')).toContainText('waiting for release');
-  await expect(page.locator('.tool-body')).toHaveCount(1);
+  const live = page.locator('.live-tool').filter({ has: page.locator('.command-hint') });
+  await expect(live).toHaveAttribute('data-tool-state', 'running');
+  await expect(live).toContainText('Running');
+  await expect(live.locator('.activity-shimmer')).toHaveCount(1);
+  await expect(page.locator('.work-log-toggle')).toHaveCount(0);
+  await expect(page.locator('.tool-block:visible')).toHaveCount(0);
+  await fixture.releaseTools();
+  await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
   const group = page.locator('.work-log-toggle');
+  await expect(group).toHaveText('Worked');
   await expect(group).toHaveAttribute('aria-expanded', 'false');
-  await expect(group.locator('.work-log-count')).toHaveText('5 steps');
-  await expect(group.locator('.work-log-error')).toHaveText('1 failed');
+  await expect(group).not.toContainText(/step|failed/);
   await group.click();
+  const command = page.locator('.tool-block').filter({ has: page.locator('.command-hint') });
   const calls = page.locator('.tool-block').filter({ has: page.locator('.tool-hint:not(.command-hint)') });
   await expect(calls).toHaveCount(3);
   await expect(calls.nth(0).locator('.tool-hint')).toHaveText('hello.txt');
   await expect(calls.nth(1).locator('.tool-hint')).toHaveText('guide.md');
   await expect(calls.nth(2)).toHaveAttribute('data-tool-state', 'error');
   await expect(calls.nth(2).locator('.tool-label')).toHaveText('Read failed');
-  await calls.first().locator(':scope > summary').click();
-  await expect(calls.first().locator('.tool-output')).toContainText('native-tool-result');
-  await group.click();
-  await expect(calls.first()).not.toBeVisible();
+  await command.locator(':scope > summary').click();
   await expect(command.locator('.tool-arguments')).toContainText('printf');
-  await expect(command.locator('.tool-output')).toContainText('waiting for release');
+  await expect(command.locator('.tool-output')).toContainText('checks passed');
   await expect(page.locator('.tool-preview')).toHaveCount(0);
-  const retained = await command.evaluate(node => {
-    (window as unknown as { retainedTool: Element }).retainedTool = node;
-    const text = node.querySelector('.tool-arguments')!.firstChild!;
-    window.getSelection()!.setBaseAndExtent(text, 0, text, 8);
-    return window.getSelection()!.toString();
-  });
-  await expect(page.getByRole('button', { name: 'Annotate selected text' })).toBeVisible();
-  await fixture.releaseTools();
-  await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-  await expect(command).toHaveAttribute('data-tool-state', 'complete');
-  await expect(command.locator('.tool-label')).toHaveText('Ran');
-  await expect(command.locator('.tool-label')).toHaveCSS('animation-name', 'none');
-  await expect(command).toHaveAttribute('open', '');
-  await expect(group).toHaveAttribute('aria-expanded', 'true');
-  expect(await command.evaluate(node => node === (window as unknown as { retainedTool: Element }).retainedTool)).toBe(true);
-  expect(await page.evaluate(() => window.getSelection()!.toString())).toBe(retained);
-  await expect(calls.first()).toHaveAttribute('open', '');
   await group.click();
   await expect(page.locator('.tool-body')).toHaveCount(0);
   await expect(page.locator('.thinking > .markdown')).toHaveCount(0);
@@ -247,9 +230,9 @@ test('motion has a static reduced-motion fallback and stops with a native interr
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await expect(page.locator('.app')).toHaveCSS('transition-duration', '0s');
   await prompt(page, 'activity-abort');
-  const command = page.locator('.tool-block').filter({ has: page.locator('.command-hint') });
+  const command = page.locator('.live-tool').filter({ has: page.locator('.command-hint') });
   await expect(command).toHaveAttribute('data-tool-state', 'running');
-  const label = command.locator('.tool-label');
+  const label = command.locator('.activity-shimmer');
   await expect(label).toHaveCSS('animation-name', 'none');
   await expect(label).toHaveCSS('background-image', 'none');
   expect(await label.evaluate(node => getComputedStyle(node).color)).not.toBe('rgba(0, 0, 0, 0)');
@@ -258,7 +241,7 @@ test('motion has a static reduced-motion fallback and stops with a native interr
   expect(app.agent.view.transcript.busy).toBe(true);
   await page.getByRole('button', { name: 'Interrupt generation' }).click();
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-  await expect(command).not.toHaveAttribute('data-tool-state', 'running');
+  await expect(command).toHaveCount(0);
   await expect(page.locator('.activity-shimmer')).toHaveCount(0);
   await page.getByRole('button', { name: 'Expand sidebar' }).click();
   await expect.poll(() => app.metadata.get().sidebarCollapsed).toBe(false);
@@ -299,10 +282,10 @@ test('new chats center the composer; model controls and title actions follow the
   expect(composer.y + composer.height).toBeLessThan(900 * .8);
   expect(model.x).toBeGreaterThan(composer.x + composer.width * .65);
   expect(more.x - title.x - title.width).toBeLessThan(20);
-  await page.getByRole('combobox', { name: 'Pi commands' }).selectOption('ask');
-  const input = page.getByRole('textbox', { name: 'Prompt', exact: true });
-  await expect(input).toHaveValue('/ask ');
-  await input.fill(''); await input.blur();
+  const add = (await page.getByRole('button', { name: 'Attach images', exact: true }).boundingBox())!;
+  expect(add.x).toBeLessThan(composer.x + 56);
+  await expect(page.getByRole('combobox', { name: 'Pi commands', exact: true })).toHaveCount(0);
+  await expect(page.locator('.composer input[type="file"]')).toHaveCount(1);
   await page.screenshot({ path: '.reference/canvas-new-chat.png', fullPage: true });
 });
 
@@ -540,6 +523,20 @@ test('sidebar keyboard state persists, including a narrow dark layout', async ({
   // Leave the shared UI preferences ready for the next test/page.
   await page.getByRole('button', { name: 'Expand sidebar' }).click();
   await expect.poll(() => app.metadata.get().sidebarCollapsed).toBe(false);
+});
+
+test('sidebar width is keyboard-resizable and persists without changing the mobile overlay', async ({ page }) => {
+  await connect(page);
+  const splitter = page.getByRole('separator', { name: 'Resize sidebar', exact: true });
+  const sidebar = page.locator('.sidebar');
+  await expect(sidebar).toHaveCSS('width', '284px');
+  await splitter.focus(); await splitter.press('ArrowRight');
+  await expect(sidebar).toHaveCSS('width', '300px');
+  await expect.poll(() => app.metadata.get().sidebarWidth).toBe(300);
+  await page.reload(); await expect(sidebar).toHaveCSS('width', '300px');
+  await splitter.dblclick();
+  await expect(sidebar).toHaveCSS('width', '284px');
+  await expect.poll(() => app.metadata.get().sidebarWidth).toBe(284);
 });
 
 test('real DOM semantic selection grows and reverses in textarea, formatted Markdown and code', async ({ page }) => {

@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { SessionManager, type RpcCommand, type RpcExtensionUIResponse, type RpcSessionState, type RpcExtensionUIRequest } from '@earendil-works/pi-coding-agent';
 import { emptyTranscript, reduceTranscript, visibleMessages, type Snapshot, type HistoryPage, type SessionState, type Model } from '../shared.ts';
 import { UNSORTED } from '../folders.ts';
-import { rewriteClonedSession } from './rewrite.ts';
 import { PiProcess, type RpcEvent } from './rpc.ts';
 import { historyPage } from './history.ts';
 import { expandPath, historyMessages, Sessions } from './sessions.ts';
@@ -303,12 +302,13 @@ export class Agent {
     }
   }
 
-  async rewrite(sessionId: string, revision: string, position: number, replacement: string, toolCallId?: string) {
+  async rewrite(sessionId: string, revision: string, position: number, replacement: string) {
     if (this.changing || this.view.transcript.busy || this.view.state?.isCompacting || (this.rpc && this.submitting.has(this.rpc))) throw new Conflict('Finish or interrupt the current response before rewriting a message.');
     if (!this.rpc || this.failed || this.view.state?.sessionId !== sessionId || revision !== this.historyRevision) throw new Conflict('The conversation changed. Reopen it before rewriting.');
     if (!Number.isSafeInteger(position) || position < 0 || typeof replacement !== 'string' || !replacement.trim() || replacement.length > 1024 * 1024) throw new Error('Invalid message replacement.');
     const expected = visibleMessages(this.view.transcript.messages)[position];
     if (!expected) throw new Error('Message no longer exists.');
+    if (expected.role !== 'user') throw new Error('Only your messages can be rewritten.');
     const sourcePath = this.view.state.sessionFile!;
     const cwd = this.view.cwd;
     const oldName = this.view.state.sessionName;
@@ -317,39 +317,18 @@ export class Agent {
       const { entries, leafId } = await this.rpc.request({ type: 'get_entries' });
       if (this.view.transcript.busy) throw new Conflict('A response started. Interrupt it before rewriting.');
       const messages = historyMessages(cwd, this.view.state!, entries, leafId);
-      let selected = visibleMessages(messages)[position];
+      const selected = visibleMessages(messages)[position];
       if (!selected || selected.role !== expected.role || selected.timestamp !== expected.timestamp) throw new Conflict('The conversation changed. Reopen it before rewriting.');
-      if (toolCallId) {
-        if (selected.role !== 'assistant' || !selected.content.some(b => b.type === 'toolCall' && b.id === toolCallId)) throw new Error('Unknown tool result.');
-        const owner = messages.indexOf(selected);
-        const rest = messages.slice(owner + 1);
-        const boundary = rest.findIndex(m => m.role === 'assistant' || m.role === 'user');
-        selected = rest.slice(0, boundary < 0 ? undefined : boundary).find(m => m.role === 'toolResult' && m.toolCallId === toolCallId)!;
-        if (!selected) throw new Error('This tool result has not been retained.');
-      }
+      if (selected.role !== 'user') throw new Error('Only your messages can be rewritten.');
       const target = entries.find(e => e.id === selected.entryId);
       if (!target) throw new Error('This message is not saved yet.');
-      if (selected.role === 'user') {
-        this.sessionBound = false;
-        const result = await this.rpc.request({ type: 'fork', entryId: target.id }, 0);
-        if (result.cancelled) throw new Conflict('An extension cancelled creating the edited branch.');
-        await this.loadHistory(cwd);
-        await this.rpc.request({ type: 'set_session_name', name: `${oldName || 'Conversation'} · edited` });
-        const images = typeof selected.content === 'string' ? [] : selected.content.filter(b => b.type === 'image');
-        await this.rpc.request({ type: 'prompt', message: replacement, ...(images.length ? { images } : {}) }, 0);
-      } else {
-        this.sessionBound = false;
-        const result = await this.rpc.request({ type: 'clone' }, 0);
-        if (result.cancelled) throw new Conflict('An extension cancelled creating the edited branch.');
-        await this.loadHistory(cwd);
-        if (this.view.transcript.busy) throw new Conflict('An extension started work in the cloned session. Interrupt it before editing.');
-        const copy = this.view.state!.sessionFile!;
-        const writer = this.rpc;
-        this.rpc = undefined;
-        await writer.stop();
-        rewriteClonedSession(copy, sourcePath, target.id, replacement);
-        await this.start(cwd, copy);
-      }
+      this.sessionBound = false;
+      const result = await this.rpc.request({ type: 'fork', entryId: target.id }, 0);
+      if (result.cancelled) throw new Conflict('An extension cancelled creating the edited branch.');
+      await this.loadHistory(cwd);
+      await this.rpc.request({ type: 'set_session_name', name: `${oldName || 'Conversation'} · edited` });
+      const images = typeof selected.content === 'string' ? [] : selected.content.filter(b => b.type === 'image');
+      await this.rpc.request({ type: 'prompt', message: replacement, ...(images.length ? { images } : {}) }, 0);
       const path = this.view.state!.sessionFile!;
       const next = await this.sessions.metadata.update(m => ({ ...m, sessionGroups: { ...m.sessionGroups, [path]: m.sessionGroups[sourcePath] ?? UNSORTED } }));
       this.publish('metadata', next);

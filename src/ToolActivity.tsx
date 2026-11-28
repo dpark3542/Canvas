@@ -25,9 +25,9 @@ export function Disclosure({ summary, children, initialOpen = false, autoOpen, k
   }}><summary>{summary}</summary>{!suspended && (open || keepMounted) && children()}</details>;
 }
 
-export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], sourceKey, activeId, visible = true, showAll = false, onInspect, onRewriteResult }: {
+export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], sourceKey, activeId, visible = true, showAll = false, onInspect }: {
   id: string; name: string; args: unknown; raw?: string; tools: Transcript['tools']; busy: boolean; ancestors?: string[];
-  sourceKey?: string; activeId?: string; visible?: boolean; showAll?: boolean; onInspect?: () => void; onRewriteResult?: (id: string, text: string) => void;
+  sourceKey?: string; activeId?: string; visible?: boolean; showAll?: boolean; onInspect?: () => void;
 }) {
   const execution = tools[id];
   const actual = toolArguments(args, execution);
@@ -36,9 +36,15 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const duration = toolDuration(execution?.durationMs);
   const children = Object.entries(tools).filter(([childId, child]) => child.parentToolCallId === id && childId !== id && !ancestors.includes(childId));
   const autoOpen = activeId === id || !!activeId?.startsWith(id + '/');
+  const compactLive = busy && autoOpen && !showAll && !ancestors.length;
+  // A nested RPC call is the actual latest action, not merely its root tool.
+  const liveId = activeId?.startsWith(id + '/') ? activeId : id;
+  const liveExecution = tools[liveId];
+  const liveState = liveId === id ? state : toolState(liveExecution, busy);
+  const livePresentation = liveId === id ? presentation : toolPresentation(liveExecution?.toolName ?? name, toolArguments(liveExecution?.args, liveExecution), liveState);
   const missingArguments = execution?.record && execution.record.arguments === undefined && actual === undefined;
   return <div className="tool-activity" hidden={!visible} data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}` : undefined}>
-    <Disclosure className={`tool-block ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}</div> : <Disclosure className={`tool-block ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
       summary={<>
         <span className="tool-symbol"><Icon name={presentation.icon} size={16} /></span>
         <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
@@ -54,12 +60,11 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
           <div className="tool-section-label">{execution.result.edited ? 'Edited output' : execution.running && busy ? 'Live output' : 'Output'}</div>
           <div data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|output` : undefined}><ToolOutput content={execution.result.content} /></div>
           {!execution.result.content.length && <p className="tool-empty-output">No output</p>}
-          {!ancestors.length && onRewriteResult && <button type="button" className="rewrite-tool" data-selection-ignore onClick={() => onRewriteResult(id, execution.result!.content.filter(b => b.type === 'text').map(b => b.text).join('\n\n'))}><Icon name="edit" size={14} />Rewrite tool output</button>}
         </>}
         {!execution?.result && execution?.record && <div className="tool-history-note"><p>Pi retained only this nested call’s metadata, not its full output.</p>{execution.record.error && <pre data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|error` : undefined}>{execution.record.error}</pre>}</div>}
         {execution?.result?.details !== undefined && <Disclosure className="tool-details" summary={<><span>Result details</span><span className="disclosure-chevron"><Icon name="chevron" size={11} /></span></>} onInspect={onInspect}>{() => <pre>{JSON.stringify(execution.result!.details, null, 2)}</pre>}</Disclosure>}
         {children.length > 0 && <div className="nested-tools">{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} activeId={activeId} visible={showAll || activeId === childId || !!activeId?.startsWith(childId + '/')} showAll={showAll} onInspect={onInspect} />)}</div>}
       </div>}
-    </Disclosure>
+    </Disclosure>}
   </div>;
 }

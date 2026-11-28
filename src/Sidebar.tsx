@@ -18,10 +18,10 @@ function positionMenu(menu: HTMLDetailsElement) {
   panel.style.top = `${Math.max(8, Math.min(summary.bottom + 4, window.innerHeight - panel.offsetHeight - 8))}px`;
 }
 
-export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onFolder, onSave, onRefresh }: {
+export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onFolder, onSave }: {
   metadata: Metadata; sessions: SessionItem[]; active?: string; working?: string; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
-  onFolder: (folder?: Folder, parentId?: string) => void; onSave: (value: Preferences) => void; onRefresh: () => void;
+  onFolder: (folder?: Folder, parentId?: string) => void; onSave: (value: Preferences) => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
   const [dragged, setDragged] = useState<string>();
@@ -87,7 +87,6 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
     const siblings = folderChildren(metadata.groups, folder.parentId);
     const index = siblings.findIndex(f => f.id === folder.id);
     const position = folderTarget?.id === folder.id ? folderTarget.position : undefined;
-    const parents = orderedFolders(metadata.groups).filter(f => f.id !== folder.id && !folderAncestors(metadata.groups, f.id).includes(folder.id));
     return <section className={`session-folder ${dropTarget === folder.id ? 'drop-target' : ''} ${position ? `folder-drop-${position}` : ''} ${draggedFolder === folder.id ? 'dragging-folder' : ''}`} aria-label={`Folder ${folder.name}`} data-folder-id={folder.id} key={folder.id} style={{ '--folder-depth': depth } as CSSProperties} {...sessionDrop(folder.id)}>
       <div className="folder-header" onDragOver={event => {
         if (!event.dataTransfer.types.includes(folderDragType)) return;
@@ -103,17 +102,17 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
         endDrag();
         if (groups !== metadata.groups) onSave({ ...metadata, groups: groups.map(f => f.id === folder.id ? { ...f, collapsed: false } : f) });
       }}>
-        <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={!pending} title="Drag to reorder; drop in the middle to nest" onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData(folderDragType, folder.id); event.dataTransfer.effectAllowed = 'move'; setDraggedFolder(folder.id); closeMenus(); }} onDragEnd={endDrag} onClick={() => onSave({ ...metadata, groups: metadata.groups.map(f => f.id === folder.id ? { ...f, collapsed: !f.collapsed } : f) })}>
-          <Icon name="chevron" size={12} style={{ transform: folder.collapsed ? undefined : 'rotate(90deg)' }} /><Icon name="folder" size={18} /><span>{folder.name}</span>
+        <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={!pending} title="Drag to reorder; drop in the middle to nest" onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData(folderDragType, folder.id); event.dataTransfer.effectAllowed = 'move'; setDraggedFolder(folder.id); closeMenus(); }} onDragEnd={endDrag} onKeyDown={event => {
+          if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
+          event.preventDefault(); const target = siblings[index + (event.key === 'ArrowUp' ? -1 : 1)];
+          if (target) onSave({ ...metadata, groups: dropFolder(metadata.groups, folder.id, target.id, event.key === 'ArrowUp' ? 'before' : 'after') });
+        }} onClick={() => onSave({ ...metadata, groups: metadata.groups.map(f => f.id === folder.id ? { ...f, collapsed: !f.collapsed } : f) })}>
+          <Icon name="folder" size={18} /><span>{folder.name}</span>
         </button>
         <details className="row-menu folder-menu" onToggle={event => positionMenu(event.currentTarget)}><summary aria-label={`Options for folder ${folder.name}`}><Icon name="more" size={16} /></summary><div className="menu-panel">
           <button onClick={event => { closeMenu(event.currentTarget); onFolder(undefined, folder.id); }}>New subfolder</button>
           <button onClick={event => { closeMenu(event.currentTarget); onFolder(folder); }}>Rename folder</button>
-          <button disabled={index === 0} onClick={event => { closeMenu(event.currentTarget); onSave({ ...metadata, groups: dropFolder(metadata.groups, folder.id, siblings[index - 1].id, 'before') }); }}>Move folder up</button>
-          <button disabled={index === siblings.length - 1} onClick={event => { closeMenu(event.currentTarget); onSave({ ...metadata, groups: dropFolder(metadata.groups, folder.id, siblings[index + 1].id, 'after') }); }}>Move folder down</button>
-          <label>Parent folder<select aria-label={`Parent folder for ${folder.name}`} value={folder.parentId ?? ''} onChange={event => { onSave({ ...metadata, groups: relocateFolder(metadata.groups, folder.id, event.target.value || undefined) }); closeMenu(event.currentTarget); }}><option value="">Top level</option>{parents.map(f => <option key={f.id} value={f.id}>{folderLabel(metadata.groups, f.id)}</option>)}</select></label>
           {folder.id !== UNSORTED && <button onClick={event => { closeMenu(event.currentTarget); onSave({ ...metadata, groups: removeFolder(metadata.groups, folder.id), sessionGroups: Object.fromEntries(Object.entries(metadata.sessionGroups).map(([path, id]) => [path, id === folder.id ? UNSORTED : id])) }); }}>Remove folder</button>}
-          <p>{folder.id === UNSORTED ? 'New and unassigned chats go here.' : 'Removing a folder keeps its sessions and promotes its subfolders.'}</p>
         </div></details>
       </div>
       {!folder.collapsed && <div className="folder-sessions">{sessions.filter(s => (metadata.sessionGroups[s.path] ?? UNSORTED) === folder.id).map(row)}{folderChildren(metadata.groups, folder.id).map(child => folderView(child, depth + 1))}</div>}
@@ -124,11 +123,11 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
     <aside className="sidebar" ref={sidebar}>
       <div className="sidebar-header"><strong>Canvas</strong><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={() => onSave({ ...metadata, sidebarCollapsed: true })}><Icon name="panel" /></button></div>
       <button className="new-session" onClick={onNew} disabled={pending}><Icon name="edit" />New chat</button>
-      <div className="section-label"><span>Folders</span><button className="icon-button" aria-label="New folder" title="New folder" onClick={() => onFolder()}><Icon name="plus" size={17} /></button><button className="icon-button" aria-label="Refresh sessions" title="Refresh sessions" onClick={onRefresh}><Icon name="refresh" size={15} /></button></div>
+      <button className="new-session new-folder" onClick={() => onFolder()}><Icon name="folder" />New folder</button>
       <nav aria-label="Sessions">
         {folderChildren(metadata.groups).map(folder => folderView(folder))}
         {draggedFolder && <div className="folder-root-drop" onDragOver={event => { if (event.dataTransfer.types.includes(folderDragType)) event.preventDefault(); }} onDrop={event => { event.preventDefault(); const id = event.dataTransfer.getData(folderDragType); onSave({ ...metadata, groups: relocateFolder(metadata.groups, id) }); endDrag(); }}>Move to top level</div>}
-        {!sessions.length && <p className="sidebar-empty">Your Pi sessions will appear here.</p>}
+        {!sessions.length && <p className="sidebar-empty">Your conversations will appear here.</p>}
       </nav>
       <div className="sidebar-footer">
         <div className="usage-panel" role="status" aria-label="Usage"><strong>Usage</strong>{(usage ?? ['Open a session to load usage.']).map((line, index) => {

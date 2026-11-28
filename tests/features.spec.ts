@@ -21,8 +21,11 @@ async function createChat(page: Page) {
 }
 async function prompt(page: Page, text: string) { await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill(text); await page.getByRole('button', { name: 'Send prompt' }).click(); }
 async function selectText(locator: Locator, quote: string) {
-  await locator.scrollIntoViewIfNeeded();
+  // Streamdown can finish a lazy diagram pass just after reconnect. Scroll and
+  // set the DOM Selection in one synchronous DOM turn rather than retaining a
+  // stale ElementHandle while Playwright waits for layout stability.
   await locator.evaluate((node, quote) => {
+    node.scrollIntoView({ block: 'nearest' });
     (document.activeElement as HTMLElement | null)?.blur();
     const walker = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
     while (walker.nextNode()) {
@@ -52,6 +55,11 @@ async function loadAll(page: Page) {
 
 test('folders reorder, nest, reject cycles and keep Unsorted as a normal destination', async ({ page }) => {
   await connect(page); await createChat(page); await prompt(page, 'thinking-live');
+  await expect(page.getByText('Folders', { exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Refresh sessions', exact: true })).toHaveCount(0);
+  const newChat = (await page.getByRole('button', { name: 'New chat', exact: true }).boundingBox())!;
+  const newFolder = (await page.getByRole('button', { name: 'New folder', exact: true }).boundingBox())!;
+  expect(newFolder.y).toBeGreaterThan(newChat.y);
   await expect(page.locator('.thinking > .markdown')).toContainText('latest thought');
   const session = app.agent.view.state!.sessionFile!, id = app.agent.view.state!.sessionId;
   for (const name of ['Work', 'Personal']) {
@@ -64,7 +72,10 @@ test('folders reorder, nest, reject cycles and keep Unsorted as a normal destina
   await expect.poll(() => app.metadata.get().groups.filter(f => !f.parentId).map(f => f.id).indexOf(personalId) < app.metadata.get().groups.filter(f => !f.parentId).map(f => f.id).indexOf(workId)).toBe(true);
   await page.getByRole('button', { name: 'Work', exact: true }).dragTo(personal.locator(':scope > .folder-header'), { targetPosition: { x: 70, y: 18 } });
   await expect.poll(() => app.metadata.get().groups.find(f => f.id === workId)!.parentId).toBe(personalId);
-  await page.getByLabel('Options for folder Work', { exact: true }).click(); await page.getByRole('button', { name: 'New subfolder', exact: true }).click();
+  await page.getByLabel('Options for folder Work', { exact: true }).click();
+  await expect(page.getByRole('button', { name: /Move folder (up|down)/ })).toHaveCount(0);
+  await expect(page.getByLabel('Parent folder for Work', { exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: 'New subfolder', exact: true }).click();
   await page.getByRole('textbox', { name: 'Folder name' }).fill('Drafts'); await page.getByRole('button', { name: 'Save', exact: true }).click();
   await expect.poll(() => app.metadata.get().groups.find(f => f.name === 'Drafts')?.parentId).toBe(workId);
   const draftsId = app.metadata.get().groups.find(f => f.name === 'Drafts')!.id;
@@ -95,7 +106,7 @@ test('latest reasoning streams in place; completed reasoning and tools fold into
   fixture.extendThought('Now checking the next part of the same thought.');
   await expect(thought).toContainText('next part of the same thought');
   expect(await thought.evaluate((node, retained) => node === retained, retained)).toBe(true);
-  await expect(page.locator('.work-log-toggle')).toHaveCount(1);
+  await expect(page.locator('.work-log-toggle')).toHaveCount(0);
   await page.screenshot({ path: '.reference/canvas-thinking-live.png', animations: 'disabled' });
   fixture.releaseThoughts();
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
@@ -144,6 +155,18 @@ test('a foreground reader anchored in older history keeps a new completion unrea
   await expect.poll(() => page.locator('.conversation').evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeGreaterThan(100);
   await page.locator('.conversation').evaluate(node => { node.scrollTop = node.scrollHeight; });
   await expect(indicator).toHaveAttribute('aria-label', 'Finished · read');
+});
+
+test('conversation follows the latest output while it is at the bottom', async ({ page }) => {
+  await connect(page); await createChat(page); await prompt(page, 'thinking-live');
+  const conversation = page.locator('.conversation');
+  await expect.poll(() => conversation.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
+  fixture.extendThought('More live output.\n'.repeat(180));
+  await expect(page.locator('.thinking > .markdown')).toContainText('More live output.');
+  await expect.poll(() => conversation.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
+  fixture.releaseThoughts();
+  await expect(page.getByRole('button', { name: 'Send prompt', exact: true })).toBeVisible();
+  await expect.poll(() => conversation.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
 });
 
 test('clipboard images preview, remove, reach Pi, and remain in the native session', async ({ page }) => {
@@ -251,7 +274,7 @@ test('saved nested calls disclose missing output and keep the annotation sendabl
   await expect.poll(() => JSON.stringify(fixture.requests.at(-1))).toContain('Keep this nested result.');
 });
 
-test('very old prompts and assistant replies rewrite into native branches while the source remains unchanged', async ({ page }) => {
+test('very old user prompts rewrite into native branches; Pi replies only offer copy', async ({ page }) => {
   const history = seedHistory(fixture.cwd);
   const original = await readFile(history.path, 'utf8');
   await connect(page); await page.locator(`.session-row[data-session-path=${JSON.stringify(history.path)}]`).click();
@@ -269,24 +292,22 @@ test('very old prompts and assistant replies rewrite into native branches while 
   expect(app.agent.view.state!.sessionFile).not.toBe(history.path);
   expect(await readFile(history.path, 'utf8')).toBe(original);
   await expect(page.locator('.message.user')).toContainText('Edited from the very first prompt.');
-  const branch = app.agent.view.state!.sessionFile!, branchBytes = await readFile(branch, 'utf8');
+  const branch = app.agent.view.state!.sessionFile!;
   await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveValue('Native fork draft.');
   await page.locator(`.session-row[data-session-path=${JSON.stringify(history.path)}]`).click();
   await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveValue('Keep the original draft.');
   await page.locator(`.session-row[data-session-path=${JSON.stringify(branch)}]`).click();
   await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveValue('Native fork draft.');
   const response = page.locator('.message.assistant').last();
-  await response.hover(); await response.getByRole('button', { name: 'Rewrite message', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Replacement text' }).fill('Hand-edited reply.');
-  const calls = fixture.requests.length;
-  await page.getByRole('button', { name: 'Save edited branch' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.locator('.edited-label')).toContainText('Edited by you');
-  await expect(page.locator('.assistant .markdown')).toHaveText('Hand-edited reply.');
-  expect(fixture.requests.length).toBe(calls);
-  expect(await readFile(branch, 'utf8')).toBe(branchBytes);
+  await response.hover();
+  await expect(response.getByRole('button', { name: 'Rewrite message', exact: true })).toHaveCount(0);
+  const copy = response.locator('.assistant-actions button');
+  await expect(copy).toHaveAttribute('aria-label', 'Copy message');
+  await page.evaluate(() => { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (text: string) => { (window as unknown as { copied: string }).copied = text; } } }); });
+  await copy.click();
+  await expect(copy).toHaveAttribute('aria-label', 'Copied');
+  expect(await page.evaluate(() => (window as unknown as { copied?: string }).copied)).toContain('Canvas ready.');
   expect(await readFile(history.path, 'utf8')).toBe(original);
-  await page.reload(); await expect(page.locator('.assistant .markdown')).toHaveText('Hand-edited reply.');
 });
 
 test('messages steer a running Pi response, survive reconnect, and stop clears the native queue', async ({ page }) => {
@@ -327,6 +348,9 @@ test('messages steer a running Pi response, survive reconnect, and stop clears t
 test('desktop sizing matches the reference scale without zooming or restoring page overflow', async ({ page }) => {
   await connect(page); await createChat(page); await prompt(page, 'rich'); await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
   await expect(page.locator('.message.assistant').last()).toHaveCSS('font-size', '16px');
+  await expect(page.locator('.message.user').last()).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(page.locator('.message.assistant').last().getByRole('button', { name: 'Copy message', exact: true })).toBeVisible();
+  await expect(page.locator('.message.assistant').last().getByRole('button', { name: 'Rewrite message', exact: true })).toHaveCount(0);
   await expect(page.locator('.session-row').first()).toHaveCSS('font-size', '14px');
   await expect(page.locator('.sidebar')).toHaveCSS('width', '284px');
   await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveCSS('font-size', '16px');

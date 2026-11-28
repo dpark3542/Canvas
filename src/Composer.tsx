@@ -4,11 +4,10 @@ import type { Annotation } from './annotations.ts';
 import { readImages, type Draft } from './drafts.ts';
 import { Icon } from './Icon.tsx';
 import { matches, shortcuts } from './shortcuts.ts';
-export type PiCommand = { name: string; description?: string; source: string };
 
-export function Composer({ draft, update, busy, pending, connected, hasMessages, state, models, levels, commands, onSend, onStop, onCommand, onAnnotation, onError }: {
+export function Composer({ draft, update, busy, pending, connected, hasMessages, state, models, levels, onSend, onStop, onCommand, onAnnotation, onError }: {
   draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; connected: boolean; hasMessages: boolean;
-  state: SessionState | null; models: Model[]; levels: string[]; commands: PiCommand[];
+  state: SessionState | null; models: Model[]; levels: string[];
   onSend: () => void; onStop: () => void; onCommand: (command: { type: 'set_model'; provider: string; modelId: string } | { type: 'set_thinking_level'; level: NonNullable<SessionState>['thinkingLevel'] }) => void;
   onAnnotation: (note: Annotation) => void; onError: (error: unknown) => void;
 }) {
@@ -53,8 +52,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
         void attach(images);
       }} onKeyDown={event => { if (matches(event.nativeEvent, 'send')) { event.preventDefault(); if (!event.repeat && canSend && !pending) onSend(); } }} />
       <div className="composer-toolbar">
-        {commands.length > 0 && <select aria-label="Pi commands" className="command-picker" value="" title="Pi extensions, skills and prompt templates" onChange={event => { update(old => ({ ...old, text: `/${event.target.value} ` })); textarea.current?.focus(); }}><option value="">+</option>{[...new Set(commands.map(c => c.source))].map(source => <optgroup label={source} key={source}>{commands.filter(c => c.source === source).map(c => <option key={c.name} value={c.name}>{c.name}{c.description ? ` — ${c.description}` : ''}</option>)}</optgroup>)}</select>}
-        <button type="button" className="icon-button attach-button" aria-label="Attach images" title="Attach images, or paste an image" disabled={reading} onClick={() => files.current?.click()}><Icon name="image" size={19} /></button>
+        <button type="button" className="icon-button attach-button" aria-label="Attach images" title="Add photos" disabled={reading} onClick={() => files.current?.click()}><Icon name="plus" size={22} /></button>
         <input ref={files} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={event => { void attach([...event.currentTarget.files ?? []]); event.currentTarget.value = ''; }} />
         {reading && <span className="attachment-status" role="status">Reading images…</span>}
         <div className="model-controls">

@@ -9,18 +9,17 @@ const paths = {
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   arrow: 'M12 20V4m-7 7 7-7 7 7',
   stop: 'M7 7h10v10H7z',
-  refresh: 'M20 7v5h-5M4 17v-5h5M5 7a8 8 0 0 1 13-2l2 3M4 16l2 3a8 8 0 0 0 13-2',
   close: 'm6 6 12 12M18 6 6 18',
   file: 'M14 3H5v18h14V8l-5-5Zm0 0v5h5M8 12h8M8 16h6',
   search: 'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14Zm5 12 6 6',
   terminal: 'M3 4h18v16H3V4Zm4 4 4 4-4 4m6 0h4',
   tool: 'm12 3 9 5v8l-9 5-9-5V8l9-5Zm0 10v8M3 8l9 5 9-5',
+  copy: 'M9 8h11v13H9V8ZM5 16H3V3h12v2',
   check: 'm5 12 4 4L19 6',
   dot: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z',
   spinner: 'M12 3a9 9 0 1 1-9 9',
   image: 'M3 4h18v16H3V4Zm0 12 6-6 7 10m-3-5 4-4 4 4M16 7h.01',
   comment: 'M4 3h16v14H9l-5 4V3Zm4 5h8m-8 4h6',
-  branch: 'M6 3v13a4 4 0 0 0 8 0V8m-4 4 4-4 4 4',
 } as const;
 export function Icon({ name, size = 18, style }: { name: keyof typeof paths; size?: number; style?: CSSProperties }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill={name === 'stop' || name === 'dot' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={name === 'more' ? 3 : 1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={style}><path d={paths[name]} /></svg>;

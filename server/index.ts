@@ -129,13 +129,13 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           return;
         }
         if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
-        const input = await body(req, path === '/api/command' ? PROMPT_REQUEST_BYTES : path === '/api/rewrite' ? 2 * 1024 * 1024 : undefined);
+        const input = await body(req, path === '/api/command' ? PROMPT_REQUEST_BYTES : undefined);
         switch (path) {
           case '/api/new': return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory') }));
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'session path') }));
           case '/api/history': return json(res, 200, agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
-          case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement'), input.toolCallId === undefined ? undefined : text(input.toolCallId, 'tool call id')));
+          case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement')));
           case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'session path'), input.completed as number));
           case '/api/dialog': await agent.respond(dialogResponse(input)); return json(res, 200, {});
           case '/api/rename': await agent.rename(text(input.path, 'session path'), text(input.name, 'name')); return json(res, 200, {});
