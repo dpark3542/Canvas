@@ -1,0 +1,87 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
+import { finished } from 'node:stream/promises';
+import { PiProcess, readJsonLines } from '../server/rpc.ts';
+import { emptyTranscript, reduceTranscript, type Assistant, type PiEvent } from '../shared.ts';
+
+const assistant: Assistant = {
+  role: 'assistant', content: [], timestamp: 1, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'pending',
+  usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+};
+test('Pi JSONL respects LF, CRLF, Unicode separators and split UTF-8 bytes', async () => {
+  const stream = new PassThrough();
+  const records: unknown[] = [], errors: Error[] = [];
+  readJsonLines(stream, value => records.push(value), error => errors.push(error));
+  const done = finished(stream);
+  const values = [{ text: 'one\u2028two\u2029three 🚀' }, { text: 'x'.repeat(10000) }];
+  const bytes = Buffer.from(JSON.stringify(values[0]) + '\r\n\n' + JSON.stringify(values[1]) + '\n');
+  for (let i = 0; i < bytes.length; i += 3) stream.write(bytes.subarray(i, i + 3));
+  stream.end(); await done;
+  assert.deepEqual(records, values); assert.deepEqual(errors, []);
+});
+test('invalid records report transport failure rather than leaking into the event stream', async () => {
+  const stream = new PassThrough(); const records: unknown[] = [], errors: Error[] = [];
+  readJsonLines(stream, value => records.push(value), error => errors.push(error));
+  const done = finished(stream); stream.end('not-json\n{"type":"agent_start"}\n'); await done;
+  assert.equal(errors.length, 1); assert.deepEqual(records, [{ type: 'agent_start' }]);
+});
+test('process startup failures reject pending requests and can be stopped safely', { timeout: 5000 }, async t => {
+  let exited!: (error: Error) => void;
+  const exit = new Promise<Error>(done => { exited = done; });
+  const rpc = new PiProcess({ cwd: `/nonexistent-canvas-workspace-${process.pid}`, onEvent: () => {}, onExit: exited });
+  t.after(() => rpc.stop());
+  await assert.rejects(rpc.request({ type: 'get_state' }), /ENOENT|exited|spawn/);
+  assert.match((await exit).message, /exited/);
+  await assert.rejects(rpc.request({ type: 'get_state' }), /not running/);
+});
+test('streaming text, thinking and tool arguments are replaced by authoritative endings', () => {
+  let transcript = emptyTranscript();
+  const apply = (event: PiEvent) => { transcript = reduceTranscript(transcript, event); };
+  const update = (assistantMessageEvent: Extract<PiEvent, { type: 'message_update' }>['assistantMessageEvent']) => apply({ type: 'message_update', assistantMessageEvent, usage: assistant.usage });
+  apply({ type: 'agent_start' }); apply({ type: 'message_start', message: assistant });
+  update({ type: 'thinking_start', contentIndex: 0 }); update({ type: 'thinking_delta', contentIndex: 0, delta: 'partial' });
+  update({ type: 'thinking_end', contentIndex: 0, content: 'Final thinking' });
+  update({ type: 'text_start', contentIndex: 1 }); update({ type: 'text_delta', contentIndex: 1, delta: 'Hel' }); update({ type: 'text_delta', contentIndex: 1, delta: 'lo' });
+  update({ type: 'text_end', contentIndex: 1, content: 'Hello!' });
+  update({ type: 'toolcall_start', contentIndex: 2, id: 'read-1', toolName: 'read' });
+  update({ type: 'toolcall_delta', contentIndex: 2, delta: '{"path":' });
+  update({ type: 'toolcall_delta', contentIndex: 2, delta: '"file"}' });
+  assert.equal(transcript.argumentText['read-1'], '{"path":"file"}');
+  const tool = { type: 'toolCall' as const, id: 'read-1', name: 'read', arguments: { path: 'file' } };
+  update({ type: 'toolcall_end', contentIndex: 2, toolCall: tool });
+  const partial = transcript.messages[0] as Assistant;
+  assert.deepEqual(partial.content, [{ type: 'thinking', thinking: 'Final thinking' }, { type: 'text', text: 'Hello!' }, tool]);
+  const final: Assistant = { ...assistant, content: [{ type: 'text', text: 'Authoritative final' }], stopReason: 'stop' };
+  apply({ type: 'message_end', message: final });
+  assert.deepEqual(transcript.messages, [final]);
+  apply({ type: 'agent_end', messages: [final], willRetry: true });
+  assert(transcript.busy, 'agent_end is not final idle.');
+  apply({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage: 'retry' });
+  assert(transcript.busy);
+  apply({ type: 'agent_settled', aborted: false }); assert(!transcript.busy);
+});
+test('native tool durations survive history projection and authoritative result messages', () => {
+  const result = { role: 'toolResult' as const, toolCallId: 'timed', toolName: 'read', content: [{ type: 'text' as const, text: 'saved' }], details: {}, isError: false, timestamp: 2, durationMs: 1234 };
+  const saved = emptyTranscript([result]);
+  assert.equal(saved.tools.timed.durationMs, 1234);
+  const updated = reduceTranscript(emptyTranscript(), { type: 'message_end', message: result });
+  assert.equal(updated.tools.timed.durationMs, 1234);
+  const { durationMs: _, ...legacy } = result;
+  assert.equal(emptyTranscript([legacy]).tools.timed.durationMs, undefined);
+  assert.equal(reduceTranscript(updated, { type: 'message_end', message: legacy }).tools.timed.durationMs, 1234);
+});
+test('parallel tool events correlate by call id; final results win over partial output', () => {
+  let transcript = emptyTranscript();
+  const apply = (event: PiEvent) => { transcript = reduceTranscript(transcript, event); };
+  apply({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'read', args: { path: 'a' } });
+  apply({ type: 'tool_execution_start', toolCallId: 'b', toolName: 'read', args: { path: 'b' } });
+  apply({ type: 'tool_execution_update', toolCallId: 'a', toolName: 'read', args: { path: 'a' }, partialResult: { content: [{ type: 'text', text: 'partial' }], details: {} } });
+  apply({ type: 'tool_execution_end', toolCallId: 'b', toolName: 'read', result: { content: [{ type: 'text', text: 'B' }], details: {} }, isError: false, durationMs: 10 });
+  assert(transcript.tools.a.running); assert(!transcript.tools.b.running);
+  apply({ type: 'tool_execution_end', toolCallId: 'a', toolName: 'read', result: { content: [{ type: 'text', text: 'A' }], details: {} }, isError: true, durationMs: 20 });
+  assert.equal(transcript.tools.a.result?.content[0].type, 'text');
+  assert.deepEqual(transcript.tools.a.result?.content, [{ type: 'text', text: 'A' }]);
+  assert(transcript.tools.a.isError);
+  assert.equal(transcript.tools.b.durationMs, 10);
+});

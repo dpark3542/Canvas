@@ -1,0 +1,158 @@
+import type {
+  JsonAgentSessionEvent, RpcExtensionUIRequest, RpcSessionState, SessionInfo,
+} from '@earendil-works/pi-coding-agent';
+
+export type PiEvent = JsonAgentSessionEvent;
+export type Message = Extract<PiEvent, { type: 'message_end' }>['message'];
+export type Assistant = Extract<Message, { role: 'assistant' }>;
+export type Block = Assistant['content'][number];
+export type ToolResult = Extract<Message, { role: 'toolResult' }>;
+// Model definitions can contain provider headers. Only these display fields cross HTTP.
+export type Model = Pick<NonNullable<RpcSessionState['model']>, 'id' | 'provider' | 'name'>;
+export type SessionState = Omit<RpcSessionState, 'model'> & { model?: Model };
+export type SessionItem = Omit<SessionInfo, 'created' | 'modified' | 'allMessagesText'> & {
+  created: string; modified: string;
+};
+export const USAGE_WIDGET = 'canvas.usage';
+export type Folder = { id: string; name: string; collapsed: boolean };
+export type Preferences = {
+  // Keep the v1 storage keys so existing folder assignments need no migration.
+  groups: Folder[];
+  sessionGroups: Record<string, string>;
+  sidebarCollapsed: boolean;
+  ungroupedCollapsed: boolean;
+};
+export type Metadata = Preferences & { version: 1; lastSession?: string; sessionDirs: string[] };
+export type ToolExecution = {
+  toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'>;
+  isError?: boolean; durationMs?: number; parentToolCallId?: string;
+};
+export type Transcript = {
+  messages: Message[];
+  tools: Record<string, ToolExecution>;
+  argumentText: Record<string, string>;
+  busy: boolean;
+  activity: string;
+};
+export type HistoryPosition = { revision: string; offset: number; before?: string };
+export type HistoryPage = HistoryPosition & Pick<Transcript, 'messages' | 'tools'>;
+export type ExtensionDialog = Extract<RpcExtensionUIRequest, { method: 'select' | 'confirm' | 'input' | 'editor' }>;
+export type Snapshot = {
+  state: SessionState | null;
+  cwd: string;
+  transcript: Transcript;
+  history: HistoryPosition;
+  dialogs: ExtensionDialog[];
+  statuses: Record<string, string>;
+  widgets: Record<string, string[]>;
+  error?: string;
+};
+export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string };
+
+export function emptyTranscript(messages: Message[] = []): Transcript {
+  const tools: Transcript['tools'] = {};
+  for (const message of messages) {
+    if (message.role === 'toolResult') {
+      tools[message.toolCallId] = {
+        toolName: message.toolName, args: {}, running: false, result: message, isError: message.isError, durationMs: message.durationMs,
+      };
+    }
+  }
+  return { messages, tools, argumentText: {}, busy: false, activity: '' };
+}
+
+// Tool results with a matching call render inside that call, not as separate messages.
+// Use the same display projection for history cursors and live browser messages.
+export function visibleMessages(messages: Message[]): Message[] {
+  const calls = new Set(messages.flatMap(m => m.role === 'assistant' ? m.content.filter(b => b?.type === 'toolCall').map(b => b.id) : []));
+  return messages.filter(m => m.role !== 'system' && !(m.role === 'custom' && !m.display) && !(m.role === 'toolResult' && calls.has(m.toolCallId)));
+}
+
+// Native RPC updates are delta-only in Pi 1.6.1. End events always win over partial data.
+export function reduceTranscript(value: Transcript, event: PiEvent): Transcript {
+  switch (event.type) {
+    case 'agent_start': return { ...value, busy: true, activity: 'Working' };
+    case 'agent_settled': return { ...value, busy: false, activity: event.aborted ? 'Interrupted' : '' };
+    case 'compaction_start': return { ...value, busy: true, activity: 'Compacting context' };
+    case 'auto_retry_start': return { ...value, busy: true, activity: `Retrying (${event.attempt}/${event.maxAttempts})` };
+    case 'compaction_end':
+      return { ...value, activity: event.errorMessage || (value.busy ? 'Working' : '') };
+    case 'message_start':
+      return { ...value, messages: [...value.messages, event.message] };
+    case 'message_end': {
+      const messages = [...value.messages];
+      const index = messages.findLastIndex(m => m.role === event.message.role && m.timestamp === event.message.timestamp &&
+        (m.role !== 'toolResult' || (event.message.role === 'toolResult' && m.toolCallId === event.message.toolCallId)));
+      const previous = index < 0 ? undefined : messages[index];
+      if (index < 0) messages.push(event.message);
+      else messages[index] = event.message;
+      const argumentText = { ...value.argumentText };
+      if (previous?.role === 'assistant') {
+        for (const block of previous.content) if (block?.type === 'toolCall') delete argumentText[block.id];
+      }
+      const next = { ...value, messages, argumentText };
+      if (event.message.role === 'toolResult') {
+        const m = event.message;
+        next.tools = { ...value.tools, [m.toolCallId]: {
+          ...value.tools[m.toolCallId], toolName: m.toolName,
+          args: value.tools[m.toolCallId]?.args ?? {}, running: false, result: m, isError: m.isError,
+          durationMs: m.durationMs ?? value.tools[m.toolCallId]?.durationMs,
+        } };
+      }
+      return next;
+    }
+    case 'message_update': {
+      const index = value.messages.findLastIndex(m => m.role === 'assistant' && m.stopReason === 'pending');
+      if (index < 0) return value;
+      const message = value.messages[index] as Assistant;
+      const content = [...message.content];
+      const update = event.assistantMessageEvent;
+      let argumentText = value.argumentText;
+      if ('contentIndex' in update) {
+        const i = update.contentIndex;
+        const block = content[i];
+        switch (update.type) {
+          case 'text_start': content[i] = { type: 'text', text: '' }; break;
+          case 'thinking_start': content[i] = { type: 'thinking', thinking: '' }; break;
+          case 'text_delta': content[i] = { type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;
+          case 'thinking_delta': content[i] = { type: 'thinking', thinking: (block?.type === 'thinking' ? block.thinking : '') + update.delta }; break;
+          case 'text_end': content[i] = { type: 'text', text: update.content }; break;
+          case 'thinking_end': content[i] = { type: 'thinking', thinking: update.content }; break;
+          case 'toolcall_start':
+            content[i] = { type: 'toolCall', id: update.id, name: update.toolName, arguments: {} };
+            argumentText = { ...argumentText, [update.id]: '' };
+            break;
+          case 'toolcall_delta':
+            if (block?.type === 'toolCall') argumentText = { ...argumentText, [block.id]: (argumentText[block.id] ?? '') + update.delta };
+            break;
+          case 'toolcall_end':
+            content[i] = update.toolCall;
+            argumentText = { ...argumentText };
+            delete argumentText[update.toolCall.id];
+            break;
+        }
+      }
+      const messages = [...value.messages];
+      messages[index] = { ...message, content, usage: event.usage };
+      return { ...value, messages, argumentText };
+    }
+    case 'tool_execution_start':
+    case 'tool_execution_update':
+    case 'tool_execution_end': {
+      const old = value.tools[event.toolCallId];
+      const tool: ToolExecution = {
+        ...old, toolName: event.toolName, args: 'args' in event ? event.args : old?.args ?? {},
+        running: event.type !== 'tool_execution_end',
+        parentToolCallId: event.parentToolCallId,
+      };
+      if (event.type === 'tool_execution_update') tool.result = event.partialResult;
+      if (event.type === 'tool_execution_end') {
+        tool.result = event.result;
+        tool.isError = event.isError;
+        tool.durationMs = event.durationMs;
+      }
+      return { ...value, tools: { ...value.tools, [event.toolCallId]: tool } };
+    }
+    default: return value;
+  }
+}

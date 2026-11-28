@@ -1,0 +1,102 @@
+import type { Assistant, Block, ToolExecution, Transcript } from '../shared.ts';
+
+export type ToolCall = Extract<Block, { type: 'toolCall' }>;
+export type ToolState = 'pending' | 'running' | 'complete' | 'error' | 'incomplete';
+type Kind = 'read' | 'search' | 'list' | 'edit' | 'write' | 'command' | 'other';
+const kinds: Record<string, Kind> = { read: 'read', grep: 'search', find: 'search', ls: 'list', edit: 'edit', write: 'write', bash: 'command' };
+export function toolKind(name: string): Kind { return Object.hasOwn(kinds, name) ? kinds[name] : 'other'; }
+export function toolState(execution: ToolExecution | undefined, busy: boolean): ToolState {
+  // A settled/aborted run must not leave a stale execution looking animated forever.
+  if (execution?.running) return busy ? 'running' : 'incomplete';
+  if (execution?.isError) return 'error';
+  if (execution?.result) return 'complete';
+  return busy ? 'pending' : 'incomplete';
+}
+export function toolArguments(args: unknown, execution?: ToolExecution) {
+  return execution?.args && typeof execution.args === 'object' && Object.keys(execution.args).length ? execution.args : args;
+}
+export function toolPresentation(name: string, args: unknown, state: ToolState) {
+  const kind = toolKind(name);
+  const values = args && typeof args === 'object' ? args as Record<string, unknown> : {};
+  const working = state === 'running' || state === 'pending';
+  const verbs: Record<Kind, [string, string, string]> = {
+    read: ['Reading', 'Read', 'Read'], search: ['Searching', 'Searched', 'Search'], list: ['Listing', 'Listed', 'Directory listing'],
+    edit: ['Editing', 'Edited', 'Edit'], write: ['Writing', 'Wrote', 'Write'], command: ['Running', 'Ran', 'Command'], other: ['Running', 'Called', 'Tool'],
+  };
+  let label = verbs[kind][working ? 0 : 1];
+  if (state === 'error') label = `${verbs[kind][2]} failed`;
+  if (state === 'incomplete') label = `${verbs[kind][2]} not completed`;
+  const path = typeof values.path === 'string' ? values.path : '';
+  const pattern = typeof values.pattern === 'string' ? values.pattern : '';
+  const command = typeof values.command === 'string' ? values.command : '';
+  const target = kind === 'command' ? command : kind === 'search' ? pattern || path : kind === 'other' ? name : path;
+  const basename = path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
+  const hint = kind === 'read' || kind === 'edit' || kind === 'write' ? basename || path : target;
+  const icon = kind === 'command' ? 'terminal' : kind === 'search' ? 'search' : kind === 'list' ? 'folder' : kind === 'edit' || kind === 'write' ? 'edit' : kind === 'read' ? 'file' : 'tool';
+  return { kind, label, hint, target, icon, working } as const;
+}
+export function toolDuration(durationMs: number | undefined) {
+  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return '';
+  if (durationMs < 1000) return '<1s';
+  const seconds = Math.floor(durationMs / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+
+export type ActivityPart = { index: number } & ({ type: 'block'; block: Block } | { type: 'exploration'; blocks: Block[] });
+export function activityParts(content: Assistant['content']): ActivityPart[] {
+  const parts: ActivityPart[] = [];
+  let group: Extract<ActivityPart, { type: 'exploration' }> | undefined;
+  for (let index = 0; index < content.length; index++) {
+    const block = content[index];
+    if (!block) { group = undefined; continue; }
+    if (block.type === 'toolCall' && ['read', 'search', 'list'].includes(toolKind(block.name))) {
+      if (!group) { group = { type: 'exploration', index, blocks: [] }; parts.push(group); }
+      group.blocks.push(block);
+    } else if (block.type === 'thinking' && group) {
+      // Retain reasoning chronologically without splitting adjacent exploration calls.
+      group.blocks.push(block);
+    } else {
+      group = undefined;
+      parts.push({ type: 'block', index, block });
+    }
+  }
+  return parts;
+}
+export function explorationSummary(blocks: Block[], tools: Transcript['tools'], busy: boolean) {
+  const calls = blocks.filter((b): b is ToolCall => b.type === 'toolCall');
+  const states = calls.map(call => toolState(tools[call.id], busy));
+  const working = states.some(s => s === 'running' || s === 'pending');
+  const failed = states.filter(s => s === 'error').length;
+  const incomplete = states.some(s => s === 'incomplete');
+  const count = (kind: Kind, noun: string) => {
+    const total = calls.filter(call => toolKind(call.name) === kind).length;
+    return total ? `${total} ${noun}${total === 1 ? '' : noun === 'search' ? 'es' : 's'}` : '';
+  };
+  const directories = calls.filter(call => toolKind(call.name) === 'list').length;
+  return {
+    label: working ? 'Exploring' : incomplete ? 'Exploration not completed' : 'Explored',
+    hint: [count('read', 'file'), count('search', 'search'), directories ? `${directories} ${directories === 1 ? 'directory' : 'directories'}` : ''].filter(Boolean).join(', '),
+    working, failed, incomplete,
+  };
+}
+
+// Only a small tail is materialized, even when a folded command retains megabytes.
+// This is a display preview, never a replacement for the native result.
+export function toolPreview(content: unknown, maxLines = 3, width = 180): string {
+  if (!Array.isArray(content) || maxLines < 1 || width < 1) return '';
+  const lines: string[] = [];
+  for (let i = content.length - 1; i >= 0 && lines.length < maxLines; i--) {
+    const block = content[i];
+    if (block?.type !== 'text' || typeof block.text !== 'string') continue;
+    const text: string = block.text;
+    let end = text.length;
+    if (text.endsWith('\n')) end--;
+    while (end > 0 && lines.length < maxLines) {
+      const start = text.lastIndexOf('\n', end - 1) + 1;
+      const clipped = end - start > width;
+      lines.unshift(text.slice(start, Math.min(end, start + width)).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '') + (clipped ? '…' : ''));
+      end = start - 1;
+    }
+  }
+  return lines.join('\n');
+}

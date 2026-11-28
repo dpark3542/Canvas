@@ -1,0 +1,197 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { readFile, stat } from 'node:fs/promises';
+import { resolve, sep, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { VERSION, type RpcCommand, type RpcExtensionUIResponse } from '@earendil-works/pi-coding-agent';
+import { Agent, Conflict } from './agent.ts';
+import { MetadataStore, Sessions, validatePreferences } from './sessions.ts';
+
+const root = resolve(dirnameOf(import.meta.url), '..');
+function dirnameOf(url: string) { return fileURLToPath(new URL('.', url)); }
+const mime: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
+};
+export function sameSecret(actual: string | undefined, expected: string): boolean {
+  if (!actual) return false;
+  const a = Buffer.from(actual), b = Buffer.from(expected);
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+export function trustedRequest(req: IncomingMessage, port: number): boolean {
+  const host = req.headers.host;
+  if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return false;
+  const origin = req.headers.origin;
+  if (origin !== undefined && origin !== `http://${host}`) return false;
+  const site = req.headers['sec-fetch-site'];
+  if (site && site !== 'same-origin' && site !== 'none') return false;
+  if (req.method !== 'GET' && req.method !== 'HEAD') {
+    if (origin !== `http://${host}` || req.headers['x-canvas-request'] !== '1') return false;
+  }
+  return true;
+}
+function json(res: ServerResponse, status: number, value: unknown) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(value));
+}
+async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  if (req.headers['content-type']?.split(';')[0] !== 'application/json') throw new Error('Expected application/json.');
+  const chunks: Buffer[] = [];
+  let length = 0;
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 1024 * 1024) throw new Error('Request exceeds 1 MiB.');
+    chunks.push(chunk);
+  }
+  const value = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Expected a JSON object.');
+  return value;
+}
+function text(value: unknown, field: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw new Error(`Missing ${field}.`);
+  return value;
+}
+export function controlCommand(value: unknown): RpcCommand {
+  if (!value || typeof value !== 'object') throw new Error('Invalid command.');
+  const c = value as Record<string, unknown>;
+  switch (c.type) {
+    case 'prompt': return { type: 'prompt', message: text(c.message, 'message') };
+    case 'abort': case 'get_available_models': case 'get_available_thinking_levels': case 'get_commands': return { type: c.type };
+    case 'set_model': return { type: 'set_model', provider: text(c.provider, 'provider'), modelId: text(c.modelId, 'modelId') };
+    case 'set_thinking_level':
+      if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(c.level))) throw new Error('Invalid thinking level.');
+      return { type: 'set_thinking_level', level: c.level as Extract<RpcCommand, { type: 'set_thinking_level' }>['level'] };
+    default: throw new Error('Unsupported browser command.');
+  }
+}
+function dialogResponse(value: Record<string, unknown>): RpcExtensionUIResponse {
+  const id = text(value.id, 'dialog id');
+  if (value.cancelled === true) return { type: 'extension_ui_response', id, cancelled: true };
+  if (typeof value.confirmed === 'boolean') return { type: 'extension_ui_response', id, confirmed: value.confirmed };
+  if (typeof value.value === 'string') return { type: 'extension_ui_response', id, value: value.value };
+  throw new Error('Invalid extension dialog response.');
+}
+
+export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean } = {}) {
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const metadata = new MetadataStore(resolve(options.dataDir ?? resolve(cwd, '.canvas'), 'ui.json'));
+  await metadata.load();
+  const sessions = new Sessions(cwd, metadata);
+  const clients = new Set<ServerResponse>();
+  const publish = (event: string, value: unknown) => {
+    if (event === 'sessions-changed') sessions.invalidate();
+    const record = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`;
+    for (const res of clients) {
+      // A suspended tab must not hold up Pi or buffer unbounded transcript data.
+      if (res.writableLength > 4 * 1024 * 1024) { clients.delete(res); res.destroy(); }
+      else res.write(record);
+    }
+  };
+  const agent = new Agent(sessions, publish);
+  const token = randomBytes(32).toString('hex');
+  let port = 0;
+  let vite: import('vite').ViteDevServer | undefined;
+  const server = createServer((req, res) => { void handle(req, res); });
+  if (options.dev) {
+    const { createServer: createVite } = await import('vite');
+    vite = await createVite({ root, server: { middlewareMode: true, hmr: false }, appType: 'spa' });
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse) {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'no-referrer');
+    res.setHeader('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'");
+    try {
+      if (!trustedRequest(req, port)) return json(res, 403, { error: 'Untrusted browser request.' });
+      const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
+      const path = decodeURIComponent(url.pathname);
+      if (path.startsWith('/api/')) {
+        if (path === '/api/connect' && req.method === 'POST') {
+          if (!sameSecret(req.headers.authorization?.replace(/^Bearer /, ''), token)) return json(res, 403, { error: 'Invalid launch token.' });
+          res.setHeader('Set-Cookie', `canvas_${port}=${token}; HttpOnly; SameSite=Strict; Path=/`);
+          return json(res, 200, {});
+        }
+        const cookie = req.headers.cookie?.split('; ').find(c => c.startsWith(`canvas_${port}=`))?.split('=')[1];
+        if (!sameSecret(cookie, token)) return json(res, 401, { error: 'Open the launch URL printed by Canvas to connect.' });
+        res.setHeader('Cache-Control', 'no-store');
+        if (path === '/api/bootstrap' && req.method === 'GET') {
+          return json(res, 200, { metadata: metadata.get(), sessions: await sessions.list(), cwd });
+        }
+        if (path === '/api/sessions' && req.method === 'GET') return json(res, 200, await sessions.list());
+        if (path === '/api/events' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
+          res.write(`event: snapshot\ndata: ${JSON.stringify(agent.snapshot())}\n\n`);
+          clients.add(res);
+          const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15_000);
+          res.on('close', () => { clearInterval(heartbeat); clients.delete(res); });
+          return;
+        }
+        if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
+        const input = await body(req);
+        switch (path) {
+          case '/api/new': return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory') }));
+          case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'session path') }));
+          case '/api/history': return json(res, 200, agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
+          case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
+          case '/api/dialog': await agent.respond(dialogResponse(input)); return json(res, 200, {});
+          case '/api/rename': await agent.rename(text(input.path, 'session path'), text(input.name, 'name')); return json(res, 200, {});
+          case '/api/ui': {
+            const preferences = validatePreferences(input);
+            const next = await metadata.update(m => ({ ...m, ...preferences }));
+            publish('metadata', next);
+            return json(res, 200, next);
+          }
+          default: return json(res, 404, { error: 'Not found.' });
+        }
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') return json(res, 405, { error: 'Method not allowed.' });
+      if (path.split('/').some(p => ['.git', '.canvas', '.reference', '.cache', '.env'].includes(p) || p.startsWith('.env.'))) return json(res, 404, { error: 'Not found.' });
+      if (vite) {
+        vite.middlewares(req, res, () => json(res, 404, { error: 'Not found.' }));
+        return;
+      }
+      const directory = resolve(root, 'dist');
+      const file = resolve(directory, path === '/' ? 'index.html' : `.${path}`);
+      if (!file.startsWith(directory + sep) || !(await stat(file)).isFile()) return json(res, 404, { error: 'Not found.' });
+      const content = await readFile(file);
+      res.writeHead(200, { 'Content-Type': mime[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
+      res.end(req.method === 'HEAD' ? undefined : content);
+    } catch (error) {
+      if (res.headersSent) { res.destroy(); return; }
+      const status = error instanceof Conflict ? 409 : (error as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 400;
+      json(res, status, { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  await new Promise<void>((done, fail) => {
+    server.once('error', fail);
+    server.listen(options.port ?? 5173, '127.0.0.1', done);
+  });
+  port = (server.address() as { port: number }).port;
+  return {
+    server, agent, sessions, metadata, token, url: `http://127.0.0.1:${port}`,
+    async close() {
+      const closed = new Promise<void>((done, fail) => server.close(error => error ? fail(error) : done()));
+      for (const client of clients) client.end();
+      await agent.stop();
+      await vite?.close();
+      server.closeIdleConnections();
+      await closed;
+    },
+  };
+}
+
+if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+  const app = await createCanvasServer({
+    dev: process.argv.includes('--dev'), port: Number(process.env.PORT ?? 5173), dataDir: process.env.CANVAS_DATA_DIR,
+  });
+  console.log(`\nCanvas · Pi ${VERSION}\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Pi.\n`);
+  let stopping = false;
+  const stop = () => {
+    if (stopping) return;
+    stopping = true;
+    void app.close().then(() => process.exit(0), error => { console.error(error); process.exit(1); });
+  };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+}

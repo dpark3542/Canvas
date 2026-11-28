@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.canvas/
+.cache/
+.reference/
+playwright-report/
+test-results/
+.env
+.DS_Store

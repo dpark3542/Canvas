@@ -1,0 +1,37 @@
+{
+  "name": "pi-canvas",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "scripts": {
+    "dev": "node --watch server/index.ts --dev",
+    "build": "tsc --noEmit && vite build",
+    "start": "node server/index.ts",
+    "check": "tsc --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "test:browser": "PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright playwright test",
+    "test:browser:install": "PLAYWRIGHT_BROWSERS_PATH=.cache/ms-playwright playwright install chromium"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.6.1",
+    "@streamdown/code": "2.0.1",
+    "@streamdown/math": "1.0.4",
+    "@streamdown/mermaid": "1.0.4",
+    "katex": "0.18.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "streamdown": "2.8.1"
+  },
+  "overrides": { "katex": "$katex" },
+  "devDependencies": {
+    "@playwright/test": "1.60.0",
+    "@types/node": "22.19.19",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "typescript": "5.9.3",
+    "vite": "8.4.0"
+  }
+}
