@@ -19,10 +19,11 @@ export function conversationTurns(messages: Message[], offset: number, tools: Tr
       byMessage.set(index, turn);
       const message = messages[index];
       if (message.role !== 'assistant') continue;
-      const commentary = message.stopReason === 'toolUse' || message.content.some(b => b?.type === 'toolCall');
       message.content.forEach((block, blockIndex) => {
         if (block?.type === 'toolCall') turn.callIds.push(block.id);
-        if (block && (block.type !== 'text' || commentary)) turn.steps.push({ key: `${keys[indexes.indexOf(index)]}|${blockIndex}`, message: index, block: blockIndex });
+        // Agent prose is always part of the conversation, even when Pi placed it
+        // beside a tool call. Only reasoning and tool activity belong in Worked.
+        if (block && block.type !== 'text') turn.steps.push({ key: `${keys[indexes.indexOf(index)]}|${blockIndex}`, message: index, block: blockIndex });
       });
     }
     turn.header = turn.steps[0]?.message;

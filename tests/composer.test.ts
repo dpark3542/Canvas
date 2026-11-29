@@ -61,4 +61,6 @@ test('one work log per turn chooses only the latest active thought/tool and surv
   assert.equal(prepended.turns[0].id, recent.turns[0].id, 'Loading the preceding prompt cannot reset disclosure state.');
   const two = conversationTurns([user, first, { ...user, timestamp: 4 }, { ...last, timestamp: 5 }], 0, {}, true, new Map());
   assert.equal(two.turns.length, 2); assert.equal(two.turns[0].active, undefined);
+  const mixed: Message = { ...assistant, timestamp: 6, stopReason: 'toolUse', content: [{ type: 'text', text: 'Keep this agent message visible.' }, { type: 'thinking', thinking: 'Private work.' }, { type: 'toolCall', id: 'mixed', name: 'read', arguments: {} }] };
+  assert.deepEqual(conversationTurns([user, mixed], 0, {}, false, new Map()).turns[0].steps.map(step => step.block), [1, 2], 'Assistant prose is not hidden inside Worked.');
 });

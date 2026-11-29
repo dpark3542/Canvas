@@ -60,7 +60,7 @@ test('folders reorder, nest, reject cycles and keep Unsorted as a normal destina
   const newChat = (await page.getByRole('button', { name: 'New chat', exact: true }).boundingBox())!;
   const newFolder = (await page.getByRole('button', { name: 'New folder', exact: true }).boundingBox())!;
   expect(newFolder.y).toBeGreaterThan(newChat.y);
-  await expect(page.locator('.thinking > .markdown')).toContainText('latest thought');
+  await expect(page.locator('.reasoning-item > .markdown')).toContainText('latest thought');
   const session = app.agent.view.state!.sessionFile!, id = app.agent.view.state!.sessionId;
   for (const name of ['Work', 'Personal']) {
     await page.getByRole('button', { name: 'New folder', exact: true }).click(); await page.getByRole('textbox', { name: 'Folder name' }).fill(name); await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -100,7 +100,7 @@ test('folders reorder, nest, reject cycles and keep Unsorted as a normal destina
 
 test('latest reasoning streams in place; completed reasoning and tools fold into one work log', async ({ page }) => {
   await connect(page); await createChat(page); await prompt(page, 'thinking-live');
-  const thought = page.locator('.thinking > .markdown');
+  const thought = page.locator('.reasoning-item > .markdown');
   await expect(thought).toBeVisible(); await expect(thought).toContainText('latest thought');
   const retained = await thought.elementHandle();
   fixture.extendThought('Now checking the next part of the same thought.');
@@ -114,7 +114,6 @@ test('latest reasoning streams in place; completed reasoning and tools fold into
   await expect(page.locator('.work-log-toggle')).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('.assistant .answer-block')).toContainText('Finished thinking.');
   await page.locator('.work-log-toggle').click();
-  await page.locator('.thinking > summary').click();
   await expect(thought).toContainText('latest thought');
   await page.locator('.work-log-toggle').click();
   await expect(thought).toHaveCount(0);
@@ -147,7 +146,7 @@ test('a foreground reader anchored in older history keeps a new completion unrea
   const history = seedHistory(fixture.cwd);
   await connect(page); await page.locator(`.session-row[data-session-path=${JSON.stringify(history.path)}]`).click();
   await expect(page.getByRole('heading', { name: 'History reply 79', exact: true })).toBeVisible();
-  await prompt(page, 'thinking-live'); await expect(page.locator('.thinking > .markdown')).toBeVisible();
+  await prompt(page, 'thinking-live'); await expect(page.locator('.reasoning-item > .markdown')).toBeVisible();
   await page.locator('.conversation').evaluate(node => { node.scrollTop = 80; });
   fixture.releaseThoughts();
   const indicator = page.locator('.session-row[aria-current="page"] .session-indicator');
@@ -162,7 +161,7 @@ test('conversation follows the latest output while it is at the bottom', async (
   const conversation = page.locator('.conversation');
   await expect.poll(() => conversation.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
   fixture.extendThought('More live output.\n'.repeat(180));
-  await expect(page.locator('.thinking > .markdown')).toContainText('More live output.');
+  await expect(page.locator('.reasoning-item > .markdown')).toContainText('More live output.');
   await expect.poll(() => conversation.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
   fixture.releaseThoughts();
   await expect(page.getByRole('button', { name: 'Send prompt', exact: true })).toBeVisible();
@@ -312,7 +311,7 @@ test('very old user prompts rewrite into native branches; Pi replies only offer 
 
 test('messages steer a running Pi response, survive reconnect, and stop clears the native queue', async ({ page }) => {
   await connect(page); await createChat(page); await prompt(page, 'thinking-live');
-  await expect(page.locator('.thinking > .markdown')).toBeVisible();
+  await expect(page.locator('.reasoning-item > .markdown')).toBeVisible();
   const calls = fixture.requests.length;
   const textbox = page.getByRole('textbox', { name: 'Prompt', exact: true });
   await textbox.fill('Give me a brief summary instead.');
@@ -333,7 +332,7 @@ test('messages steer a running Pi response, survive reconnect, and stop clears t
   await expect(page.locator('.queue-status')).toHaveCount(0);
   expect(JSON.stringify(fixture.requests.at(-1))).toContain('Give me a brief summary instead.');
   expect(app.agent.view.transcript.messages.some(m => m.role === 'assistant' && m.stopReason === 'aborted')).toBe(false);
-  await prompt(page, 'thinking-live'); await expect(page.locator('.thinking > .markdown')).toBeVisible();
+  await prompt(page, 'thinking-live'); await expect(page.locator('.reasoning-item > .markdown')).toBeVisible();
   await textbox.fill('This queued instruction should be cleared.');
   await page.getByRole('button', { name: 'Steer response', exact: true }).click();
   await expect(page.locator('.queue-status')).toHaveText('1 queued');

@@ -53,11 +53,13 @@ test('Codex-like UI: native stream, rendering, folders, extensions, usage, recon
   const colors = await page.locator('[data-streamdown="code-block-body"] span[style]').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).color))]);
   expect(colors.length).toBeGreaterThan(1);
   expect(await page.evaluate(() => (window as unknown as { canvasInjected?: boolean }).canvasInjected)).toBeUndefined();
-  await expect(page.locator('.thinking > .markdown')).toHaveCount(0);
+  await expect(page.locator('.reasoning-item > .markdown')).toHaveCount(0);
   await expect(page.locator('.tool-body')).toHaveCount(0);
   await page.locator('.work-log-toggle').first().click();
-  await page.locator('.thinking > summary').first().click();
-  await expect(page.getByText('Checking the local session.', { exact: false }).first()).toBeVisible();
+  const reasoning = page.locator('.reasoning-item').first();
+  await expect(reasoning).toContainText('Checking the local session.');
+  await expect(reasoning.locator('svg')).toHaveCount(1);
+  await expect(reasoning.locator('summary')).toHaveCount(0);
   await page.locator('.tool-block > summary').filter({ hasText: 'Read' }).first().click();
   await expect(page.getByText('native-tool-result', { exact: false }).first()).toBeVisible();
 
@@ -167,6 +169,7 @@ test('activity shows only the latest live step, then keeps details behind one fo
   await expect(group).toHaveText('Worked');
   await expect(group).toHaveAttribute('aria-expanded', 'false');
   await expect(group).not.toContainText(/step|failed/);
+  const groupTop = (await group.boundingBox())!.y;
   await group.click();
   const command = page.locator('.tool-block').filter({ has: page.locator('.command-hint') });
   const calls = page.locator('.tool-block').filter({ has: page.locator('.tool-hint:not(.command-hint)') });
@@ -175,13 +178,14 @@ test('activity shows only the latest live step, then keeps details behind one fo
   await expect(calls.nth(1).locator('.tool-hint')).toHaveText('guide.md');
   await expect(calls.nth(2)).toHaveAttribute('data-tool-state', 'error');
   await expect(calls.nth(2).locator('.tool-label')).toHaveText('Read failed');
+  expect(Math.abs((await group.boundingBox())!.y - groupTop)).toBeLessThan(2);
   await command.locator(':scope > summary').click();
   await expect(command.locator('.tool-arguments')).toContainText('printf');
   await expect(command.locator('.tool-output')).toContainText('checks passed');
   await expect(page.locator('.tool-preview')).toHaveCount(0);
   await group.click();
   await expect(page.locator('.tool-body')).toHaveCount(0);
-  await expect(page.locator('.thinking > .markdown')).toHaveCount(0);
+  await expect(page.locator('.reasoning-item > .markdown')).toHaveCount(0);
   await page.screenshot({ path: '.reference/canvas-tool-activity.png', fullPage: true, animations: 'disabled' });
   expect(errors).toEqual([]);
 });
@@ -375,7 +379,7 @@ test('recent history first; prepending preserves viewport, selection, disclosure
   await expect.poll(() => conversation.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
   expect(requests.length).toBe(0);
   await expect(page.getByText('History prompt 0', { exact: true })).toHaveCount(0);
-  await expect(page.locator('.thinking > .markdown')).toHaveCount(0);
+  await expect(page.locator('.reasoning-item > .markdown')).toHaveCount(0);
   const exploration = page.locator('.work-log-toggle').last();
   await exploration.click();
   const disclosure = page.locator('.tool-block').last();

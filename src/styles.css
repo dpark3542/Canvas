@@ -94,9 +94,13 @@ main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overf
 .connection { margin-left: auto; font-size: 12px; color: var(--muted); flex-shrink: 0; }
 .conversation { position: relative; overflow: auto; flex: 1; min-height: 0; padding: 16px 20px 24px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; overflow-anchor: none; }
 .conversation-inner { min-width: 0; display: flow-root; }
-.history-loader { display: grid; justify-items: center; gap: 6px; min-height: 36px; padding: 8px 0; color: var(--muted); font-size: 12px; text-align: center; }
-.history-loader button { padding: 5px 9px; }
-.history-loader p { margin: 0; font-size: 11px; }
+.history-loader { display: grid; justify-items: center; min-height: 24px; padding: 4px 0 10px; color: var(--muted); }
+.history-marker { position: relative; display: grid; place-items: center; width: 42px; height: 20px; padding: 0; color: inherit; }
+.history-marker::before { content: ''; width: 30px; border-top: 1px solid currentColor; opacity: .55; }
+.history-marker::after { content: ''; position: absolute; width: 4px; height: 4px; border: 1px solid currentColor; border-radius: 50%; background: var(--surface); }
+.history-marker:hover { background: transparent; color: var(--text); }
+.history-marker[aria-busy="true"]::after { background: currentColor; }
+.history-error .history-marker { color: var(--error); }
 .empty { display: flex; flex-direction: column; justify-content: center; align-items: center; min-height: 48vh; gap: 5px; }
 .empty h1 { font-size: 28px; font-weight: 500; letter-spacing: -.8px; margin-bottom: 12px; }
 .new-chat { padding-bottom: clamp(24px, 8vh, 72px); }
@@ -111,9 +115,11 @@ main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overf
 .message.work-summary-only { margin-bottom: 8px; }
 .work-log-toggle { display: flex; align-items: center; gap: 8px; padding: 3px 0; min-height: 24px; margin: 0; color: var(--activity-text); font-size: 14px; text-align: left; }
 .work-log-toggle:hover { background: none; color: var(--text); }
-.activity-item > .thinking { margin: 7px 0 12px; }
-.live-thinking { padding: 2px 0; }
-.live-thinking > .markdown { padding: 0; }
+.reasoning-item { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; margin: 7px 0 14px; color: var(--activity-text); font-size: 14px; }
+.reasoning-icon { display: flex; padding-top: 5px; color: var(--muted); }
+.live-reasoning .reasoning-icon { color: var(--activity-text); }
+.reasoning-item > .markdown { min-width: 0; padding: 0; font-size: inherit; }
+.reasoning-item > .markdown p { margin-bottom: 10px; }
 .live-tool { display: flex; gap: 8px; padding: 4px 0; color: var(--activity-text); font-size: 14px; }
 .answer-block + .answer-block { margin-top: 15px; }
 .live-status { font-size: 14px; padding: 10px 0; }

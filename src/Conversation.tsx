@@ -23,7 +23,7 @@ const noAnnotations: Annotation[] = [];
 
 const MessageView = memo(function MessageView({ message, position, tools, argumentText, turn, expanded, pins, busy, canRewrite, onExpand, onInspect, onRewrite }: {
   message: Message; position: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; turn: Turn; expanded: boolean; pins: Set<string>; busy: boolean; canRewrite: boolean;
-  onExpand: () => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void;
+  onExpand: (anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void;
 }) {
   const key = messageKey(message, position);
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Pi' : message.role;
@@ -50,13 +50,14 @@ const MessageView = memo(function MessageView({ message, position, tools, argume
       </div>;
     }
     return <div key={index} className={stepKeys.has(blockKey) ? 'activity-item' : 'answer-block'} data-activity-key={stepKeys.has(blockKey) ? blockKey : undefined} data-annotation-source={blockKey} hidden={!visible}>
-      {block.type === 'thinking' ? active && !expanded && !pinned ? <div className="thinking live-thinking"><Markdown text={block.thinking || 'Thinking…'} streaming /></div> : <Disclosure className="thinking" autoOpen={pinned} suspended={!visible} onInspect={inspect} summary={<><span>Reasoning</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
-        {() => <Markdown text={block.thinking || 'Thinking is not available for this response.'} />}
-      </Disclosure> : <Markdown text={block.text} streaming={streaming} />}
+      {block.type === 'thinking' ? visible && <div className={`reasoning-item${active ? ' live-reasoning' : ''}`} role="group" aria-label="Reasoning">
+        <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span>
+        <Markdown text={block.thinking || (active ? 'Thinking…' : 'Thinking is not available for this response.')} streaming={active && busy} />
+      </div> : <Markdown text={block.text} streaming={streaming} />}
     </div>;
   }
   return <article data-message data-message-key={key} data-position={position} data-folded={folded || undefined} className={`message ${message.role}${summaryOnly ? ' work-summary-only' : ''}`} aria-label={`${label} message`}>
-    {header && (!busy || expanded) && <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={onExpand} title={disclosed ? 'Hide activity' : 'Show activity'}><span>Worked</span><span className="disclosure-chevron" style={{ transform: disclosed ? 'rotate(90deg)' : undefined }}><Icon name="chevron" size={12} /></span></button>}
+    {header && (!busy || expanded) && <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={event => onExpand(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}><span>Worked</span><span className="disclosure-chevron" style={{ transform: disclosed ? 'rotate(90deg)' : undefined }}><Icon name="chevron" size={12} /></span></button>}
     {message.edited && <div className="edited-label">Edited by you · branched copy</div>}
     {message.role === 'assistant' ? <>
       {message.content.map(blockView)}
@@ -124,7 +125,7 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     reading.current(remaining < 2);
     lastScroll.current = element.scrollTop;
   }
-  useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.busy]);
+  useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.busy, expanded, pins]);
   useEffect(() => {
     const element = scroller.current!;
     element.scrollTop = element.scrollHeight; lastScroll.current = element.scrollTop;
@@ -180,6 +181,23 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     }
     return true;
   }
+  function toggleWork(turn: Turn, control: HTMLElement) {
+    const element = scroller.current;
+    // Expanding activity is an explicit reading action: keep its control in
+    // place instead of treating the newly mounted content as live output.
+    if (element) {
+      sticking.current = false;
+      restoredScrollTop.current = undefined;
+      anchor.current = { node: control, top: control.getBoundingClientRect().top - element.getBoundingClientRect().top };
+    }
+    const close = expanded.has(turn.id) || turn.steps.some(step => pins.has(step.key));
+    if (close) setPins(old => new Set([...old].filter(key => !turn.steps.some(step => step.key.split('|')[0] === key.split('|')[0]))));
+    setExpanded(old => {
+      const next = new Set(old);
+      if (close) next.delete(turn.id); else next.add(turn.id);
+      return next;
+    });
+  }
   return <div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
     // A delayed scroll event from our prepend/resize correction must not replace
@@ -192,11 +210,14 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     lastScroll.current = element.scrollTop; rememberAnchor();
   }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }} onKeyDown={event => { if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }}>
     <div className="conversation-inner" ref={inner}>
-      {before && <div className="history-loader" ref={sentinel}><button disabled={loading} onClick={() => void loadEarlier()}>{loading ? 'Loading earlier messages…' : error ? 'Retry loading earlier messages' : 'Load earlier messages'}</button>{error && <p role="alert">{error}</p>}</div>}
+      {before && <div className={`history-loader${error ? ' history-error' : ''}`} ref={sentinel}>
+        <button className="history-marker" type="button" aria-label={loading ? 'Loading earlier messages' : error ? 'Retry loading earlier messages' : 'Load earlier messages'} title={error || (loading ? 'Loading earlier messages' : 'Load earlier messages')} aria-busy={loading || undefined} disabled={loading} onClick={() => void loadEarlier()} />
+        {error && <p className="sr-only" role="alert">{error}</p>}
+      </div>}
       {!visible.length && <div className="empty"><h1>What will you build?</h1><span className="workspace-label" title={cwd}><Icon name="folder" size={17} />{cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd}</span></div>}
       {visible.map((message, index) => {
         const turn = plan.byMessage.get(index)!;
-        return <MessageView key={messageKey(message, offset + index)} message={message} position={offset + index} tools={tools} argumentText={transcript.argumentText} turn={turn} expanded={expanded.has(turn.id)} pins={pins} busy={transcript.busy && turn === current} canRewrite={canRewrite} onExpand={() => { const close = expanded.has(turn.id) || turn.steps.some(step => pins.has(step.key)); if (close) setPins(old => new Set([...old].filter(key => !turn.steps.some(step => step.key.split('|')[0] === key.split('|')[0])))); setExpanded(old => { const next = new Set(old); if (close) next.delete(turn.id); else next.add(turn.id); return next; }); }} onInspect={inspect} onRewrite={onRewrite} />;
+        return <MessageView key={messageKey(message, offset + index)} message={message} position={offset + index} tools={tools} argumentText={transcript.argumentText} turn={turn} expanded={expanded.has(turn.id)} pins={pins} busy={transcript.busy && turn === current} canRewrite={canRewrite} onExpand={control => toggleWork(turn, control)} onInspect={inspect} onRewrite={onRewrite} />;
       })}
       {transcript.busy && !current?.active && !transcript.messages.some(m => m.role === 'assistant' && m.stopReason === 'pending' && m.content.some(b => b.type === 'text' && b.text)) && <div className="live-status" role="status"><span className="activity-shimmer">{transcript.activity || 'Working'}</span></div>}
     </div>
