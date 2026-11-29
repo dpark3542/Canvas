@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
@@ -9,7 +10,7 @@ test('server shutdown disposes Pi and persists an interrupted partial turn', { t
   const previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = fixture.agentDir;
   let closed = false;
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: fixture.root + '/ui' });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
   t.after(async () => {
     if (!closed) await app.close();
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;

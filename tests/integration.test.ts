@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { createCanvasServer } from '../server/index.ts';
 import { piExecutable } from '../server/rpc.ts';
@@ -25,7 +26,7 @@ test('native Pi: HTTP/SSE create, stream, tools, abort, cross-cwd switch and CLI
     else process.env.PI_CODING_AGENT_DIR = previous;
     await fixture.close();
   });
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: fixture.root + '/ui' });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
   closeApp = () => app.close();
   const origin = app.url;
   const connected = await fetch(origin + '/api/connect', { method: 'POST', headers: {
@@ -121,7 +122,7 @@ test('native Pi: HTTP/SSE create, stream, tools, abort, cross-cwd switch and CLI
   // Release the writer before the real CLI resumes Canvas's file.
   await app.agent.stop();
   const cliPromise = exec(process.execPath, [piExecutable(), '--mode', 'json', '--offline', '--session', path, 'hello from CLI'], {
-    cwd: fixture.otherCwd, env: { ...process.env, ...fixture.env }, maxBuffer: 4 * 1024 * 1024, signal: t.signal,
+    cwd: fixture.otherCwd, env: { ...process.env, ...fixture.env }, maxBuffer: 4 * 1024 * 1024, signal: t.signal, windowsHide: true,
   });
   cliPromise.child.stdin?.end();
   const cli = await cliPromise;

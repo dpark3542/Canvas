@@ -20,7 +20,7 @@ npm run build
 npm start
 ```
 
-`PORT=5174 npm start` changes the port. The server always binds to `127.0.0.1`; it is not intended for remote hosting. Development also uses this same authenticated Node server, not a separate public Vite server. Reload the browser after editing frontend code.
+`npm start -- --port 5174` changes the port on every shell (and works with `npm run dev -- --port 5174`). The server always binds to `127.0.0.1`; it is not intended for remote hosting. Development also uses this same authenticated Node server, not a separate public Vite server. Reload the browser after editing frontend code. If an environment variable is preferred on Windows, use `$env:PORT = 5174; npm start` in PowerShell or `set "PORT=5174" && npm start` in Command Prompt.
 
 ### Pi setup
 
@@ -29,16 +29,16 @@ Canvas pins a project-local copy of Pi 1.6.1, matching the version inspected for
 If authentication is not configured, open the local CLI and use `/login`:
 
 ```sh
-./node_modules/.bin/pi
+npm exec -- pi
 ```
 
-Pi's own auth/config/session **data** remains in its native locations (normally `~/.pi/agent`, or `PI_CODING_AGENT_DIR`). This is not a global dependency installation.
+Pi's own auth/config/session **data** remains in its native locations (normally `~/.pi/agent`; on Windows, `%USERPROFILE%\.pi\agent`; or `PI_CODING_AGENT_DIR`). This is not a global dependency installation.
 
-Canvas starts Pi with `--offline` to prevent automatic package/tool downloads and model-catalog refreshes. **Explicit model requests and the requested subscription-usage display still use the network normally.** Already installed resources and cached models are reused. Install any additional dependencies locally yourself. Extensions and agent tools have Pi's usual OS permissions; Canvas is not a sandbox.
+Canvas starts Pi with `--offline` to prevent automatic package/tool downloads and model-catalog refreshes. **Explicit model requests and the requested subscription-usage display still use the network normally.** Already installed resources and cached models are reused. Install any additional dependencies locally yourself. Extensions and agent tools have Pi's usual OS permissions; Canvas is not a sandbox. On Windows, Pi's `bash` tool still needs the shell Pi supports (such as Git Bash); Canvas does not translate agent tool commands. Use Pi's native PowerShell tool when that is the appropriate configured tool.
 
 ## Use
 
-- **New chat:** choose an existing working directory. Alternatively, submit the initial composer prompt to create a chat in the default working directory. The empty-chat composer sits below the heading/workspace badge; after sending, it stays at the bottom.
+- **New chat:** choose an existing working directory. Alternatively, submit the initial composer prompt to create a chat in the default working directory. Native paths work, including `C:\…` and `~\…` on Windows. The empty-chat composer sits below the heading/workspace badge; after sending, it stays at the bottom.
 - **Sessions:** native global discovery across working directories. Click to resume. The app shell stays fixed; the conversation and session list scroll independently, without moving the page. Conversation/composer margins are small and use the available width.
 - **Folders:** **New folder** sits below **New chat** and creates a folder independent of working directories. There is no manual refresh button: native listings refresh when they change and every 30 seconds. Drag a folder to another header's top/bottom edge to reorder, or into its middle to nest. Folder menus keep only **New subfolder**, rename and removal; Alt+↑/↓ on a folder title is the keyboard reorder alternative. Drag sessions into any folder; collapsed targets/ancestors expand without switching chats or interrupting generation. **Unsorted** is a real, reorderable/nestable default folder, replacing Unfiled. It cannot be deleted; removing another folder sends its sessions to Unsorted and promotes its subfolders. Existing v1 assignments/collapse preferences migrate automatically.
 - **Session indicators:** right-side spinner = working, filled dot = finished/unread, check = finished/read. A completion is acknowledged only when Canvas is focused, no dialog covers it, and the conversation is at its actual bottom. Receipts survive reloads/server restarts and are shared across tabs. These describe Canvas-observed runs, not unrelated Pi CLI processes.
@@ -60,8 +60,8 @@ One session runs at a time, shared by tabs connected to this server. Switching i
 
 ### Storage and interoperability
 
-- Conversations and names: **Pi's native JSONL files only**. Use the same file with the Pi CLI, `/resume`, or `--session /path/to/session.jsonl`.
-- Folders/preferences/completion receipts: `.canvas/ui.json`, separate from Pi data. Existing v1 keys (`groups`, `sessionGroups`, `ungroupedCollapsed`) are retained; folders add optional `parentId`, Unsorted inherits the old collapse state, and sidebar width is a UI preference. `CANVAS_DATA_DIR` overrides this UI-only directory. Usage readings stay in memory.
+- Conversations and names: **Pi's native JSONL files only**. Use the same file with the Pi CLI, `/resume`, or `--session <session-path>`.
+- Folders/preferences/completion receipts: `.canvas/ui.json`, separate from Pi data. Existing v1 keys (`groups`, `sessionGroups`, `ungroupedCollapsed`) are retained; folders add optional `parentId`, Unsorted inherits the old collapse state, and sidebar width is a UI preference. `CANVAS_DATA_DIR` overrides this UI-only directory; relative values resolve from Canvas's working directory and Windows `~\…` is accepted. Usage readings stay in memory.
 - Unsent text/annotation drafts: session-scoped browser storage. Unsent images stay in memory, not browser storage; accepted images are stored by Pi in the native session. No second conversation store is introduced.
 - Discovery: native default session tree, configured custom directories for discovered workspaces, and custom directories remembered when used in Canvas. Unknown custom directories elsewhere cannot be discovered automatically; create a chat in that working directory once to register its configured directory.
 - Pi intentionally does not save empty chats until the first conversation message.
@@ -86,7 +86,7 @@ npm run test:browser:install  # downloads Chromium into this project's .cache/
 npm run test:browser
 ```
 
-Tests use the real Pi CLI with an isolated local OpenAI-compatible fixture. They do not spend provider credits or modify your sessions/authentication. Browser tests exercise actual DOM Selection/Range, recent-first history, backward pagination/retry, late-response isolation, viewport/disclosure preservation and follow-to-bottom behavior, latest-only live activity, native nested parallel tools, reduced motion, rendering, nested folder reordering/drag-and-drop (including during generation), persisted sidebar resizing, completion receipts, pasted images, annotation highlighting/hover/older-source jumps, old user-prompt forks and native fork vetoes, fixed-page scrolling, usage alignment, ChatGPT-like composer placement, native extension dialogs, reconnect and interruption. Browser tests require a fresh build.
+Tests use the real Pi CLI with an isolated local OpenAI-compatible fixture. They do not spend provider credits or modify your sessions/authentication. The browser-test wrapper sets its project-local browser path without POSIX inline environment-variable syntax. Browser tests exercise actual DOM Selection/Range, recent-first history, backward pagination/retry, late-response isolation, viewport/disclosure preservation and follow-to-bottom behavior, latest-only live activity, native nested parallel tools, reduced motion, rendering, nested folder reordering/drag-and-drop (including during generation), persisted sidebar resizing, completion receipts, pasted images, annotation highlighting/hover/older-source jumps, old user-prompt forks and native fork vetoes, fixed-page scrolling, usage alignment, ChatGPT-like composer placement, native extension dialogs, reconnect and interruption. Browser tests require a fresh build.
 
 ## Files to change
 
@@ -100,6 +100,7 @@ Tests use the real Pi CLI with an isolated local OpenAI-compatible fixture. They
 | `src/ToolActivity.tsx`, `src/activity.ts` | Native tool disclosures and readable execution states |
 | `src/Dialog.tsx` | Native dialogs, including Pi extension prompts |
 | `src/styles.css` | Plain CSS, system light/dark appearance |
+| `scripts/playwright.mjs` | Cross-shell launcher for project-local Playwright browsers |
 | `src/selection.ts`, `src/shortcuts.ts` | Semantic expansion and centralized shortcuts |
 | `server/index.ts` | Loopback HTTP, authentication, SSE, static/dev serving |
 | `server/agent.ts`, `server/rpc.ts` | Active Pi process/session lifecycle and native RPC transport |

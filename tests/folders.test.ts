@@ -41,7 +41,7 @@ test('folder hierarchy validation rejects cycles, missing parents and invalid va
 
 test('legacy v1 Unfiled collapse/assignments migrate without changing storage keys; hierarchy and receipts persist', async t => {
   await mkdir(resolve('.cache'), { recursive: true });
-  const directory = await mkdtemp(resolve('.cache/folders-')); t.after(() => rm(directory, { recursive: true, force: true }));
+  const directory = await mkdtemp(resolve('.cache/folders-')); t.after(() => rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const path = join(directory, 'ui.json');
   await writeFile(path, JSON.stringify({ ...preferences, version: 1, sessionDirs: ['/native'], groups: [groups[0]], sessionGroups: { '/chat': 'a' }, ungroupedCollapsed: true }));
   const store = new MetadataStore(path); await store.load();

@@ -1,15 +1,38 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
-import { resolve, sep, extname } from 'node:path';
+import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { VERSION, type RpcCommand, type RpcExtensionUIResponse } from '@earendil-works/pi-coding-agent';
 import { Agent, Conflict } from './agent.ts';
-import { MetadataStore, Sessions, validatePreferences } from './sessions.ts';
+import { expandPath, MetadataStore, Sessions, validatePreferences } from './sessions.ts';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
 function dirnameOf(url: string) { return fileURLToPath(new URL('.', url)); }
+function isInside(directory: string, file: string) {
+  const path = relative(directory, file);
+  return path === '' || (!path.startsWith(`..${sep}`) && path !== '..' && !isAbsolute(path));
+}
+export function launchPort(argv = process.argv.slice(2), env: NodeJS.ProcessEnv = process.env): number {
+  let requested: string | undefined;
+  for (let index = 0; index < argv.length; index++) {
+    if (argv[index] === '--port') {
+      requested = argv[++index];
+      if (requested === undefined) throw new Error('Missing port after --port.');
+    } else if (argv[index].startsWith('--port=')) requested = argv[index].slice('--port='.length);
+  }
+  const value = requested ?? env.PORT ?? '5173';
+  if (!/^(?:0|[1-9]\d*)$/.test(value)) throw new Error('Port must be an integer from 0 through 65535.');
+  const port = Number(value);
+  if (port > 65_535) throw new Error('Port must be an integer from 0 through 65535.');
+  return port;
+}
+function isMainModule(url: string) {
+  if (!process.argv[1]) return false;
+  const entry = resolve(process.argv[1]), current = fileURLToPath(url);
+  return process.platform === 'win32' ? entry.toLowerCase() === current.toLowerCase() : entry === current;
+}
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf',
@@ -74,8 +97,9 @@ function dialogResponse(value: Record<string, unknown>): RpcExtensionUIResponse 
 }
 
 export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean } = {}) {
-  const cwd = resolve(options.cwd ?? process.cwd());
-  const metadata = new MetadataStore(resolve(options.dataDir ?? resolve(cwd, '.canvas'), 'ui.json'));
+  const cwd = expandPath(options.cwd ?? process.cwd());
+  const dataDir = options.dataDir ? expandPath(options.dataDir, cwd) : resolve(cwd, '.canvas');
+  const metadata = new MetadataStore(resolve(dataDir, 'ui.json'));
   await metadata.load();
   const sessions = new Sessions(cwd, metadata);
   const clients = new Set<ServerResponse>();
@@ -156,7 +180,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       }
       const directory = resolve(root, 'dist');
       const file = resolve(directory, path === '/' ? 'index.html' : `.${path}`);
-      if (!file.startsWith(directory + sep) || !(await stat(file)).isFile()) return json(res, 404, { error: 'Not found.' });
+      if (!isInside(directory, file) || !(await stat(file)).isFile()) return json(res, 404, { error: 'Not found.' });
       const content = await readFile(file);
       res.writeHead(200, { 'Content-Type': mime[extname(file)] ?? 'application/octet-stream', 'Cache-Control': 'no-store' });
       res.end(req.method === 'HEAD' ? undefined : content);
@@ -185,9 +209,9 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   };
 }
 
-if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1])) {
+if (isMainModule(import.meta.url)) {
   const app = await createCanvasServer({
-    dev: process.argv.includes('--dev'), port: Number(process.env.PORT ?? 5173), dataDir: process.env.CANVAS_DATA_DIR,
+    dev: process.argv.includes('--dev'), port: launchPort(), dataDir: process.env.CANVAS_DATA_DIR,
   });
   console.log(`\nCanvas · Pi ${VERSION}\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Pi.\n`);
   let stopping = false;
@@ -198,4 +222,6 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === resolve(process.argv[1
   };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  process.on('SIGHUP', stop);
+  if (process.platform === 'win32') process.on('SIGBREAK', stop);
 }

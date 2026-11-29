@@ -1,6 +1,6 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Readable } from 'node:stream';
 import type { RpcCommand, RpcExtensionUIRequest, RpcExtensionUIResponse, RpcResponse } from '@earendil-works/pi-coding-agent';
@@ -12,6 +12,20 @@ export type RpcEvent = PiEvent | RpcExtensionUIRequest | {
 type ResponseData<T extends RpcCommand['type']> = T extends RpcCommand['type']
   ? Extract<RpcResponse, { command: T; success: true }> extends { data: infer D } ? D : undefined
   : never;
+
+function terminateChild(child: ChildProcessWithoutNullStreams, force = false) {
+  // Node emulates these signals on Windows. On a forced timeout, taskkill also
+  // reaches any shell/tool descendants that Windows does not group with Pi.
+  if (force && process.platform === 'win32' && child.pid) {
+    try {
+      const systemRoot = process.env.SystemRoot ?? process.env.windir ?? 'C:\\Windows';
+      spawnSync(join(systemRoot, 'System32', 'taskkill.exe'), ['/F', '/T', '/PID', String(child.pid)], {
+        stdio: 'ignore', timeout: 2_000, windowsHide: true,
+      });
+    } catch {}
+  }
+  try { child.kill(force ? 'SIGKILL' : 'SIGTERM'); } catch {}
+}
 
 // Use the package's declared executable, not a machine-specific Pi path.
 export function piExecutable(): string {
@@ -55,12 +69,19 @@ export class PiProcess {
     cwd: string; args?: string[]; env?: NodeJS.ProcessEnv;
     onEvent: (event: RpcEvent) => void; onExit: (error: Error) => void;
   }) {
-    const env = { ...process.env, ...options.env };
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    for (const [key, value] of Object.entries(options.env ?? {})) {
+      const inherited = process.platform === 'win32' ? Object.keys(env).find(name => name.toUpperCase() === key.toUpperCase()) : undefined;
+      if (inherited && inherited !== key) delete env[inherited];
+      env[key] = value;
+    }
     // These describe the agent that launched Canvas, not the new child session.
-    for (const key of ['PI_SESSION_FILE', 'PI_SESSION_ID', 'PI_PROVIDER', 'PI_MODEL', 'PI_REASONING_LEVEL', 'PI_MANAGED_INSTALL_ROOT']) delete env[key];
+    // Environment names are case-insensitive on Windows, so remove mixed-case variants too.
+    const inheritedSessionKeys = new Set(['PI_SESSION_FILE', 'PI_SESSION_ID', 'PI_PROVIDER', 'PI_MODEL', 'PI_REASONING_LEVEL', 'PI_MANAGED_INSTALL_ROOT']);
+    for (const key of Object.keys(env)) if (inheritedSessionKeys.has(key.toUpperCase())) delete env[key];
     const usageExtension = fileURLToPath(new URL('../extensions/codex-usage.ts', import.meta.url));
     this.child = spawn(process.execPath, [piExecutable(), '--mode', 'rpc', '--offline', '--extension', usageExtension, ...options.args ?? []], {
-      cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: options.cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
     });
     const failure = (error: Error) => {
       for (const pending of this.pending.values()) pending.reject(error);
@@ -84,7 +105,7 @@ export class PiProcess {
     }, error => {
       failure(error);
       options.onExit(error);
-      this.child.kill('SIGTERM');
+      terminateChild(this.child);
     });
     this.exited = new Promise(done => this.child.once('close', (code, signal) => {
       this.alive = false;
@@ -131,10 +152,10 @@ export class PiProcess {
     this.closing = true;
     // EOF lets Pi abort, run session_shutdown, and settle OAuth credential writes.
     this.child.stdin.end();
-    const terminate = setTimeout(() => this.child.kill('SIGTERM'), 10_000);
+    const terminate = setTimeout(() => terminateChild(this.child), 10_000);
     const kill = setTimeout(() => {
       console.error('Pi did not shut down in 15s; forcing exit.');
-      this.child.kill('SIGKILL');
+      terminateChild(this.child, true);
     }, 15_000);
     try { await this.exited; }
     finally { clearTimeout(terminate); clearTimeout(kill); }

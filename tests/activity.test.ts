@@ -16,6 +16,8 @@ test('tool labels use native outcomes, not the end of an assistant message', () 
   assert.equal(toolState({ ...execution, running: false, isError: true }, false), 'error');
   assert.equal(toolPresentation('bash', { command: 'npm test' }, 'running').label, 'Running');
   assert.equal(toolPresentation('bash', { command: 'npm test' }, 'complete').label, 'Ran');
+  assert.equal(toolPresentation('powershell', { command: 'Get-ChildItem' }, 'running').label, 'Running');
+  assert.equal(toolPresentation('extension_command', { command: 'native command' }, 'complete').kind, 'command');
   assert.equal(toolPresentation('read', { path: 'a' }, 'incomplete').label, 'Read not completed');
   assert.equal(toolPresentation('read', { path: 'a' }, 'error').label, 'Read failed');
 });

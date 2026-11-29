@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { createCanvasServer } from '../server/index.ts';
 import { MetadataStore } from '../server/sessions.ts';
@@ -11,7 +12,7 @@ import { testPng as png } from './image.ts';
 test('native branch edits, fork vetoes, image/annotation input and durable read receipts', { timeout: 60_000 }, async t => {
   const fixture = await createFixture();
   const previous = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = fixture.agentDir;
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: fixture.root + '/ui' });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
   t.after(async () => { await app.close(); await fixture.close(); if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
   const origin = app.url;
   const connected = await fetch(origin + '/api/connect', { method: 'POST', headers: { Origin: origin, 'X-Canvas-Request': '1', Authorization: `Bearer ${app.token}` } });

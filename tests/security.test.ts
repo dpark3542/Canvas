@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { request as httpRequest } from 'node:http';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { createCanvasServer, controlCommand, sameSecret } from '../server/index.ts';
+import { createCanvasServer, controlCommand, launchPort, sameSecret } from '../server/index.ts';
 
 test('all agent APIs require launch authentication and same-origin mutation headers', async t => {
   await mkdir(resolve('.cache'), { recursive: true });
   const directory = await mkdtemp(resolve('.cache/security-'));
-  const app = await createCanvasServer({ port: 0, cwd: directory });
-  t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true }); });
+  const app = await createCanvasServer({ port: 0, cwd: directory, dataDir: 'canvas-ui' });
+  assert.equal(app.metadata.path, resolve(directory, 'canvas-ui', 'ui.json'));
+  t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   const post = (path: string, headers: Record<string, string>, input = {}) => fetch(app.url + path, {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(input),
   });
@@ -38,6 +39,7 @@ test('all agent APIs require launch authentication and same-origin mutation head
   assert.equal((await fetch(app.url + '/api/bootstrap', { headers: { Cookie: 'canvas_bad=wrong' } })).status, 401);
   assert.equal((await post('/api/command', { ...trusted, Cookie }, { sessionId: 'x', command: { type: 'bash', command: 'echo must-not-run' } })).status, 400);
   assert.equal((await fetch(app.url + '/.canvas/ui.json', { headers: { Cookie } })).status, 404);
+  assert.equal((await fetch(app.url + '/%2e%2e%5cpackage.json', { headers: { Cookie } })).status, 404);
   const html = await fetch(app.url + '/');
   assert.equal(html.headers.get('x-frame-options'), 'DENY');
   assert(html.headers.get('content-security-policy')?.includes("frame-ancestors 'none'"));
@@ -53,4 +55,9 @@ test('command validation strips unrelated fields; secret comparison handles uneq
   assert(!sameSecret(undefined, 'abc'));
   assert(!sameSecret('ab', 'abc'));
   assert(!sameSecret('abd', 'abc'));
+  assert.equal(launchPort([], { PORT: '5174' }), 5174);
+  assert.equal(launchPort(['--dev', '--port=0'], { PORT: '5174' }), 0);
+  assert.equal(launchPort(['--port', '5175']), 5175);
+  assert.throws(() => launchPort(['--port', 'not-a-port']), /Port must/);
+  assert.throws(() => launchPort(['--port']), /Missing port/);
 });

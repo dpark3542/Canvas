@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
@@ -10,7 +10,20 @@ import type { Folder, Message, Metadata, Preferences, SessionItem } from '../sha
 import { UNSORTED, unsortedFolder } from '../folders.ts';
 
 export function expandPath(path: string, cwd = process.cwd()): string {
-  return resolve(cwd, path === '~' ? homedir() : path.startsWith('~/') ? resolve(homedir(), path.slice(2)) : path);
+  const homeRelative = path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'));
+  return resolve(cwd, path === '~' ? homedir() : homeRelative ? resolve(homedir(), path.slice(2)) : path);
+}
+
+async function replaceMetadataFile(temporary: string, target: string) {
+  // Antivirus and indexers can hold a just-replaced file briefly on Windows.
+  for (let attempt = 0; ; attempt++) {
+    try { await rename(temporary, target); return; }
+    catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (process.platform !== 'win32' || !['EACCES', 'EBUSY', 'EPERM'].includes(code ?? '') || attempt === 4) throw error;
+      await new Promise<void>(done => setTimeout(done, 25 * 2 ** attempt));
+    }
+  }
 }
 
 export function validatePreferences(input: unknown): Preferences {
@@ -73,10 +86,16 @@ export class MetadataStore {
       const next = { ...changed, ...validatePreferences(changed) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;
-      await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
-      await rename(temporary, this.path);
-      this.value = next;
-      return this.get();
+      let replaced = false;
+      try {
+        await writeFile(temporary, `${JSON.stringify(next, null, 2)}\n`, { mode: 0o600 });
+        await replaceMetadataFile(temporary, this.path);
+        replaced = true;
+        this.value = next;
+        return this.get();
+      } finally {
+        if (!replaced) await rm(temporary, { force: true }).catch(() => {});
+      }
     });
     this.writes = operation.catch(() => {});
     return operation;

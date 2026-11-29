@@ -68,7 +68,9 @@ export async function createFixture() {
   await writeFile(join(cwd, 'guide.md'), '# Native tool activity\n');
   await writeFile(join(otherCwd, 'hello.txt'), 'other-workspace-result\n');
   await mkdir(join(agentDir, 'extensions'));
-  await writeFile(join(agentDir, 'extensions', 'fixture.ts'), `import { Type } from '@earendil-works/pi-ai';
+  await writeFile(join(agentDir, 'extensions', 'fixture.ts'), `import { existsSync } from 'node:fs';
+  import { join } from 'node:path';
+  import { Type } from '@earendil-works/pi-ai';
   export default function(pi) {
     let veto = false, vetoFork = false;
     pi.on('session_start', (event, ctx) => { if (process.env.CANVAS_FIXTURE_FORK_EDITOR && event.reason === 'fork') { delete process.env.CANVAS_FIXTURE_FORK_EDITOR; ctx.ui.setEditorText('Native fork draft.'); } });
@@ -87,6 +89,21 @@ export async function createFixture() {
       async execute(_id, _args, _signal, _onUpdate, ctx) {
         const results = await Promise.all([ctx.executeTool('read', { path: 'hello.txt' }), ctx.executeTool('read', { path: 'missing-native-fixture.txt' })]);
         return { content: [{ type: 'text', text: 'Nested tools finished.' }], details: { outcomes: results.map(result => result.isError ? 'error' : 'ok') } };
+      },
+    });
+    pi.registerTool({
+      name: 'fixture_wait', label: 'Fixture command', description: 'Wait for the browser fixture to release a command',
+      parameters: Type.Object({ gate: Type.String(), command: Type.String() }),
+      async execute(_id, { gate }, signal, onUpdate, ctx) {
+        const lines = ['starting checks', 'reading configuration', 'running tests', 'waiting for release'];
+        const result = () => ({ content: [{ type: 'text', text: lines.join('\\n') }], details: {} });
+        onUpdate(result());
+        while (!existsSync(join(ctx.cwd, gate))) {
+          if (signal.aborted) throw new Error('aborted');
+          await new Promise(done => setTimeout(done, 50));
+        }
+        lines.push('checks passed');
+        return result();
       },
     });
     pi.on('session_start', (_event, ctx) => {
@@ -145,8 +162,7 @@ export async function createFixture() {
         if (prompt.includes('activity-tools')) for (const path of ['hello.txt', 'guide.md', 'missing-native-fixture.txt']) tools.push({ name: 'read', args: { path } });
         const gate = `.release-tool-${call}`;
         toolGates.add(join(cwd, gate));
-        const command = `printf 'starting checks\\nreading configuration\\nrunning tests\\nwaiting for release\\n'; while [ ! -f ${gate} ]; do sleep 0.05; done; printf 'checks passed\\n'`;
-        tools.push({ name: 'bash', args: { command, timeout: 30 } });
+        tools.push({ name: 'fixture_wait', args: { gate, command: 'fixture activity command' } });
       }
       send({ reasoning_content: 'Inspecting files and checking the project. ' });
       send({ tool_calls: tools.map((tool, index) => ({ index, id: `activity-${call}-${index}`, type: 'function', function: { name: tool.name, arguments: JSON.stringify(tool.args) } })) });
@@ -190,7 +206,7 @@ export async function createFixture() {
       for (const timer of timers) clearInterval(timer);
       server.closeAllConnections();
       await new Promise<void>(done => server.close(() => done()));
-      await rm(root, { recursive: true, force: true });
+      await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
 }

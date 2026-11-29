@@ -3,7 +3,7 @@ import type { Assistant, Block, ToolExecution, Transcript } from '../shared.ts';
 export type ToolCall = Extract<Block, { type: 'toolCall' }>;
 export type ToolState = 'pending' | 'running' | 'complete' | 'error' | 'incomplete';
 type Kind = 'read' | 'search' | 'list' | 'edit' | 'write' | 'command' | 'other';
-const kinds: Record<string, Kind> = { read: 'read', grep: 'search', find: 'search', ls: 'list', edit: 'edit', write: 'write', bash: 'command' };
+const kinds: Record<string, Kind> = { read: 'read', grep: 'search', find: 'search', ls: 'list', edit: 'edit', write: 'write', bash: 'command', powershell: 'command' };
 export function toolKind(name: string): Kind { return Object.hasOwn(kinds, name) ? kinds[name] : 'other'; }
 export function toolState(execution: ToolExecution | undefined, busy: boolean): ToolState {
   // A settled/aborted run must not leave a stale execution looking animated forever.
@@ -17,8 +17,10 @@ export function toolArguments(args: unknown, execution?: ToolExecution) {
   return execution?.args && typeof execution.args === 'object' && Object.keys(execution.args).length ? execution.args : args;
 }
 export function toolPresentation(name: string, args: unknown, state: ToolState) {
-  const kind = toolKind(name);
   const values = args && typeof args === 'object' ? args as Record<string, unknown> : {};
+  // Extension tools that expose a command use the same compact terminal treatment.
+  const knownKind = toolKind(name);
+  const kind = knownKind === 'other' && typeof values.command === 'string' ? 'command' : knownKind;
   const working = state === 'running' || state === 'pending';
   const verbs: Record<Kind, [string, string, string]> = {
     read: ['Reading', 'Read', 'Read'], search: ['Searching', 'Searched', 'Search'], list: ['Listing', 'Listed', 'Directory listing'],

@@ -1,5 +1,6 @@
 import { test, expect, type Page, type Locator } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture, seedHistory } from './fixture.ts';
@@ -8,7 +9,7 @@ import { UNSORTED } from '../folders.ts';
 let fixture: Awaited<ReturnType<typeof createFixture>>, app: Awaited<ReturnType<typeof createCanvasServer>>, previous: string | undefined;
 test.beforeAll(async () => {
   fixture = await createFixture(); previous = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = fixture.agentDir;
-  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: fixture.root + '/ui' });
+  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
 });
 test.afterAll(async () => { await app?.close(); await fixture?.close(); if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
 async function connect(page: Page) { await page.goto(`${app.url}/#${app.token}`); await expect(page.getByRole('button', { name: 'New chat', exact: true })).toBeEnabled(); }

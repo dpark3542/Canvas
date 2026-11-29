@@ -2,14 +2,23 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
 import { SessionManager, type RpcSessionState } from '@earendil-works/pi-coding-agent';
-import { MetadataStore, Sessions, historyMessages, validatePreferences } from '../server/sessions.ts';
+import { MetadataStore, Sessions, expandPath, historyMessages, validatePreferences } from '../server/sessions.ts';
 
 async function temporary() {
   await mkdir(resolve('.cache'), { recursive: true });
   return mkdtemp(resolve('.cache/session-test-'));
 }
+
+test('path expansion accepts native home syntax and relative working directories', () => {
+  const cwd = resolve('.cache', 'path-fixture');
+  assert.equal(expandPath('relative', cwd), resolve(cwd, 'relative'));
+  assert.equal(expandPath('~'), homedir());
+  assert.equal(expandPath('~/sessions'), resolve(homedir(), 'sessions'));
+  if (process.platform === 'win32') assert.equal(expandPath('~\\sessions'), resolve(homedir(), 'sessions'));
+});
 
 test('global discovery, native append-only rename, custom session directories and separate folders', async t => {
   const root = await temporary();
@@ -17,7 +26,7 @@ test('global discovery, native append-only rename, custom session directories an
   process.env.PI_CODING_AGENT_DIR = join(root, 'agent');
   t.after(async () => {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const a = join(root, 'a'), b = join(root, 'b'), c = join(root, 'c');
   for (const dir of [a, b, c, join(c, '.pi')]) await mkdir(dir, { recursive: true });
@@ -59,7 +68,7 @@ test('global discovery, native append-only rename, custom session directories an
   assert.equal((await readFile(emptyFile, 'utf8')).split('\n').filter(Boolean).map(l => JSON.parse(l)).at(-1).type, 'session_info');
   assert(!(await readFile(emptyFile, 'utf8')).includes('Personal'), 'Folder assignments must never enter Pi JSONL.');
   await assert.rejects(sessions.requireKnown(join(root, 'unrelated.jsonl')), /outside the discovered/);
-  await rm(second.getSessionFile()!);
+  await rm(second.getSessionFile()!, { force: true, maxRetries: 5, retryDelay: 100 });
   await assert.rejects(sessions.requireKnown(second.getSessionFile()!), /ENOENT|no longer exists/);
 });
 
@@ -69,7 +78,7 @@ test('coalesced discovery rescans when a native session changes during an in-fli
   process.env.PI_CODING_AGENT_DIR = join(root, 'agent');
   t.after(async () => {
     if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
   const sessions = new Sessions(root, new MetadataStore(join(root, 'ui.json')));
   const nativeList = SessionManager.listAll.bind(SessionManager);
@@ -93,7 +102,7 @@ test('coalesced discovery rescans when a native session changes during an in-fli
 });
 
 test('UI writes serialize and survive restart without losing unrelated fields', async t => {
-  const root = await temporary(); t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporary(); t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const path = join(root, 'ui.json');
   const store = new MetadataStore(path); await store.load();
   await Promise.all([
@@ -109,7 +118,7 @@ test('UI writes serialize and survive restart without losing unrelated fields', 
   assert.equal(store.get().groups[0].name, 'Work');
 });
 test('invalid metadata is rejected, not silently overwritten', async t => {
-  const root = await temporary(); t.after(() => rm(root, { recursive: true, force: true }));
+  const root = await temporary(); t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   const path = join(root, 'ui.json'); await writeFile(path, '{broken');
   await assert.rejects(new MetadataStore(path).load(), /Cannot read/);
   const preferences = { groups: [{ id: 'g', name: 'A', collapsed: false }], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false };

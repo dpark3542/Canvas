@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture, seedHistory } from './fixture.ts';
 import { HISTORY_PAGE_SIZE } from '../server/history.ts';
@@ -11,7 +12,7 @@ test.beforeAll(async () => {
   fixture = await createFixture();
   previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = fixture.agentDir;
-  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: fixture.root + '/ui' });
+  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
 });
 test.afterAll(async () => {
   await app?.close(); await fixture?.close();
@@ -180,7 +181,7 @@ test('activity shows only the latest live step, then keeps details behind one fo
   await expect(calls.nth(2).locator('.tool-label')).toHaveText('Read failed');
   expect(Math.abs((await group.boundingBox())!.y - groupTop)).toBeLessThan(2);
   await command.locator(':scope > summary').click();
-  await expect(command.locator('.tool-arguments')).toContainText('printf');
+  await expect(command.locator('.tool-arguments')).toContainText('fixture activity command');
   await expect(command.locator('.tool-output')).toContainText('checks passed');
   await expect(page.locator('.tool-preview')).toHaveCount(0);
   await group.click();

@@ -24,6 +24,14 @@ Only one session runs at a time. Switching stops the outgoing run through Pi's n
 
 Authentication stays in Pi; model definitions are projected to ID/provider/display name and public input capabilities so provider headers do not reach the browser. Transcripts/tool output can naturally contain sensitive information, just as in the CLI. The server binds only to IPv4 loopback. A per-launch secret in the printed URL fragment establishes an HttpOnly, SameSite=Strict cookie. Every API request requires that cookie. Host/Origin/Fetch-Metadata checks, a required custom header for mutations, no CORS, CSP and no framing protect browser agent-control endpoints.
 
+## Platform behavior
+
+Canvas launches Pi's package-declared JavaScript entry through `process.execPath`, never a POSIX shell or a platform-specific `.bin` shim. Node URL/path APIs carry native Windows paths through the server, and the child has `windowsHide` set so launching Canvas does not create an extra console window. Inherited Pi-session environment variables are removed case-insensitively before spawning the child; Ctrl+Break follows the normal shutdown path on Windows.
+
+Working-directory expansion accepts Pi's Windows `~\…` form as well as `~/…`. UI metadata still uses a same-directory temporary file and rename; Windows-only retry handles short antivirus/indexer locks without changing Pi session storage. Browser-test scripts set their project-local Playwright browser directory in a Node wrapper rather than POSIX `NAME=value command` syntax, and their fixture activity tool does not depend on a POSIX shell.
+
+Pi remains responsible for native tool availability and command syntax. In particular, Canvas does not translate Bash commands into PowerShell; configure a shell supported by Pi or use Pi's PowerShell tool where appropriate.
+
 ## Dependencies
 
 - Pi 1.6.1 (project-local, pinned): native storage APIs/types and the actual CLI used as the RPC child; shares existing Pi configuration, not the CLI installation.
