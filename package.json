@@ -7,7 +7,7 @@
     "node": ">=22.19.0"
   },
   "scripts": {
-    "dev": "node --watch server/index.ts --dev",
+    "dev": "node scripts/dev.mjs",
     "build": "tsc --noEmit && vite build",
     "start": "node server/index.ts",
     "check": "tsc --noEmit",
