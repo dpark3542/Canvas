@@ -12,7 +12,7 @@ import { testPng as png } from './image.ts';
 test('native branch edits, fork vetoes, image/annotation input and durable read receipts', { timeout: 60_000 }, async t => {
   const fixture = await createFixture();
   const previous = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = fixture.agentDir;
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), customTools: fixture.customTools });
   t.after(async () => { await app.close(); await fixture.close(); if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
   const origin = app.url;
   const connected = await fetch(origin + '/api/connect', { method: 'POST', headers: { Origin: origin, 'X-Canvas-Request': '1', Authorization: `Bearer ${app.token}` } });
@@ -30,12 +30,9 @@ test('native branch edits, fork vetoes, image/annotation input and durable read 
   await prompt('rich use-tool'); await wait(() => !app.agent.view.transcript.busy);
   const originalPath = open.state!.sessionFile!;
   await request('/api/rename', { path: originalPath, name: 'Original conversation' });
-  await prompt('/veto-fork');
   const original = await readFile(originalPath, 'utf8');
   let snapshot = app.agent.snapshot();
   const answerPosition = visibleMessages(app.agent.view.transcript.messages).findLastIndex(m => m.role === 'assistant');
-  const vetoed = await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: 0, text: 'Must be vetoed' }, 409);
-  assert.match(vetoed.error, /extension cancelled/);
   const blockedAssistant = await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: answerPosition, text: 'Must not edit Pi' }, 400);
   assert.match(blockedAssistant.error, /Only your messages/);
   assert.equal(app.agent.view.state!.sessionFile, originalPath);
@@ -101,14 +98,6 @@ test('native branch edits, fork vetoes, image/annotation input and durable read 
   const editedImages = SessionManager.open(app.agent.view.state!.sessionFile!).buildSessionContext().messages;
   assert(editedImages.some(m => m.role === 'user' && Array.isArray(m.content) && m.content.some(b => b.type === 'image') && JSON.stringify(m.content).includes('Updated image caption.')));
   assert.equal(await readFile(notePath, 'utf8'), imageSource);
-  snapshot = app.agent.snapshot();
-  const held = prompt('preflight-held');
-  await wait(() => !!app.agent.view.statuses['fixture-preflight']);
-  assert.equal(app.agent.view.transcript.busy, false);
-  await request('/api/rewrite', { sessionId: snapshot.state!.sessionId, revision: snapshot.history.revision, position: 0, text: 'Cannot rewrite during preflight' }, 409);
-  await request('/api/new', { cwd: fixture.cwd }, 409);
-  await request('/api/command', { sessionId: snapshot.state!.sessionId, command: { type: 'prompt', message: 'Cannot overlap preflight' } }, 409);
-  await held; await wait(() => !app.agent.view.transcript.busy);
   await prompt('thinking-live'); await wait(() => app.agent.view.transcript.busy);
   const steering = await prompt('Use this new direction.', { streamingBehavior: 'steer', images: [{ type: 'image', mimeType: 'image/png', data: png }], annotations: [{ quote: 'Earlier detail', comment: 'Reconsider this.', source: 'Pi reply' }] });
   assert.equal(steering.disposition, 'queued');

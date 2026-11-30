@@ -1,6 +1,5 @@
-import type {
-  JsonAgentSessionEvent, RpcExtensionUIRequest, RpcSessionState, SessionInfo,
-} from '@earendil-works/pi-coding-agent';
+import type { JsonAgentSessionEvent, SessionInfo } from '@earendil-works/pi-coding-agent';
+import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 
 export type PiEvent = JsonAgentSessionEvent;
 export type Message = Extract<PiEvent, { type: 'message_end' }>['message'] & { entryId?: string; edited?: boolean };
@@ -8,14 +7,20 @@ export type Assistant = Extract<Message, { role: 'assistant' }>;
 export type Block = Assistant['content'][number];
 export type ToolResult = Extract<Message, { role: 'toolResult' }>;
 // Model definitions can contain provider headers. Only these display fields cross HTTP.
-export type Model = Pick<NonNullable<RpcSessionState['model']>, 'id' | 'provider' | 'name'> & { input?: string[] };
-export type SessionState = Omit<RpcSessionState, 'model'> & { model?: Model };
+export type Model = { id: string; provider: string; name: string; input?: string[] };
+export type SessionState = {
+  model?: Model; thinkingLevel: ThinkingLevel; isStreaming: boolean; isCompacting: boolean;
+  steeringMode: 'all' | 'one-at-a-time'; followUpMode: 'all' | 'one-at-a-time';
+  sessionFile?: string; sessionId: string; sessionName?: string; autoCompactionEnabled: boolean;
+  messageCount: number; pendingMessageCount: number;
+};
 export type SessionItem = Omit<SessionInfo, 'created' | 'modified' | 'allMessagesText'> & {
   created: string; modified: string;
 };
-export const USAGE_WIDGET = 'canvas.usage';
 export type Folder = { id: string; name: string; collapsed: boolean; parentId?: string };
 export type SessionActivity = { completed: number; read: number };
+export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumption'; text: string };
+export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram'; label: string; updated: number };
 export type Preferences = {
   // Keep the v1 storage keys so existing folder assignments need no migration.
   groups: Folder[];
@@ -24,34 +29,49 @@ export type Preferences = {
   sidebarWidth?: number;
   ungroupedCollapsed: boolean;
 };
-export type Metadata = Preferences & { version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity> };
+export type Metadata = Preferences & {
+  version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;
+  sessionContexts: Record<string, ContextItem[]>;
+  sessionBookmarks: Record<string, Bookmark[]>;
+};
 export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };
   isError?: boolean; durationMs?: number; parentToolCallId?: string;
   record?: NonNullable<ToolResult['nestedCalls']>['calls'][number];
 };
+export type QueuedMessages = { steering: string[]; followUp: string[] };
 export type Transcript = {
   messages: Message[];
   tools: Record<string, ToolExecution>;
   argumentText: Record<string, string>;
+  queued: QueuedMessages;
   busy: boolean;
   activity: string;
+  // Canvas observes these locally; Pi remains the source of native tool timings.
+  runStartedAt?: number;
+  runEndedAt?: number;
 };
 export type HistoryPosition = { revision: string; offset: number; before?: string };
 export type HistoryPage = HistoryPosition & Pick<Transcript, 'messages' | 'tools'>;
-export type ExtensionDialog = Extract<RpcExtensionUIRequest, { method: 'select' | 'confirm' | 'input' | 'editor' }>;
 export type Snapshot = {
   state: SessionState | null;
   cwd: string;
   transcript: Transcript;
   history: HistoryPosition;
-  dialogs: ExtensionDialog[];
-  statuses: Record<string, string>;
-  widgets: Record<string, string[]>;
+  usage?: string[];
   error?: string;
+  // A session can continue in-process while the browser changes views.
+  runningSessions: string[];
 };
 export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
+export type CanvasCommand =
+  | { type: 'prompt'; message: string; images?: PromptImage[]; streamingBehavior?: 'steer' | 'followUp' }
+  | { type: 'abort' }
+  | { type: 'get_available_models' }
+  | { type: 'get_available_thinking_levels' }
+  | { type: 'set_model'; provider: string; modelId: string }
+  | { type: 'set_thinking_level'; level: SessionState['thinkingLevel'] };
 export type PromptAnnotation = { quote: string; comment: string; source: string };
 export function annotatedPrompt(message: string, annotations: PromptAnnotation[]): string {
   if (!annotations.length) return message;
@@ -79,7 +99,7 @@ export function emptyTranscript(messages: Message[] = []): Transcript {
       retainNestedCalls(tools, message);
     }
   }
-  return { messages, tools, argumentText: {}, busy: false, activity: '' };
+  return { messages, tools, argumentText: {}, queued: { steering: [], followUp: [] }, busy: false, activity: '' };
 }
 
 function retainNestedCalls(tools: Transcript['tools'], message: ToolResult) {
@@ -101,15 +121,17 @@ export function visibleMessages(messages: Message[]): Message[] {
   return messages.filter(m => m.role !== 'system' && !(m.role === 'custom' && !m.display) && !(m.role === 'toolResult' && calls.has(m.toolCallId)));
 }
 
-// Native RPC updates are delta-only in Pi 1.6.1. End events always win over partial data.
+// Native Pi stream updates are delta-only. End events always win over partial data.
 export function reduceTranscript(value: Transcript, event: PiEvent): Transcript {
   switch (event.type) {
-    case 'agent_start': return { ...value, busy: true, activity: 'Working' };
-    case 'agent_settled': return { ...value, busy: false, activity: event.aborted ? 'Interrupted' : '' };
-    case 'compaction_start': return { ...value, busy: true, activity: 'Compacting context' };
+    case 'agent_start': return { ...value, busy: true, activity: 'Working', runStartedAt: Date.now(), runEndedAt: undefined };
+    case 'agent_settled': return { ...value, busy: false, activity: event.aborted ? 'Interrupted' : '', runEndedAt: value.runStartedAt ? Date.now() : undefined };
+    case 'compaction_start': return { ...value, busy: true, activity: 'Compacting context', runStartedAt: value.runStartedAt ?? Date.now(), runEndedAt: undefined };
     case 'auto_retry_start': return { ...value, busy: true, activity: `Retrying (${event.attempt}/${event.maxAttempts})` };
     case 'compaction_end':
       return { ...value, activity: event.errorMessage || (value.busy ? 'Working' : '') };
+    case 'queue_update':
+      return { ...value, queued: { steering: [...event.steering], followUp: [...event.followUp] } };
     case 'message_start':
       return { ...value, messages: [...value.messages, event.message] };
     case 'message_end': {

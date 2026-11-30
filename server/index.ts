@@ -3,9 +3,10 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VERSION, type RpcCommand, type RpcExtensionUIResponse } from '@earendil-works/pi-coding-agent';
+import { VERSION, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import type { CanvasCommand } from '../shared.ts';
 import { Agent, Conflict } from './agent.ts';
-import { expandPath, MetadataStore, Sessions, validatePreferences } from './sessions.ts';
+import { expandPath, MetadataStore, Sessions, validatePreferences, validateSessionBookmarks, validateSessionContexts } from './sessions.ts';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
@@ -75,28 +76,21 @@ function text(value: unknown, field: string): string {
   if (typeof value !== 'string' || !value.trim()) throw new Error(`Missing ${field}.`);
   return value;
 }
-export function controlCommand(value: unknown): RpcCommand {
+export function controlCommand(value: unknown): CanvasCommand {
   if (!value || typeof value !== 'object') throw new Error('Invalid command.');
   const c = value as Record<string, unknown>;
   switch (c.type) {
     case 'prompt': return promptInput(c);
-    case 'abort': case 'get_available_models': case 'get_available_thinking_levels': case 'get_commands': return { type: c.type };
+    case 'abort': case 'get_available_models': case 'get_available_thinking_levels': return { type: c.type };
     case 'set_model': return { type: 'set_model', provider: text(c.provider, 'provider'), modelId: text(c.modelId, 'modelId') };
     case 'set_thinking_level':
       if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(c.level))) throw new Error('Invalid thinking level.');
-      return { type: 'set_thinking_level', level: c.level as Extract<RpcCommand, { type: 'set_thinking_level' }>['level'] };
+      return { type: 'set_thinking_level', level: c.level as Extract<CanvasCommand, { type: 'set_thinking_level' }>['level'] };
     default: throw new Error('Unsupported browser command.');
   }
 }
-function dialogResponse(value: Record<string, unknown>): RpcExtensionUIResponse {
-  const id = text(value.id, 'dialog id');
-  if (value.cancelled === true) return { type: 'extension_ui_response', id, cancelled: true };
-  if (typeof value.confirmed === 'boolean') return { type: 'extension_ui_response', id, confirmed: value.confirmed };
-  if (typeof value.value === 'string') return { type: 'extension_ui_response', id, value: value.value };
-  throw new Error('Invalid extension dialog response.');
-}
 
-export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean } = {}) {
+export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean; customTools?: ToolDefinition[] } = {}) {
   const cwd = expandPath(options.cwd ?? process.cwd());
   const dataDir = options.dataDir ? expandPath(options.dataDir, cwd) : resolve(cwd, '.canvas');
   const metadata = new MetadataStore(resolve(dataDir, 'ui.json'));
@@ -104,7 +98,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const sessions = new Sessions(cwd, metadata);
   const clients = new Set<ServerResponse>();
   const publish = (event: string, value: unknown) => {
-    if (event === 'sessions-changed') sessions.invalidate();
+    if (event === 'sessions-changed') { sessions.invalidate(); queueMicrotask(() => sessions.discoverInBackground()); }
     const record = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`;
     for (const res of clients) {
       // A suspended tab must not hold up Pi or buffer unbounded transcript data.
@@ -112,7 +106,9 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       else res.write(record);
     }
   };
-  const agent = new Agent(sessions, publish);
+  const agent = new Agent(sessions, publish, { customTools: options.customTools });
+  sessions.watch(items => publish('sessions', items));
+  sessions.discoverInBackground();
   const token = randomBytes(32).toString('hex');
   let port = 0;
   let vite: import('vite').ViteDevServer | undefined;
@@ -141,12 +137,14 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         if (!sameSecret(cookie, token)) return json(res, 401, { error: 'Open the launch URL printed by Canvas to connect.' });
         res.setHeader('Cache-Control', 'no-store');
         if (path === '/api/bootstrap' && req.method === 'GET') {
-          return json(res, 200, { metadata: metadata.get(), sessions: await sessions.list(), cwd });
+          sessions.discoverInBackground();
+          return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd });
         }
-        if (path === '/api/sessions' && req.method === 'GET') return json(res, 200, await sessions.list());
+        if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }
         if (path === '/api/events' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
           res.write(`event: snapshot\ndata: ${JSON.stringify(agent.snapshot())}\n\n`);
+          res.write(`event: sessions\ndata: ${JSON.stringify(sessions.cached())}\n\n`);
           clients.add(res);
           const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15_000);
           res.on('close', () => { clearInterval(heartbeat); clients.delete(res); });
@@ -159,13 +157,29 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'session path') }));
           case '/api/history': return json(res, 200, agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
+          case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id')));
           case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement')));
           case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'session path'), input.completed as number));
-          case '/api/dialog': await agent.respond(dialogResponse(input)); return json(res, 200, {});
           case '/api/rename': await agent.rename(text(input.path, 'session path'), text(input.name, 'name')); return json(res, 200, {});
           case '/api/ui': {
             const preferences = validatePreferences(input);
             const next = await metadata.update(m => ({ ...m, ...preferences }));
+            publish('metadata', next);
+            return json(res, 200, next);
+          }
+          case '/api/context': {
+            const path = text(input.path, 'session path');
+            await sessions.requireKnown(path);
+            const contexts = validateSessionContexts({ [path]: input.contexts })[path];
+            const next = await metadata.update(m => ({ ...m, sessionContexts: { ...m.sessionContexts, [path]: contexts } }));
+            publish('metadata', next);
+            return json(res, 200, next);
+          }
+          case '/api/bookmarks': {
+            const path = text(input.path, 'session path');
+            await sessions.requireKnown(path);
+            const bookmarks = validateSessionBookmarks({ [path]: input.bookmarks })[path];
+            const next = await metadata.update(m => ({ ...m, sessionBookmarks: { ...m.sessionBookmarks, [path]: bookmarks } }));
             publish('metadata', next);
             return json(res, 200, next);
           }

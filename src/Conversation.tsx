@@ -4,77 +4,299 @@ import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
-import { messageText, visibleMessages, type Block, type HistoryPage, type HistoryPosition, type Message, type Transcript } from '../shared.ts';
+import { messageText, visibleMessages, type Block, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type Transcript } from '../shared.ts';
 import { Disclosure, ToolBlock, ToolOutput } from './ToolActivity.tsx';
+import { toolArguments, toolPresentation, toolState } from './activity.ts';
 import { Annotations } from './Annotations.tsx';
 import type { Annotation } from './annotations.ts';
-import { conversationTurns, messageKey, type Turn } from './turns.ts';
+import { conversationTurns, messageKey, type ActivityGroup, type ActivityStep, type Turn } from './turns.ts';
 import { Icon } from './Icon.tsx';
 import { CopyButton } from './CopyButton.tsx';
 
 const mermaidConfig = { securityLevel: 'strict' as const, startOnLoad: false, fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif' };
 const plugins = { code, math: createMathPlugin({ singleDollarTextMath: true }), mermaid: createMermaidPlugin({ config: mermaidConfig }) };
 const mermaidOptions = { config: mermaidConfig };
-export const Markdown = memo(function Markdown({ text, streaming = false }: { text: string; streaming?: boolean }) {
-  return <Streamdown className="markdown" plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={false} lineNumbers={false} skipHtml>{text}</Streamdown>;
+export type BookmarkControl = { source: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
+
+function escaped(value: string, index: number) {
+  let count = 0;
+  for (let cursor = index - 1; cursor >= 0 && value[cursor] === '\\'; cursor--) count++;
+  return count % 2 === 1;
+}
+function closingDelimiter(value: string, from: number, delimiter: string) {
+  for (let index = from; index < value.length - 1; index++) {
+    if (value.startsWith(delimiter, index) && !escaped(value, index)) return index;
+  }
+  return -1;
+}
+// Pi responses commonly use LaTeX's `\\(...\\)` and `\\[...\\]` delimiters,
+// while remark-math intentionally only recognizes dollar delimiters. Normalize
+// complete delimiters before Markdown consumes their backslash escapes, leaving
+// inline/fenced code untouched.
+function normalizeMathSegment(value: string) {
+  let result = '';
+  for (let index = 0; index < value.length;) {
+    if (value[index] === '`') {
+      let length = 1;
+      while (value[index + length] === '`') length++;
+      const marker = '`'.repeat(length), end = value.indexOf(marker, index + length);
+      if (end < 0) return result + value.slice(index);
+      result += value.slice(index, end + length); index = end + length; continue;
+    }
+    const display = value.startsWith('\\[', index) && !escaped(value, index);
+    const inline = value.startsWith('\\(', index) && !escaped(value, index);
+    if (!display && !inline) { result += value[index++]; continue; }
+    const delimiter = display ? '\\]' : '\\)';
+    const end = closingDelimiter(value, index + 2, delimiter);
+    if (end < 0) { result += value[index++]; continue; }
+    const source = value.slice(index + 2, end).trim();
+    if (!source) { result += value.slice(index, end + 2); index = end + 2; continue; }
+    if (display || source.includes('\n')) {
+      const lineStart = value.lastIndexOf('\n', index) + 1;
+      const lineEnd = value.indexOf('\n', end + 2);
+      const ownLine = /^\s*$/.test(value.slice(lineStart, index)) && /^\s*$/.test(value.slice(end + 2, lineEnd < 0 ? value.length : lineEnd));
+      result += ownLine ? `$$\n${source}\n$$` : `\n\n$$\n${source}\n$$\n\n`;
+    } else result += `$${source}$`;
+    index = end + 2;
+  }
+  return result;
+}
+function normalizeMathDelimiters(value: string) {
+  let result = '', plain = '', fence: string | undefined;
+  for (const line of value.match(/[^\n]*(?:\n|$)/g) ?? []) {
+    if (!line) continue;
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (!fence) { result += normalizeMathSegment(plain); plain = ''; fence = marker; }
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+      result += line; continue;
+    }
+    if (fence) result += line;
+    else plain += line;
+  }
+  return result + normalizeMathSegment(plain);
+}
+function bookmarkLabel(node: HTMLElement, kind: Bookmark['kind']) {
+  if (kind === 'diagram') return 'Diagram';
+  const language = node.querySelector<HTMLElement>('[data-streamdown="code-block-header"]')?.textContent?.trim();
+  const firstLine = node.querySelector<HTMLElement>('[data-streamdown="code-block-body"]')?.textContent?.trim().split(/\n/, 1)[0]?.trim();
+  return language || (firstLine ? `Code · ${firstLine.slice(0, 90)}` : 'Code block');
+}
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark }: { text: string; streaming?: boolean; bookmark?: BookmarkControl }) {
+  const source = useMemo(() => normalizeMathDelimiters(text), [text]);
+  const root = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (!bookmark || !root.current) return;
+    const element = root.current;
+    const buttons = new Set<HTMLButtonElement>();
+    let frame = 0;
+    const addButtons = () => {
+      frame = 0;
+      const blocks = [...element.querySelectorAll<HTMLElement>('[data-streamdown="code-block"], [data-streamdown="mermaid-block"]')];
+      blocks.forEach((block, index) => {
+        const kind: Bookmark['kind'] = block.dataset.streamdown === 'mermaid-block' ? 'diagram' : 'code';
+        const id = `${bookmark.source}|bookmark:${kind}:${index}`;
+        block.dataset.bookmarkId = id;
+        const existing = block.querySelector<HTMLButtonElement>(':scope > .code-bookmark');
+        const marked = bookmark.marked.has(id);
+        if (existing) {
+          const ariaLabel = `${marked ? 'Remove' : 'Bookmark'} ${kind === 'diagram' ? 'diagram' : 'code block'}`;
+          const title = marked ? 'Remove bookmark' : 'Bookmark';
+          const symbol = marked ? '★' : '☆';
+          if (existing.getAttribute('aria-label') !== ariaLabel) existing.setAttribute('aria-label', ariaLabel);
+          if (existing.getAttribute('title') !== title) existing.setAttribute('title', title);
+          // Assigning textContent creates a child mutation even when the glyph
+          // is unchanged, which would otherwise keep the observer alive.
+          if (existing.textContent !== symbol) existing.textContent = symbol;
+          return;
+        }
+        const button = document.createElement('button');
+        button.type = 'button'; button.className = 'code-bookmark'; button.dataset.selectionIgnore = '';
+        button.setAttribute('aria-label', `${marked ? 'Remove' : 'Bookmark'} ${kind === 'diagram' ? 'diagram' : 'code block'}`);
+        button.title = marked ? 'Remove bookmark' : 'Bookmark'; button.textContent = marked ? '★' : '☆';
+        button.addEventListener('click', event => {
+          event.preventDefault(); event.stopPropagation();
+          bookmark.onToggle({ id, source: bookmark.source, kind, label: bookmarkLabel(block, kind), updated: Date.now() });
+        });
+        block.append(button); buttons.add(button);
+      });
+    };
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(addButtons); };
+    const observer = new MutationObserver(schedule);
+    observer.observe(element, { childList: true, subtree: true });
+    addButtons();
+    return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
+  }, [bookmark, text]);
+  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={false} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 const noAnnotations: Annotation[] = [];
+const noBookmarks: Bookmark[] = [];
+const noGroups: ActivityGroup[] = [];
 
-const MessageView = memo(function MessageView({ message, position, tools, argumentText, turn, expanded, pins, busy, canRewrite, onExpand, onInspect, onRewrite }: {
-  message: Message; position: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; turn: Turn; expanded: boolean; pins: Set<string>; busy: boolean; canRewrite: boolean;
-  onExpand: (anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void;
+function elapsed(milliseconds: number | undefined) {
+  if (milliseconds === undefined || !Number.isFinite(milliseconds) || milliseconds < 0) return undefined;
+  if (milliseconds < 1000) return '<1s';
+  const seconds = Math.floor(milliseconds / 1000);
+  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
+}
+function groupDuration(group: ActivityGroup, messages: Message[], tools: Transcript['tools'], current: boolean, startedAt: number | undefined, endedAt: number | undefined, now: number) {
+  if (group.active && startedAt) return elapsed(now - startedAt);
+  const toolTimes = group.steps.flatMap(step => {
+    const message = messages[step.message];
+    const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
+    return block?.type === 'toolCall' && tools[block.id]?.durationMs !== undefined ? [tools[block.id].durationMs!] : [];
+  });
+  if (toolTimes.length) return elapsed(Math.max(...toolTimes));
+  if (current && startedAt && endedAt) return elapsed(endedAt - startedAt);
+  return undefined;
+}
+function previewText(text: string) { return text.replace(/\s+/g, ' ').trim() || 'Thinking…'; }
+
+type ActivityProps = {
+  step: ActivityStep; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText'];
+  busy: boolean; active?: string; showAll: boolean; onInspect: (key: string) => void;
+};
+function activityBlock(step: ActivityStep, messages: Message[]) {
+  const message = messages[step.message];
+  return message?.role === 'assistant' ? message.content[step.block] : undefined;
+}
+
+// Pi packs summary parts into one thinking block with blank lines between them.
+// Each part is an activity row, so it gets its own icon and participates in the
+// same grid gap as tools.
+function reasoningParts(text: string) {
+  const parts: string[] = [], current: string[] = [];
+  let fence: string | undefined;
+  const add = () => {
+    const part = current.join('\n');
+    if (part.trim()) parts.push(part);
+    current.length = 0;
+  };
+  for (const line of text.split(/\r?\n/)) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+    }
+    if (!fence && !line.trim()) { add(); continue; }
+    current.push(line);
+  }
+  add();
+  return parts;
+}
+
+function ActivityLine({ step, messages, offset, tools, argumentText, busy, active, showAll, onInspect }: ActivityProps) {
+  const message = messages[step.message];
+  const block = activityBlock(step, messages);
+  if (message?.role !== 'assistant' || !block || block.type === 'text') return null;
+  const sourceKey = messageKey(message, offset + step.message);
+  const isActive = active === step.key;
+  if (block.type === 'toolCall') {
+    const lastChild = Object.entries(tools).findLast(([id, tool]) => id.startsWith(block.id + '/') && tool.running)?.[0];
+    return <div className="activity-item" data-activity-key={step.key}>
+      <ToolBlock id={block.id} name={block.name} args={block.arguments} raw={busy ? argumentText[block.id] : undefined} tools={tools} busy={busy} sourceKey={sourceKey} showAll={showAll} activeId={isActive ? lastChild ?? block.id : undefined} onInspect={() => onInspect(step.key)} />
+    </div>;
+  }
+  const parts = reasoningParts(block.thinking);
+  if (!parts.length) parts.push(isActive ? 'Thinking…' : 'Thinking is not available for this response.');
+  return parts.map((text, index) => {
+    const latest = isActive && index === parts.length - 1;
+    return <div key={`${step.key}:${index}`} className={`activity-item reasoning-item${latest ? ' live-reasoning' : ''}`} data-activity-key={step.key} data-reasoning-part={index} role="group" aria-label="Reasoning">
+      <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span>
+      <Markdown text={text} streaming={latest && busy} />
+    </div>;
+  });
+}
+function LiveActivityPreview({ group, messages, tools, busy }: Omit<ActivityProps, 'step' | 'active' | 'showAll' | 'offset' | 'argumentText' | 'onInspect'> & { group: ActivityGroup }) {
+  const step = group.steps.find(value => value.key === group.active) ?? group.steps.at(-1)!;
+  const message = messages[step.message];
+  const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
+  if (!block || block.type === 'text') return null;
+  if (block.type === 'toolCall') {
+    const child = Object.entries(tools).findLast(([id, tool]) => id.startsWith(block.id + '/') && tool.running);
+    const id = child?.[0] ?? block.id;
+    const execution = tools[id] ?? tools[block.id];
+    const state = toolState(execution, busy);
+    const presentation = toolPresentation(execution?.toolName ?? block.name, toolArguments(block.arguments, execution), state);
+    return <div className="live-work-preview" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-state={state}>
+      <span className="tool-symbol"><Icon name={presentation.icon} size={16} /></span><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
+      {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{presentation.hint}</span>}
+    </div></div>;
+  }
+  return <div className="live-work-preview" data-activity-key={step.key} aria-live="polite"><div className="live-action reasoning-preview">
+    <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span><span>{previewText(block.thinking)}</span>
+  </div></div>;
+}
+function WorkLog({ group, messages, offset, tools, argumentText, busy, duration, expanded, pins, onToggle, onInspect }: {
+  group: ActivityGroup; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; busy: boolean;
+  duration?: string; expanded: boolean; pins: Set<string>; onToggle: (control: HTMLElement) => void; onInspect: (key: string) => void;
+}) {
+  const disclosed = expanded || group.steps.some(step => pins.has(step.key));
+  const live = busy && !!group.active;
+  const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
+  return <section className={`work-log${live ? ' work-log-live' : ''}`} data-work-id={group.id}>
+    <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
+      <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
+    </button>
+    {live && !disclosed && <LiveActivityPreview group={group} messages={messages} tools={tools} busy={busy} />}
+    {disclosed && <div className="work-log-details">{group.steps.map(step => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={busy} active={group.active} showAll onInspect={onInspect} />)}</div>}
+  </section>;
+}
+
+const MessageView = memo(function MessageView({ message, position, messages, offset, tools, argumentText, turn, groups, expanded, pins, busy, current, runStartedAt, runEndedAt, now, canRewrite, bookmark, onExpand, onInspect, onRewrite }: {
+  message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; turn: Turn; groups: ActivityGroup[]; expanded: Set<string>; pins: Set<string>;
+  busy: boolean; current: boolean; runStartedAt?: number; runEndedAt?: number; now: number; canRewrite: boolean; bookmark?: BookmarkControl;
+  onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void;
 }) {
   const key = messageKey(message, position);
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Pi' : message.role;
-  const streaming = busy && message.role === 'assistant' && message.stopReason === 'pending';
-  const header = turn.steps[0]?.key.split('|')[0] === key;
+  const assistant = message.role === 'assistant' ? message : undefined;
+  const streaming = busy && assistant?.stopReason === 'pending';
   const stepKeys = new Set(turn.steps.map(step => step.key));
-  const disclosed = expanded || turn.steps.some(step => pins.has(step.key));
+  const starts = new Map(groups.map(group => [group.start, group]));
+  const messageIndex = position - offset;
+  const grouped = new Set(groups.flatMap(group => group.steps.map(step => `${step.message}:${step.block}`)));
   const finalText = message.role === 'assistant' ? message.content.filter((block, index) => block?.type === 'text' && !stepKeys.has(`${key}|${index}`)).map(block => block.type === 'text' ? block.text : '').join('\n\n') : '';
-  const show = (index: number) => !stepKeys.has(`${key}|${index}`) || expanded || turn.active === `${key}|${index}` || pins.has(`${key}|${index}`);
-  const folded = message.role === 'assistant' && !header && !message.content.some((_, index) => show(index)) && !message.errorMessage;
-  const summaryOnly = header && message.role === 'assistant' && !message.content.some((_, index) => show(index)) && !message.errorMessage;
-  function blockView(block: Block, index: number) {
+  const summaryOnly = message.role === 'assistant' && groups.length > 0 && !message.content.some(block => block?.type === 'text') && !message.errorMessage;
+  const continuationOnly = message.role === 'assistant' && !groups.length && message.content.some(block => block && block.type !== 'text') && !message.content.some(block => block?.type === 'text') && !message.errorMessage;
+  const bookmarkSource = `message:${message.role}:${message.timestamp}`;
+  function bookmarkFor(source: string): BookmarkControl | undefined { return bookmark ? { ...bookmark, source: `${bookmarkSource}|${source}` } : undefined; }
+  function assistantBlock(block: Block, index: number) {
+    if (!assistant) return null;
+    const group = starts.get(index);
+    if (group) return <WorkLog key={group.id} group={group} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={busy} duration={groupDuration(group, messages, tools, current, runStartedAt, runEndedAt, now)} expanded={expanded.has(group.id)} pins={pins} onToggle={anchor => onExpand(group, anchor)} onInspect={onInspect} />;
+    if (grouped.has(`${messageIndex}:${index}`)) return null;
     if (!block) return null;
-    const blockKey = `${key}|${index}`;
-    const active = turn.active === blockKey;
-    const pinned = pins.has(blockKey);
-    const visible = show(index);
-    const inspect = () => onInspect(blockKey);
-    if (block.type === 'toolCall') {
-      const lastChild = Object.entries(tools).findLast(([id, tool]) => id.startsWith(block.id + '/') && tool.running)?.[0];
-      const pinnedId = [...pins].map(source => source.startsWith(`${key}|tool:`) ? source.split('|tool:')[1].split('|')[0] : undefined).findLast(id => id === block.id || id?.startsWith(block.id + '/'));
-      return <div key={block.id} className="activity-item" data-activity-key={blockKey} hidden={!visible}>
-        <ToolBlock id={block.id} name={block.name} args={block.arguments} raw={streaming ? argumentText[block.id] : undefined} tools={tools} busy={busy} sourceKey={key} visible={visible} showAll={expanded} activeId={active ? lastChild ?? block.id : pinned ? pinnedId ?? block.id : undefined} onInspect={inspect} />
-      </div>;
-    }
-    return <div key={index} className={stepKeys.has(blockKey) ? 'activity-item' : 'answer-block'} data-activity-key={stepKeys.has(blockKey) ? blockKey : undefined} data-annotation-source={blockKey} hidden={!visible}>
-      {block.type === 'thinking' ? visible && <div className={`reasoning-item${active ? ' live-reasoning' : ''}`} role="group" aria-label="Reasoning">
-        <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span>
-        <Markdown text={block.thinking || (active ? 'Thinking…' : 'Thinking is not available for this response.')} streaming={active && busy} />
-      </div> : <Markdown text={block.text} streaming={streaming} />}
-    </div>;
+    if (block.type === 'text') return <div key={index} className="answer-block" data-annotation-source={`${key}|${index}`}><Markdown text={block.text} streaming={streaming} bookmark={bookmarkFor(`assistant:${index}`)} /></div>;
+    return null;
   }
-  return <article data-message data-message-key={key} data-position={position} data-folded={folded || undefined} className={`message ${message.role}${summaryOnly ? ' work-summary-only' : ''}`} aria-label={`${label} message`}>
-    {header && (!busy || expanded) && <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={event => onExpand(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}><span>Worked</span><span className="disclosure-chevron" style={{ transform: disclosed ? 'rotate(90deg)' : undefined }}><Icon name="chevron" size={12} /></span></button>}
+  if (continuationOnly) return null;
+  return <article data-message data-message-key={key} data-position={position} className={`message ${message.role}${summaryOnly ? ' work-summary-only' : ''}`} aria-label={`${label} message`}>
     {message.edited && <div className="edited-label">Edited by you · branched copy</div>}
     {message.role === 'assistant' ? <>
-      {message.content.map(blockView)}
+      {message.content.map(assistantBlock)}
       {(message.stopReason === 'error' || message.stopReason === 'aborted') && <p className="message-status">{message.errorMessage || (message.stopReason === 'aborted' ? 'Interrupted' : 'Pi could not complete this response.')}</p>}
     </> : message.role === 'bashExecution' ? <div data-annotation-source={`${key}|shell`}><Disclosure className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{message.command}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <pre className="tool-output">{message.output}</pre>}</Disclosure></div>
-      : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <div data-annotation-source={`${key}|summary`}><Disclosure className="thinking" summary={message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}>{() => <Markdown text={message.summary} />}</Disclosure></div>
-      : 'content' in message ? <div data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} /> : <ToolOutput key={index} content={[block]} />)}</div>
+      : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <div data-annotation-source={`${key}|summary`}><Disclosure className="thinking" summary={message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}>{() => <Markdown text={message.summary} bookmark={bookmarkFor('summary')} />}</Disclosure></div>
+      : 'content' in message ? <div data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
     {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Rewrite in a new branch" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={15} /></button></div>}
     {finalText && <div className="message-actions assistant-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
   </article>;
-}, (previous, next) => previous.message === next.message && previous.position === next.position && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.turn === next.turn && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.canRewrite === next.canRewrite);
+}, (previous, next) => previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.turn === next.turn && previous.groups === next.groups && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.current === next.current && previous.runStartedAt === next.runStartedAt && previous.runEndedAt === next.runEndedAt && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
 
-export function Conversation({ transcript, cwd, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, onAddAnnotation, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable }: {
+function QueuedMessage({ text, kind, onDequeue }: { text: string; kind: 'steer' | 'followUp'; onDequeue: () => void }) {
+  return <button type="button" className="message user queued-message" aria-label={`Restore queued ${kind === 'steer' ? 'steering' : 'follow-up'} message`} title="Return queued messages to the composer" onClick={onDequeue}>
+    <span>{text}</span><span className="queued-message-hint">Queued · click to edit</span>
+  </button>;
+}
+
+export function Conversation({ transcript, cwd, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue }: {
   transcript: Transcript; cwd: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
   annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
-  canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: () => void;
+  bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
+  canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: () => void; onDequeue: () => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
@@ -84,7 +306,9 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
   const restoredScrollTop = useRef<number | undefined>(undefined);
   const touchY = useRef<number | undefined>(undefined);
   const anchor = useRef<{ node: HTMLElement; top: number } | undefined>(undefined);
+  const prepended = useRef<{ height: number; top: number; offset: number } | undefined>(undefined);
   const requested = useRef<string | undefined>(undefined);
+  const earlierArmed = useRef(false);
   const membership = useRef(new Map<string, string>());
   const reading = useRef(onReadingChange); reading.current = onReadingChange;
   const [pages, setPages] = useState<HistoryPage[]>([]);
@@ -93,16 +317,24 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(new Set<string>());
   const [pins, setPins] = useState(new Set<string>());
+  const [now, setNow] = useState(() => Date.now());
   const before = pages.length ? pages[0].before : history.before;
   const offset = pages[0]?.offset ?? history.offset;
-  const visible = useMemo(() => visibleMessages([...pages.flatMap(p => p.messages), ...transcript.messages]), [pages, transcript.messages]);
-  const tools = useMemo(() => Object.fromEntries([...pages.flatMap(p => Object.entries(p.tools)), ...Object.entries(transcript.tools)]), [pages, transcript.tools]);
+  const visible = useMemo(() => visibleMessages([...pages.flatMap(page => page.messages), ...transcript.messages]), [pages, transcript.messages]);
+  const tools = useMemo(() => Object.fromEntries([...pages.flatMap(page => Object.entries(page.tools)), ...Object.entries(transcript.tools)]), [pages, transcript.tools]);
   const plan = useMemo(() => conversationTurns(visible, offset, tools, transcript.busy, membership.current), [visible, offset, tools, transcript.busy]);
+  const bookmarkControl = useMemo<BookmarkControl | undefined>(() => onToggleBookmark ? { source: '', marked: new Set(bookmarks.map(bookmark => bookmark.id)), onToggle: onToggleBookmark } : undefined, [bookmarks, onToggleBookmark]);
   useLayoutEffect(() => { membership.current = plan.membership; }, [plan]);
   const current = plan.turns.at(-1);
+  useEffect(() => {
+    setNow(Date.now());
+    if (!transcript.busy) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [transcript.busy, transcript.runStartedAt]);
   function rememberAnchor() {
     const top = scroller.current!.getBoundingClientRect().top;
-    const node = [...inner.current!.querySelectorAll<HTMLElement>('[data-message]:not([data-folded])')].find(node => node.getBoundingClientRect().bottom > top);
+    const node = [...inner.current!.querySelectorAll<HTMLElement>('[data-message]')].find(node => node.getBoundingClientRect().bottom > top);
     anchor.current = node ? { node, top: node.getBoundingClientRect().top - top } : undefined;
   }
   function restorePosition() {
@@ -119,13 +351,16 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     const selection = window.getSelection();
     const selecting = selection && !selection.isCollapsed && selection.anchorNode && element.contains(selection.anchorNode);
     if (sticking.current && !selecting) element.scrollTop = element.scrollHeight;
-    else if (anchor.current?.node.isConnected) element.scrollTop += anchor.current.node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.current.top;
+    else if (prepended.current?.offset === offset) {
+      const previous = prepended.current; prepended.current = undefined;
+      element.scrollTop = previous.top + element.scrollHeight - previous.height;
+    } else if (anchor.current?.node.isConnected) element.scrollTop += anchor.current.node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.current.top;
     if (Math.abs(element.scrollTop - previousTop) > .5) restoredScrollTop.current = element.scrollTop;
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
     reading.current(remaining < 2);
     lastScroll.current = element.scrollTop;
   }
-  useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.busy, expanded, pins]);
+  useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.tools, transcript.busy, expanded, pins]);
   useEffect(() => {
     const element = scroller.current!;
     element.scrollTop = element.scrollHeight; lastScroll.current = element.scrollTop;
@@ -134,21 +369,27 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     observer.observe(inner.current!); observer.observe(scroller.current!);
     return () => observer.disconnect();
   }, []);
+  const armEarlier = useCallback(() => {
+    if (!before || loading || error) return;
+    earlierArmed.current = true; setReadingEarlier(true);
+  }, [before, loading, error]);
   const loadEarlier = useCallback(async () => {
-    if (!scroller.current || !before || requested.current === before) return;
-    requested.current = before; sticking.current = false; reading.current(false);
+    if (!scroller.current || !before || requested.current === before || !earlierArmed.current) return;
+    requested.current = before; earlierArmed.current = false; sticking.current = false; reading.current(false);
     rememberAnchor(); setReadingEarlier(true); setLoading(true); setError('');
     try {
       const page = await onLoadEarlier(before);
       if (!scroller.current) return;
       if (page.revision !== history.revision || page.offset + page.messages.length !== offset) throw new Error('The conversation changed. Reopen it to load earlier messages.');
-      rememberAnchor(); setPages(previous => [page, ...previous]);
-    } catch (error) { requested.current = undefined; setError(error instanceof Error ? error.message : String(error)); }
-    finally { setLoading(false); }
+      rememberAnchor();
+      prepended.current = { height: scroller.current.scrollHeight, top: scroller.current.scrollTop, offset: page.offset };
+      setPages(previous => [page, ...previous]);
+    } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
+    finally { requested.current = undefined; earlierArmed.current = false; setLoading(false); setReadingEarlier(false); }
   }, [before, history.revision, offset, onLoadEarlier]);
   useEffect(() => {
     if (!before || error || !readingEarlier) return;
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) void loadEarlier(); }, { root: scroller.current, rootMargin: '160px 0px 0px 0px' });
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting) && earlierArmed.current) void loadEarlier(); }, { root: scroller.current, rootMargin: '160px 0px 0px' });
     observer.observe(sentinel.current!); return () => observer.disconnect();
   }, [before, error, readingEarlier, loadEarlier]);
   function inspect(sourceKey: string) {
@@ -171,7 +412,10 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
   function prepare(note: Annotation) {
     const key = note.sourceKey.split('|')[0];
     const article = inner.current?.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(key)}"]`);
-    if (!article) { if (before && !loading && !error) void loadEarlier(); return !before && !loading; }
+    if (!article) {
+      if (before && !loading && !error) { earlierArmed.current = true; void loadEarlier(); }
+      return !before && !loading;
+    }
     sticking.current = false; anchor.current = undefined; reading.current(false);
     inspect(note.sourceKey);
     const toolId = note.sourceKey.split('|tool:')[1]?.split('|')[0];
@@ -181,7 +425,7 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     }
     return true;
   }
-  function toggleWork(turn: Turn, control: HTMLElement) {
+  function toggleWork(group: ActivityGroup, control: HTMLElement) {
     const element = scroller.current;
     // Expanding activity is an explicit reading action: keep its control in
     // place instead of treating the newly mounted content as live output.
@@ -190,14 +434,18 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
       restoredScrollTop.current = undefined;
       anchor.current = { node: control, top: control.getBoundingClientRect().top - element.getBoundingClientRect().top };
     }
-    const close = expanded.has(turn.id) || turn.steps.some(step => pins.has(step.key));
-    if (close) setPins(old => new Set([...old].filter(key => !turn.steps.some(step => step.key.split('|')[0] === key.split('|')[0]))));
+    const close = expanded.has(group.id) || group.steps.some(step => pins.has(step.key));
+    if (close) setPins(old => new Set([...old].filter(key => !group.steps.some(step => key === step.key || key.startsWith(`${step.key}|`)))));
     setExpanded(old => {
       const next = new Set(old);
-      if (close) next.delete(turn.id); else next.add(turn.id);
+      if (close) next.delete(group.id); else next.add(group.id);
       return next;
     });
   }
+  const liveText = transcript.busy && transcript.messages.some(message => message.role === 'assistant' && message.stopReason === 'pending' && message.content.some(block => block?.type === 'text' && block.text));
+  const hasLiveActivity = !!current?.groups.some(group => group.active);
+  const queued = [...transcript.queued.steering.map(text => ({ text, kind: 'steer' as const })), ...transcript.queued.followUp.map(text => ({ text, kind: 'followUp' as const }))];
+  const liveDuration = transcript.runStartedAt ? elapsed(now - transcript.runStartedAt) : undefined;
   return <div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
     // A delayed scroll event from our prepend/resize correction must not replace
@@ -206,20 +454,22 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     restoredScrollTop.current = undefined;
     sticking.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
     reading.current(element.scrollHeight - element.scrollTop - element.clientHeight < 2);
-    if (element.scrollTop < lastScroll.current) setReadingEarlier(true); else if (sticking.current) setReadingEarlier(false);
+    if (element.scrollTop < lastScroll.current - 1) armEarlier(); else if (sticking.current) setReadingEarlier(false);
     lastScroll.current = element.scrollTop; rememberAnchor();
-  }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }} onKeyDown={event => { if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { sticking.current = false; restoredScrollTop.current = undefined; setReadingEarlier(true); } }}>
+  }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onKeyDown={event => { if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }}>
     <div className="conversation-inner" ref={inner}>
-      {before && <div className={`history-loader${error ? ' history-error' : ''}`} ref={sentinel}>
-        <button className="history-marker" type="button" aria-label={loading ? 'Loading earlier messages' : error ? 'Retry loading earlier messages' : 'Load earlier messages'} title={error || (loading ? 'Loading earlier messages' : 'Load earlier messages')} aria-busy={loading || undefined} disabled={loading} onClick={() => void loadEarlier()} />
+      {before ? <div className={`history-loader${error ? ' history-error' : ''}`} ref={sentinel}>
+        <button className="history-marker" type="button" aria-label={loading ? 'Loading earlier messages' : error ? 'Retry loading earlier messages' : 'Load earlier messages'} title={error || (loading ? 'Loading earlier messages' : 'Load earlier messages')} aria-busy={loading || undefined} disabled={loading} onClick={() => { earlierArmed.current = true; void loadEarlier(); }} />
         {error && <p className="sr-only" role="alert">{error}</p>}
-      </div>}
+      </div> : visible.length > 0 && <div className="history-loader" role="separator" aria-label="Start of session"><span className="history-marker" /></div>}
       {!visible.length && <div className="empty"><h1>What will you build?</h1><span className="workspace-label" title={cwd}><Icon name="folder" size={17} />{cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd}</span></div>}
       {visible.map((message, index) => {
         const turn = plan.byMessage.get(index)!;
-        return <MessageView key={messageKey(message, offset + index)} message={message} position={offset + index} tools={tools} argumentText={transcript.argumentText} turn={turn} expanded={expanded.has(turn.id)} pins={pins} busy={transcript.busy && turn === current} canRewrite={canRewrite} onExpand={control => toggleWork(turn, control)} onInspect={inspect} onRewrite={onRewrite} />;
+        const isCurrent = turn === current;
+        return <MessageView key={messageKey(message, offset + index)} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} turn={turn} groups={plan.groupsByMessage.get(index) ?? noGroups} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} current={isCurrent} runStartedAt={transcript.runStartedAt} runEndedAt={transcript.runEndedAt} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} />;
       })}
-      {transcript.busy && !current?.active && !transcript.messages.some(m => m.role === 'assistant' && m.stopReason === 'pending' && m.content.some(b => b.type === 'text' && b.text)) && <div className="live-status" role="status"><span className="activity-shimmer">{transcript.activity || 'Working'}</span></div>}
+      {transcript.busy && !hasLiveActivity && !liveText && <div className="work-log work-log-live live-status" role="status"><div className="work-log-toggle"><span>Working{liveDuration ? ` for ${liveDuration}` : ''}…</span></div><div className="live-work-preview"><span className="activity-shimmer">{transcript.activity || 'Working'}</span></div></div>}
+      {queued.map((message, index) => <QueuedMessage key={`${message.kind}:${index}:${message.text}`} {...message} onDequeue={onDequeue} />)}
     </div>
     <Annotations root={scroller} annotations={annotations} focus={annotationFocus} onAdd={onAddAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
   </div>;

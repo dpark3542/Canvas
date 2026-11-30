@@ -1,40 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { PassThrough } from 'node:stream';
-import { finished } from 'node:stream/promises';
-import { PiProcess, readJsonLines } from '../server/rpc.ts';
 import { emptyTranscript, reduceTranscript, type Assistant, type PiEvent } from '../shared.ts';
 
 const assistant: Assistant = {
   role: 'assistant', content: [], timestamp: 1, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'pending',
   usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
 };
-test('Pi JSONL respects LF, CRLF, Unicode separators and split UTF-8 bytes', async () => {
-  const stream = new PassThrough();
-  const records: unknown[] = [], errors: Error[] = [];
-  readJsonLines(stream, value => records.push(value), error => errors.push(error));
-  const done = finished(stream);
-  const values = [{ text: 'one\u2028two\u2029three 🚀' }, { text: 'x'.repeat(10000) }];
-  const bytes = Buffer.from(JSON.stringify(values[0]) + '\r\n\n' + JSON.stringify(values[1]) + '\n');
-  for (let i = 0; i < bytes.length; i += 3) stream.write(bytes.subarray(i, i + 3));
-  stream.end(); await done;
-  assert.deepEqual(records, values); assert.deepEqual(errors, []);
-});
-test('invalid records report transport failure rather than leaking into the event stream', async () => {
-  const stream = new PassThrough(); const records: unknown[] = [], errors: Error[] = [];
-  readJsonLines(stream, value => records.push(value), error => errors.push(error));
-  const done = finished(stream); stream.end('not-json\n{"type":"agent_start"}\n'); await done;
-  assert.equal(errors.length, 1); assert.deepEqual(records, [{ type: 'agent_start' }]);
-});
-test('process startup failures reject pending requests and can be stopped safely', { timeout: 5000 }, async t => {
-  let exited!: (error: Error) => void;
-  const exit = new Promise<Error>(done => { exited = done; });
-  const rpc = new PiProcess({ cwd: `/nonexistent-canvas-workspace-${process.pid}`, onEvent: () => {}, onExit: exited });
-  t.after(() => rpc.stop());
-  await assert.rejects(rpc.request({ type: 'get_state' }), /ENOENT|exited|spawn/);
-  assert.match((await exit).message, /exited/);
-  await assert.rejects(rpc.request({ type: 'get_state' }), /not running/);
-});
 test('streaming text, thinking and tool arguments are replaced by authoritative endings', () => {
   let transcript = emptyTranscript();
   const apply = (event: PiEvent) => { transcript = reduceTranscript(transcript, event); };
@@ -60,6 +31,13 @@ test('streaming text, thinking and tool arguments are replaced by authoritative 
   apply({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 1, errorMessage: 'retry' });
   assert(transcript.busy);
   apply({ type: 'agent_settled', aborted: false }); assert(!transcript.busy);
+});
+test('native queue updates retain queued text until Pi clears it', () => {
+  let transcript = emptyTranscript();
+  transcript = reduceTranscript(transcript, { type: 'queue_update', steering: ['Steer here'], followUp: ['Then continue'] });
+  assert.deepEqual(transcript.queued, { steering: ['Steer here'], followUp: ['Then continue'] });
+  transcript = reduceTranscript(transcript, { type: 'queue_update', steering: [], followUp: [] });
+  assert.deepEqual(transcript.queued, { steering: [], followUp: [] });
 });
 test('native tool durations survive history projection and authoritative result messages', () => {
   const result = { role: 'toolResult' as const, toolCallId: 'timed', toolName: 'read', content: [{ type: 'text' as const, text: 'saved' }], details: {}, isError: false, timestamp: 2, durationMs: 1234 };

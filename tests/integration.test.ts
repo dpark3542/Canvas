@@ -2,15 +2,15 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { createCanvasServer } from '../server/index.ts';
-import { piExecutable } from '../server/rpc.ts';
 import { createFixture, seedHistory } from './fixture.ts';
 import { visibleMessages, type HistoryPage, type Snapshot } from '../shared.ts';
 import { HISTORY_PAGE_SIZE } from '../server/history.ts';
 
 const exec = promisify(execFile);
+const piExecutable = () => resolve('node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js');
 
 test('native Pi: HTTP/SSE create, stream, tools, abort, cross-cwd switch and CLI interchange', { timeout: 60_000 }, async t => {
   const fixture = await createFixture();
@@ -26,7 +26,7 @@ test('native Pi: HTTP/SSE create, stream, tools, abort, cross-cwd switch and CLI
     else process.env.PI_CODING_AGENT_DIR = previous;
     await fixture.close();
   });
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), customTools: fixture.customTools });
   closeApp = () => app.close();
   const origin = app.url;
   const connected = await fetch(origin + '/api/connect', { method: 'POST', headers: {
@@ -87,13 +87,10 @@ test('native Pi: HTTP/SSE create, stream, tools, abort, cross-cwd switch and CLI
   assert(stored.getBranch().some(e => e.type === 'message' && e.message.role === 'toolResult'));
   await request('/api/rename', { path, name: 'Native Canvas session' });
   assert.equal(SessionManager.open(path).getSessionName(), 'Native Canvas session');
-  await command('prompt', { message: '/veto' });
-  const cancelled = await fetch(origin + '/api/new', { method: 'POST', headers: {
-    Cookie: cookie, Origin: origin, 'X-Canvas-Request': '1', 'Content-Type': 'application/json',
-  }, body: JSON.stringify({ cwd: fixture.otherCwd }) });
-  assert.equal(cancelled.status, 409);
+  await request('/api/new', { cwd: fixture.otherCwd });
+  assert.equal(app.agent.view.cwd, fixture.otherCwd);
+  await request('/api/open', { path });
   assert.equal(app.agent.view.state?.sessionId, first.state?.sessionId);
-  assert.equal(app.agent.view.statuses.fixture, 'Extension ready');
 
   const start = events.length;
   await command('prompt', { message: 'slow' });
@@ -103,14 +100,31 @@ test('native Pi: HTTP/SSE create, stream, tools, abort, cross-cwd switch and CLI
   assert.equal(app.agent.view.transcript.busy, false);
   assert.equal(SessionManager.open(path).buildSessionContext().messages.findLast(m => m.role === 'assistant')?.stopReason, 'aborted');
 
+  // Pi's native switch command aborts its outgoing runtime. Canvas instead
+  // keeps a streaming SDK session in process while the view changes.
+  const backgroundStart = events.length;
+  await command('prompt', { message: 'thinking-live' });
+  await waitFor(e => e.data.type === 'agent_start', backgroundStart);
+  assert(app.agent.view.transcript.busy);
+  await request('/api/new', { cwd: fixture.otherCwd });
+  assert.notEqual(app.agent.view.state?.sessionFile, path);
+  assert(app.agent.snapshot().runningSessions.includes(path));
+  fixture.releaseThoughts();
+  await waitFor(e => e.name === 'runs' && !e.data.includes(path), backgroundStart);
+  assert.equal(SessionManager.open(path).buildSessionContext().messages.findLast(m => m.role === 'assistant')?.stopReason, 'stop');
+  await request('/api/open', { path });
+  assert.equal(app.agent.view.state?.sessionFile, path);
+  assert.equal(app.agent.view.transcript.busy, false);
+
   await request('/api/new', { cwd: fixture.otherCwd });
   assert.equal(app.agent.view.cwd, fixture.otherCwd);
   const stale = await fetch(origin + '/api/command', { method: 'POST', headers: {
     Cookie: cookie, Origin: origin, 'X-Canvas-Request': '1', 'Content-Type': 'application/json',
   }, body: JSON.stringify({ sessionId: first.state!.sessionId, command: { type: 'prompt', message: 'Must not be sent' } }) });
   assert.equal(stale.status, 409);
+  const otherRun = events.length;
   await command('prompt', { message: 'use-tool' });
-  await waitFor(e => e.data.type === 'agent_settled', start + events.slice(start).findIndex(e => e.data.type === 'agent_settled') + 1);
+  await waitFor(e => e.data.type === 'agent_settled', otherRun);
   assert(JSON.stringify(app.agent.view.transcript.tools['read-fixture'].result).includes('other-workspace-result'));
   await request('/api/open', { path });
   assert.equal(app.agent.view.cwd, fixture.cwd);
@@ -176,7 +190,4 @@ test('native Pi: HTTP/SSE create, stream, tools, abort, cross-cwd switch and CLI
   await command('abort');
   await waitFor(e => e.data.type === 'agent_settled', streaming);
 
-  await command('prompt', { message: '/usage-fixture' });
-  assert.notEqual(app.agent.snapshot().history.revision, snapshot.history.revision);
-  await request('/api/history', { sessionId: long.id, before: cursor }, 409);
 });

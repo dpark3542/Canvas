@@ -1,12 +1,13 @@
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import {
   getAgentDir, SessionManager, SettingsManager, sessionEntryToContextMessages,
-  type SessionEntry, type RpcSessionState,
+  type SessionEntry,
 } from '@earendil-works/pi-coding-agent';
-import type { Folder, Message, Metadata, Preferences, SessionItem } from '../shared.ts';
+import type { Bookmark, ContextItem, Folder, Message, Metadata, Preferences, SessionItem } from '../shared.ts';
 import { UNSORTED, unsortedFolder } from '../folders.ts';
 
 export function expandPath(path: string, cwd = process.cwd()): string {
@@ -58,9 +59,49 @@ export function validatePreferences(input: unknown): Preferences {
   return { groups, sessionGroups, sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
+export function validateSessionContexts(value: unknown): Record<string, ContextItem[]> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid session contexts.');
+  const result: Record<string, ContextItem[]> = {};
+  let count = 0;
+  for (const [path, entries] of Object.entries(value)) {
+    if (!path || !Array.isArray(entries) || entries.length > 100) throw new Error('Invalid session contexts.');
+    result[path] = entries.map(entry => {
+      if (!entry || typeof entry !== 'object') throw new Error('Invalid session context.');
+      const item = entry as ContextItem;
+      if (typeof item.id !== 'string' || !item.id || item.id.length > 600 || !['focus', 'guardrail', 'assumption'].includes(item.kind) ||
+          typeof item.text !== 'string' || !item.text.trim() || item.text.length > 320) throw new Error('Invalid session context.');
+      return { id: item.id, kind: item.kind, text: item.text.trim() };
+    });
+    count += result[path].length;
+    if (count > 5_000) throw new Error('Too many session contexts.');
+  }
+  return result;
+}
+export function validateSessionBookmarks(value: unknown): Record<string, Bookmark[]> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid session bookmarks.');
+  const result: Record<string, Bookmark[]> = {};
+  let count = 0;
+  for (const [path, entries] of Object.entries(value)) {
+    if (!path || !Array.isArray(entries) || entries.length > 500) throw new Error('Invalid session bookmarks.');
+    result[path] = entries.map(entry => {
+      if (!entry || typeof entry !== 'object') throw new Error('Invalid session bookmark.');
+      const bookmark = entry as Bookmark;
+      if (typeof bookmark.id !== 'string' || !bookmark.id || bookmark.id.length > 800 || typeof bookmark.source !== 'string' || !bookmark.source || bookmark.source.length > 800 ||
+          !['code', 'diagram'].includes(bookmark.kind) || typeof bookmark.label !== 'string' || !bookmark.label.trim() || bookmark.label.length > 300 ||
+          !Number.isSafeInteger(bookmark.updated) || bookmark.updated < 0) throw new Error('Invalid session bookmark.');
+      return { id: bookmark.id, source: bookmark.source, kind: bookmark.kind, label: bookmark.label.trim(), updated: bookmark.updated };
+    });
+    count += result[path].length;
+    if (count > 10_000) throw new Error('Too many session bookmarks.');
+  }
+  return result;
+}
+
 export class MetadataStore {
   private value: Metadata = {
-    version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {},
+    version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionContexts: {}, sessionBookmarks: {},
   };
   private writes: Promise<unknown> = Promise.resolve();
   path: string;
@@ -73,7 +114,8 @@ export class MetadataStore {
           (stored.lastSession !== undefined && typeof stored.lastSession !== 'string')) throw new Error('Unsupported UI metadata.');
       const activity = stored.sessionActivity ?? {};
       if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(a => !a || !Number.isSafeInteger(a.completed) || !Number.isSafeInteger(a.read) || a.read < 0 || a.completed < 0)) throw new Error('Invalid session activity.');
-      this.value = { ...validatePreferences(stored), version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity };
+      this.value = { ...validatePreferences(stored), version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
+        sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
     }
@@ -83,7 +125,8 @@ export class MetadataStore {
   update(change: (value: Metadata) => Metadata): Promise<Metadata> {
     const operation = this.writes.then(async () => {
       const changed = change(this.get());
-      const next = { ...changed, ...validatePreferences(changed) };
+      const next = { ...changed, ...validatePreferences(changed),
+        sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;
       let replaced = false;
@@ -102,12 +145,16 @@ export class MetadataStore {
   }
 }
 
+export const SESSION_PAGE_SIZE = 40;
 export class Sessions {
   cwd: string;
   metadata: MetadataStore;
   private known = new Map<string, SessionItem>();
+  private items: SessionItem[] = [];
   private listing?: Promise<SessionItem[]>;
   private discoveryVersion = 0;
+  private hasCompletedDiscovery = false;
+  private listeners = new Set<(items: SessionItem[]) => void>();
   constructor(cwd: string, metadata: MetadataStore) { this.cwd = cwd; this.metadata = metadata; }
 
   configuredDirectory(cwd: string): string | undefined {
@@ -125,6 +172,23 @@ export class Sessions {
 
   invalidate() { this.discoveryVersion++; }
 
+  /** The immediately available, recent-first part of discovery. */
+  cached(): SessionItem[] { return [...this.items]; }
+  watch(listener: (items: SessionItem[]) => void) {
+    this.listeners.add(listener);
+    listener(this.cached());
+    return () => this.listeners.delete(listener);
+  }
+  discoverInBackground(): void {
+    void this.list().catch(() => { /* A later request retries discovery. */ });
+  }
+  private publish(items: SessionItem[], complete = false) {
+    this.items = items;
+    if (complete) { this.known = new Map(items.map(item => [item.path, item])); this.hasCompletedDiscovery = true; }
+    else for (const item of items) this.known.set(item.path, item);
+    for (const listener of this.listeners) listener(this.cached());
+  }
+
   list(): Promise<SessionItem[]> {
     // Coalesce tabs/events without losing a session created/renamed during the scan.
     return this.listing ??= this.discoverLatest().finally(() => { this.listing = undefined; });
@@ -134,32 +198,55 @@ export class Sessions {
     let version: number, items: SessionItem[];
     do {
       version = this.discoveryVersion;
-      items = await this.discover();
+      items = await this.discover(value => {
+        // Keep an already complete sidebar stable during later refreshes. The
+        // staged page is for cold bootstrap, not a reason to hide known rows.
+        if (version === this.discoveryVersion && !this.hasCompletedDiscovery) this.publish(value);
+      });
     } while (version !== this.discoveryVersion);
+    this.publish(items, true);
     return items;
   }
 
-  private async discover(): Promise<SessionItem[]> {
-    const native = await SessionManager.listAll();
+  private async discover(onPage: (items: SessionItem[]) => void): Promise<SessionItem[]> {
+    const unique = new Map<string, Awaited<ReturnType<typeof SessionManager.listAll>>[number]>();
+    const toItems = () => [...unique.values()].sort((a, b) => b.modified.getTime() - a.modified.getTime()).map(s => ({
+      path: s.path, id: s.id, cwd: s.cwd, name: s.name, parentSessionPath: s.parentSessionPath,
+      created: s.created.toISOString(), modified: s.modified.toISOString(), messageCount: s.messageCount,
+      firstMessage: s.firstMessage.trimStart().slice(0, 200), // Sidebar preview, not conversation storage.
+    }));
+    const merge = (entries: readonly Awaited<ReturnType<typeof SessionManager.listAll>>[number][]) => {
+      for (const entry of entries) unique.set(entry.path, entry);
+      // Pi visits candidates by mtime. While the remaining transcript tree is
+      // still being read, expose only a recent page; discoverLatest publishes
+      // the complete sorted list once the background scan finishes.
+      const recent = toItems();
+      for (const item of recent) this.known.set(item.path, item);
+      onPage(recent.slice(0, SESSION_PAGE_SIZE));
+    };
+    const native = await SessionManager.listAll((_loaded, _total, partial) => { if (partial) merge(partial); });
+    merge(native);
     const directories = new Set(this.metadata.get().sessionDirs);
     for (const cwd of new Set([this.cwd, ...native.map(s => s.cwd).filter(Boolean)])) {
       const custom = this.configuredDirectory(cwd);
       if (custom) directories.add(custom);
     }
-    const custom = await Promise.all([...directories].map(dir => SessionManager.listAll(dir)));
-    const unique = new Map([...native, ...custom.flat()].map(s => [s.path, s]));
-    const items = [...unique.values()].sort((a, b) => b.modified.getTime() - a.modified.getTime()).map(s => ({
-      path: s.path, id: s.id, cwd: s.cwd, name: s.name, parentSessionPath: s.parentSessionPath,
-      created: s.created.toISOString(), modified: s.modified.toISOString(), messageCount: s.messageCount,
-      firstMessage: s.firstMessage.trimStart().slice(0, 200), // Sidebar preview, not conversation storage.
+    await Promise.all([...directories].map(async directory => {
+      const listed = await SessionManager.listAll(directory, (_loaded, _total, partial) => { if (partial) merge(partial); });
+      merge(listed);
     }));
-    this.known = new Map(items.map(item => [item.path, item]));
-    return items;
+    return toItems();
   }
 
   async requireKnown(path: string): Promise<SessionItem> {
-    // Resuming a discovered session must not re-read every other conversation first.
-    const item = this.known.get(path) ?? (await this.list()).find(s => s.path === path);
+    // A native CLI can create a session between cache publications. First use
+    // the cache, then one coalesced scan, then explicitly rescan if that scan
+    // began before the path was created.
+    let item = this.known.get(path) ?? (await this.list()).find(s => s.path === path);
+    if (!item && existsSync(path)) {
+      this.invalidate();
+      item = (await this.list()).find(s => s.path === path);
+    }
     if (!item || !(await stat(path)).isFile()) throw new Error('Session no longer exists or is outside the discovered Pi session directories.');
     return item;
   }
@@ -167,7 +254,7 @@ export class Sessions {
 
 // Let Pi traverse the active branch. Display raw history, including pre-compaction messages;
 // context edits must not rewrite the human-visible transcript.
-export function historyMessages(cwd: string, state: Pick<RpcSessionState, 'sessionId'>, entries: SessionEntry[], leafId: string | null): Message[] {
+export function historyMessages(cwd: string, state: { sessionId: string }, entries: SessionEntry[], leafId: string | null): Message[] {
   const manager = SessionManager.inMemory(cwd, undefined, [{
     type: 'session', version: 3, id: state.sessionId, cwd, timestamp: new Date().toISOString(),
   }, ...entries]);

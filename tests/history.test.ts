@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { SessionManager, type RpcSessionState } from '@earendil-works/pi-coding-agent';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { emptyTranscript, reduceTranscript, visibleMessages, type Assistant, type Message } from '../shared.ts';
 import { historyPage, HISTORY_PAGE_SIZE, HISTORY_PAGE_BYTES } from '../server/history.ts';
 import { Agent, Conflict } from '../server/agent.ts';
@@ -44,8 +44,7 @@ test('backward pages retain the native active branch before compaction and ignor
   manager.branch(tip);
   manager.appendCompaction('Current summary', kept, 50_000);
   manager.appendContextEdit(kept, { content: 'Model-only replacement' });
-  const state: RpcSessionState = { sessionId: manager.getSessionId(), thinkingLevel: 'off', isStreaming: false, isCompacting: false,
-    steeringMode: 'all', followUpMode: 'all', autoCompactionEnabled: true, messageCount: 6, pendingMessageCount: 0 };
+  const state = { sessionId: manager.getSessionId() };
   const transcript = emptyTranscript(historyMessages('/workspace', state, manager.getEntries(), manager.getLeafId()));
   let page = historyPage(transcript, 'revision'), messages = page.messages;
   assert(page.before);

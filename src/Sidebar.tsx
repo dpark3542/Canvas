@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
-import { UNSORTED, dropFolder, folderAncestors, folderChildren, folderLabel, orderedFolders, relocateFolder, removeFolder } from '../folders.ts';
+import { UNSORTED, dropFolder, folderAncestors, folderChildren, relocateFolder, removeFolder } from '../folders.ts';
 import { Icon } from './Icon.tsx';
 import { shortcuts } from './shortcuts.ts';
 
@@ -19,7 +19,7 @@ function positionMenu(menu: HTMLDetailsElement) {
 }
 
 export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onFolder, onSave }: {
-  metadata: Metadata; sessions: SessionItem[]; active?: string; working?: string; pending: boolean; usage?: string[];
+  metadata: Metadata; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onFolder: (folder?: Folder, parentId?: string) => void; onSave: (value: Preferences) => void;
 }) {
@@ -31,7 +31,11 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
   useEffect(() => {
     const close = (event: Event) => {
       for (const menu of sidebar.current?.querySelectorAll('details[open]') ?? []) {
-        if (!menu.contains(event.target as Node) || (event instanceof KeyboardEvent && event.key === 'Escape')) menu.removeAttribute('open');
+        if (!menu.contains(event.target as Node) || (event instanceof KeyboardEvent && event.key === 'Escape')) {
+          menu.removeAttribute('open');
+          // Escape dismisses a menu; it must not also interrupt a Pi run.
+          if (event instanceof KeyboardEvent && event.key === 'Escape') event.preventDefault();
+        }
       }
     };
     document.addEventListener('pointerdown', close); document.addEventListener('keydown', close);
@@ -63,7 +67,7 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
   function row(session: SessionItem) {
     const title = sessionTitle(session);
     const receipt = metadata.sessionActivity?.[session.path];
-    const status = working === session.path ? 'working' : receipt && receipt.completed > receipt.read ? 'unread' : 'read';
+    const status = working.has(session.path) ? 'working' : receipt && receipt.completed > receipt.read ? 'unread' : 'read';
     const statusLabel = status === 'working' ? 'Working' : status === 'unread' ? 'Finished · unread' : 'Finished · read';
     return <div className={`session-item ${session.path === active ? 'active' : ''} ${dragged === session.path ? 'dragging' : ''}`} key={session.path}>
       <button className="session-row" data-session-path={session.path} aria-current={session.path === active ? 'page' : undefined} title={`${title}\n${session.cwd}\nDrag into a folder`} onClick={() => onResume(session.path)} disabled={pending} draggable={!pending}
@@ -75,10 +79,6 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
         <summary aria-label={`Options for ${title}`} title="Session options"><Icon name="more" size={16} /></summary>
         <div className="menu-panel">
           <button onClick={event => { closeMenu(event.currentTarget); onRename(session); }}>Rename</button>
-          <label>Move to folder<select aria-label={`Folder for ${title}`} value={metadata.sessionGroups[session.path] ?? UNSORTED} onChange={event => { move(session.path, event.target.value, true); closeMenu(event.currentTarget); }}>
-            {orderedFolders(metadata.groups).map(folder => <option key={folder.id} value={folder.id}>{folderLabel(metadata.groups, folder.id)}</option>)}
-          </select></label>
-          <p title={session.cwd}>{session.cwd}</p>
         </div>
       </details>
     </div>;
@@ -110,9 +110,8 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
           <Icon name="folder" size={18} /><span>{folder.name}</span>
         </button>
         <details className="row-menu folder-menu" onToggle={event => positionMenu(event.currentTarget)}><summary aria-label={`Options for folder ${folder.name}`}><Icon name="more" size={16} /></summary><div className="menu-panel">
-          <button onClick={event => { closeMenu(event.currentTarget); onFolder(undefined, folder.id); }}>New subfolder</button>
-          <button onClick={event => { closeMenu(event.currentTarget); onFolder(folder); }}>Rename folder</button>
-          {folder.id !== UNSORTED && <button onClick={event => { closeMenu(event.currentTarget); onSave({ ...metadata, groups: removeFolder(metadata.groups, folder.id), sessionGroups: Object.fromEntries(Object.entries(metadata.sessionGroups).map(([path, id]) => [path, id === folder.id ? UNSORTED : id])) }); }}>Remove folder</button>}
+          <button onClick={event => { closeMenu(event.currentTarget); onFolder(folder); }}>Rename</button>
+          {folder.id !== UNSORTED && <button onClick={event => { closeMenu(event.currentTarget); onSave({ ...metadata, groups: removeFolder(metadata.groups, folder.id), sessionGroups: Object.fromEntries(Object.entries(metadata.sessionGroups).map(([path, id]) => [path, id === folder.id ? UNSORTED : id])) }); }}>Remove</button>}
         </div></details>
       </div>
       {!folder.collapsed && <div className="folder-sessions">{sessions.filter(s => (metadata.sessionGroups[s.path] ?? UNSORTED) === folder.id).map(row)}{folderChildren(metadata.groups, folder.id).map(child => folderView(child, depth + 1))}</div>}

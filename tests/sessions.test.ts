@@ -4,8 +4,8 @@ import { mkdtemp, mkdir, rm, readFile, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve, join } from 'node:path';
-import { SessionManager, type RpcSessionState } from '@earendil-works/pi-coding-agent';
-import { MetadataStore, Sessions, expandPath, historyMessages, validatePreferences } from '../server/sessions.ts';
+import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { MetadataStore, Sessions, SESSION_PAGE_SIZE, expandPath, historyMessages, validatePreferences, validateSessionBookmarks, validateSessionContexts } from '../server/sessions.ts';
 
 async function temporary() {
   await mkdir(resolve('.cache'), { recursive: true });
@@ -67,9 +67,33 @@ test('global discovery, native append-only rename, custom session directories an
   assert.deepEqual(Object.values(store.get().sessionGroups), ['personal', 'personal']);
   assert.equal((await readFile(emptyFile, 'utf8')).split('\n').filter(Boolean).map(l => JSON.parse(l)).at(-1).type, 'session_info');
   assert(!(await readFile(emptyFile, 'utf8')).includes('Personal'), 'Folder assignments must never enter Pi JSONL.');
+  const late = SessionManager.create(a); late.appendMessage({ role: 'user', content: 'Created after discovery', timestamp: Date.now() });
+  assert.equal((await sessions.requireKnown(late.getSessionFile()!)).id, late.getSessionId(), 'A newly created native session gets one safe rescan.');
   await assert.rejects(sessions.requireKnown(join(root, 'unrelated.jsonl')), /outside the discovered/);
   await rm(second.getSessionFile()!, { force: true, maxRetries: 5, retryDelay: 100 });
   await assert.rejects(sessions.requireKnown(second.getSessionFile()!), /ENOENT|no longer exists/);
+});
+
+test('discovery exposes a recent first page before its complete sorted list', async t => {
+  const root = await temporary();
+  const previous = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = join(root, 'agent');
+  t.after(async () => {
+    if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous;
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+  for (let i = 0; i < SESSION_PAGE_SIZE + 5; i++) {
+    const manager = SessionManager.create(root);
+    manager.appendMessage({ role: 'user', content: `Recent session ${i}`, timestamp: i + 1 });
+  }
+  const sessions = new Sessions(root, new MetadataStore(join(root, 'ui.json')));
+  const published: number[] = [];
+  sessions.watch(items => published.push(items.length));
+  const all = await sessions.list();
+  assert.equal(all.length, SESSION_PAGE_SIZE + 5);
+  assert(published.includes(SESSION_PAGE_SIZE), `Expected an early ${SESSION_PAGE_SIZE}-session page, got ${published.join(', ')}`);
+  assert.equal(published.at(-1), all.length);
+  assert(all.every((item, index) => index === 0 || item.modified <= all[index - 1].modified));
 });
 
 test('coalesced discovery rescans when a native session changes during an in-flight listing', async t => {
@@ -125,6 +149,10 @@ test('invalid metadata is rejected, not silently overwritten', async t => {
   assert.throws(() => validatePreferences({ ...preferences, groups: [...preferences.groups, ...preferences.groups] }), /duplicate/);
   assert.throws(() => validatePreferences({ ...preferences, sessionGroups: { '/session': 'unknown' } }), /Unknown session folder/);
   assert.throws(() => validatePreferences({ ...preferences, groups: [{ id: 'g', name: ' ', collapsed: false }] }), /Invalid/);
+  assert.deepEqual(validateSessionContexts(undefined), {});
+  assert.deepEqual(validateSessionBookmarks(undefined), {});
+  assert.throws(() => validateSessionContexts({ '/session': [{ id: 'x', kind: 'unknown', text: 'bad' }] }), /Invalid/);
+  assert.throws(() => validateSessionBookmarks({ '/session': [{ id: 'x', source: 'x', kind: 'code', label: 'x', updated: -1 }] }), /Invalid/);
 });
 test('native branch projection displays original history across compaction and context edits', () => {
   const manager = SessionManager.inMemory('/workspace');
@@ -134,10 +162,7 @@ test('native branch projection displays original history across compaction and c
   const current = manager.appendMessage({ role: 'user', content: 'Current branch', timestamp: 3 });
   manager.appendCompaction('Earlier context summarized', current, 10000);
   manager.appendContextEdit(current, { content: 'Model-only replacement' });
-  const state: RpcSessionState = {
-    sessionId: manager.getSessionId(), thinkingLevel: 'off', isStreaming: false, isCompacting: false,
-    steeringMode: 'all', followUpMode: 'all', autoCompactionEnabled: true, messageCount: 2, pendingMessageCount: 0,
-  };
+  const state = { sessionId: manager.getSessionId() };
   const messages = historyMessages('/workspace', state, manager.getEntries(), manager.getLeafId());
   const visible = messages.filter(m => m.role === 'user').map(m => m.content);
   assert.deepEqual(visible, ['Original first prompt', 'Current branch']);

@@ -2,6 +2,7 @@ import type { CSSProperties } from 'react';
 
 const paths = {
   panel: 'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm4 0v18',
+  panelRight: 'M4 3h16a1 1 0 0 1 1 1v16a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1Zm12 0v18',
   edit: 'm14 5 5 5M4 20l5-1L21 7a2 2 0 0 0-5-5L4 14v6Zm7-16H5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h13a2 2 0 0 0 2-2v-6',
   folder: 'M3 7V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v2M3 7v12a1 1 0 0 0 1 1h15l3-10H6L3 20',
   chevron: 'm9 5 7 7-7 7',
@@ -21,6 +22,10 @@ const paths = {
   spinner: 'M12 3a9 9 0 1 1-9 9',
   image: 'M3 4h18v16H3V4Zm0 12 6-6 7 10m-3-5 4-4 4 4M16 7h.01',
   comment: 'M4 3h16v14H9l-5 4V3Zm4 5h8m-8 4h6',
+  bookmark: 'M7 3h10v18l-5-3-5 3V3Z',
+  context: 'M4 5h16M4 12h16M4 19h10',
+  code: 'm8 8-4 4 4 4m8-8 4 4-4 4m-2-10-4 16',
+  diagram: 'M5 5h6v5H5V5Zm8 9h6v5h-6v-5ZM8 10v3m0 0h5m0 0v1',
 } as const;
 export function Icon({ name, size = 18, style }: { name: keyof typeof paths; size?: number; style?: CSSProperties }) {
   return <svg width={size} height={size} viewBox="0 0 24 24" fill={name === 'stop' || name === 'dot' ? 'currentColor' : 'none'} stroke="currentColor" strokeWidth={name === 'more' ? 3 : 1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={style}><path d={paths[name]} /></svg>;

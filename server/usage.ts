@@ -1,14 +1,12 @@
-import type { ExtensionAPI, ExtensionContext } from '@earendil-works/pi-coding-agent';
-import { USAGE_WIDGET } from '../shared.ts';
-
-// RPC counterpart of openai-codex-usage-footer.ts, which only renders in the TUI.
-// These are the same best-effort private endpoints, not a public OpenAI API contract.
 const provider = 'openai-codex';
 const usageUrl = 'https://chatgpt.com/backend-api/wham/usage';
 const resetsUrl = 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits';
 const refreshInterval = 5 * 60_000;
 
 type Window = { used: number; resetAt?: number };
+type Auth = { auth?: { apiKey?: string } } | undefined;
+export type UsageSession = { model?: { provider: string }; modelRuntime: { getAuth(provider: string): Promise<Auth> } };
+
 function record(value: unknown): Record<string, unknown> | undefined {
   return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
 }
@@ -26,7 +24,6 @@ function quotaLine(label: string, window: Window | undefined, includeDay = false
   });
   return `${label} ${window ? `${window.used.toFixed(1)}% used` : 'unavailable'} · Reset ${reset}`;
 }
-// Match the Pi footer's manual reset summary: earliest available expiry, not a count.
 function manualResetLine(payload: unknown): string {
   const root = record(payload);
   const credits = (record(root?.rate_limit_reset_credits) ?? root)?.credits;
@@ -53,37 +50,51 @@ function accountId(token: string): string | undefined {
   } catch { return; }
 }
 
-export default function codexUsage(pi: ExtensionAPI) {
-  let context: ExtensionContext | undefined;
-  let timer: ReturnType<typeof setInterval> | undefined;
-  let request: AbortController | undefined;
-  let lastReading: string[] | undefined;
+/** Canvas-owned, best-effort Codex subscription display. Authentication stays in Pi's runtime. */
+export class CodexUsageService {
+  private session?: UsageSession;
+  private timer?: ReturnType<typeof setInterval>;
+  private request?: AbortController;
+  private lastReading?: string[];
 
-  async function refresh(ctx: ExtensionContext) {
-    if (ctx.mode !== 'rpc') return;
-    context = ctx;
-    if (ctx.model?.provider !== provider) {
-      request?.abort(); request = undefined; lastReading = undefined;
-      ctx.ui.setWidget(USAGE_WIDGET, ['Subscription usage is available for Codex sessions.']);
+  private readonly publish: (lines: string[] | undefined) => void;
+  constructor(publish: (lines: string[] | undefined) => void) { this.publish = publish; }
+
+  setSession(session: UsageSession | undefined) {
+    if (this.session === session) { void this.refresh(); return; }
+    this.request?.abort(); this.request = undefined; this.lastReading = undefined; this.session = session;
+    if (this.timer) clearInterval(this.timer);
+    if (session) {
+      this.timer = setInterval(() => { void this.refresh(); }, refreshInterval);
+      this.timer.unref();
+    }
+    void this.refresh();
+  }
+
+  async refresh() {
+    const session = this.session;
+    if (!session) return;
+    if (session.model?.provider !== provider) {
+      this.request?.abort(); this.request = undefined; this.lastReading = undefined;
+      this.publish(['Subscription usage is available for Codex sessions.']);
       return;
     }
-    if (request) return;
+    if (this.request) return;
     const controller = new AbortController();
-    request = controller;
-    if (!lastReading) ctx.ui.setWidget(USAGE_WIDGET, ['Loading usage…']);
+    this.request = controller;
+    if (!this.lastReading) this.publish(['Loading usage…']);
     try {
-      // Pi resolves and refreshes OAuth credentials; Canvas never reads auth.json itself.
-      const auth = await ctx.modelRegistry.getProviderAuth(provider);
-      if (controller.signal.aborted) return;
-      const token = auth?.auth.apiKey, id = token ? accountId(token) : undefined;
+      const auth = await session.modelRuntime.getAuth(provider);
+      if (controller.signal.aborted || this.session !== session) return;
+      const token = auth?.auth?.apiKey, id = token ? accountId(token) : undefined;
       if (!token || !id) {
-        lastReading = undefined;
-        ctx.ui.setWidget(USAGE_WIDGET, ['Codex usage unavailable. Sign in through the Pi CLI.']);
+        this.lastReading = undefined;
+        this.publish(['Codex usage unavailable. Sign in through the Pi CLI.']);
         return;
       }
       const headers = {
         Authorization: `Bearer ${token}`, 'ChatGPT-Account-Id': id, Accept: 'application/json',
-        'OpenAI-Beta': 'codex-1', originator: 'pi-openai-codex-usage-footer',
+        'OpenAI-Beta': 'codex-1', originator: 'pi-canvas-usage',
       };
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]);
       const [usage, resets] = await Promise.all([
@@ -93,33 +104,24 @@ export default function codexUsage(pi: ExtensionAPI) {
         }),
         fetch(resetsUrl, { headers, signal, cache: 'no-store' }).then(response => response.ok ? response.json() as Promise<unknown> : undefined).catch(() => undefined),
       ]);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || this.session !== session) return;
       const lines = quotaLines(usage, resets);
       if (!lines) throw new Error('Usage unavailable');
-      lastReading = lines;
-      ctx.ui.setWidget(USAGE_WIDGET, lines);
+      this.lastReading = lines;
+      this.publish(lines);
     } catch {
-      if (!controller.signal.aborted) ctx.ui.setWidget(USAGE_WIDGET, lastReading
-        ? [...lastReading, 'Refresh failed · showing last reading']
+      if (!controller.signal.aborted && this.session === session) this.publish(this.lastReading
+        ? [...this.lastReading, 'Refresh failed · showing last reading']
         : ['Usage unavailable · retrying automatically.']);
     } finally {
-      controller.abort(); // Stop the other request if one failed before it completed.
-      if (request === controller) request = undefined;
+      controller.abort();
+      if (this.request === controller) this.request = undefined;
     }
   }
 
-  pi.on('session_start', (_event, ctx) => {
-    if (timer) clearInterval(timer);
-    if (ctx.mode !== 'rpc') return;
-    void refresh(ctx);
-    timer = setInterval(() => { if (context) void refresh(context); }, refreshInterval);
-    timer.unref();
-  });
-  pi.on('agent_settled', (_event, ctx) => { void refresh(ctx); });
-  pi.on('model_select', (_event, ctx) => { void refresh(ctx); });
-  pi.on('session_shutdown', () => {
-    if (timer) clearInterval(timer);
-    timer = undefined; context = undefined;
-    request?.abort(); request = undefined;
-  });
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = undefined; this.session = undefined;
+    this.request?.abort(); this.request = undefined;
+  }
 }

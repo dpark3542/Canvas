@@ -37,14 +37,14 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const children = Object.entries(tools).filter(([childId, child]) => child.parentToolCallId === id && childId !== id && !ancestors.includes(childId));
   const autoOpen = activeId === id || !!activeId?.startsWith(id + '/');
   const compactLive = busy && autoOpen && !showAll && !ancestors.length;
-  // A nested RPC call is the actual latest action, not merely its root tool.
+  // A nested tool call is the actual latest action, not merely its root tool.
   const liveId = activeId?.startsWith(id + '/') ? activeId : id;
   const liveExecution = tools[liveId];
   const liveState = liveId === id ? state : toolState(liveExecution, busy);
   const livePresentation = liveId === id ? presentation : toolPresentation(liveExecution?.toolName ?? name, toolArguments(liveExecution?.args, liveExecution), liveState);
   const missingArguments = execution?.record && execution.record.arguments === undefined && actual === undefined;
   return <div className="tool-activity" hidden={!visible} data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}` : undefined}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}</div> : <Disclosure className={`tool-block ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><span className="tool-symbol"><Icon name={livePresentation.icon} size={16} /></span><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}</div> : <Disclosure className={`tool-block ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
       summary={<>
         <span className="tool-symbol"><Icon name={presentation.icon} size={16} /></span>
         <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>

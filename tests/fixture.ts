@@ -1,7 +1,9 @@
 import { createServer } from 'node:http';
+import { existsSync } from 'node:fs';
 import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
+import { SessionManager, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { Type } from 'typebox';
 
 export const richText = `## A small, native interface
 
@@ -17,9 +19,15 @@ console.log(canvas);
 
 Inline math: $E = mc^2$.
 
+Alternate inline math: \\(a^2 + b^2 = c^2\\).
+
 $$
 \\int_0^1 x^2\\,dx = \\frac{1}{3}
 $$
+
+\\[
+\\sum_{i=1}^n i = \\frac{n(n+1)}{2}
+\\]
 
 \`\`\`mermaid
 flowchart LR
@@ -30,6 +38,26 @@ flowchart LR
 `;
 
 // Seed an inactive native session through Pi's storage API, never a second transcript store.
+export function seedReasoningLayout(cwd: string) {
+  const manager = SessionManager.create(cwd);
+  manager.appendModelChange('canvas-test', 'fixture');
+  manager.appendThinkingLevelChange('low');
+  const usage = { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, total: 2 } };
+  const assistant = { role: 'assistant' as const, api: 'openai-completions' as const, provider: 'canvas-test', model: 'fixture', usage };
+  const timestamp = Date.now() - 1_000;
+  manager.appendMessage({ role: 'user', content: 'Show the reasoning layout.', timestamp });
+  manager.appendMessage({ ...assistant, timestamp: timestamp + 1, stopReason: 'toolUse', content: [
+    { type: 'thinking', thinking: '**Running 100k tests**' },
+    { type: 'toolCall', id: 'layout-command', name: 'bash', arguments: { command: 'c++ -O3 -std=c++17 /tmp/incidence_random20.cpp -o /tmp/incidence_random20' } },
+  ] });
+  manager.appendMessage({ role: 'toolResult', timestamp: timestamp + 2, toolCallId: 'layout-command', toolName: 'bash', content: [{ type: 'text', text: 'native-tool-result' }], details: {}, isError: false, durationMs: 600 });
+  manager.appendMessage({ ...assistant, timestamp: timestamp + 3, stopReason: 'stop', content: [
+    { type: 'thinking', thinking: '**Checking candidate graph structure**\n\n**Generating clustered O graphs**\n\n**Assigning label pairs**\n\n**Checking cluster connectors**\n\n**Checking order-19 candidates**\n\n**Building order-19 enumerator**\n\n**Testing cut-preserving edge greedy**' },
+  ] });
+  manager.appendSessionInfo('Reasoning layout');
+  return { path: manager.getSessionFile()! };
+}
+
 export function seedHistory(cwd: string, turns = 80) {
   const manager = SessionManager.create(cwd);
   manager.appendModelChange('canvas-test', 'fixture');
@@ -67,70 +95,38 @@ export async function createFixture() {
   await writeFile(join(cwd, 'hello.txt'), 'native-tool-result\n');
   await writeFile(join(cwd, 'guide.md'), '# Native tool activity\n');
   await writeFile(join(otherCwd, 'hello.txt'), 'other-workspace-result\n');
-  await mkdir(join(agentDir, 'extensions'));
-  await writeFile(join(agentDir, 'extensions', 'fixture.ts'), `import { existsSync } from 'node:fs';
-  import { join } from 'node:path';
-  import { Type } from '@earendil-works/pi-ai';
-  export default function(pi) {
-    let veto = false, vetoFork = false;
-    pi.on('session_start', (event, ctx) => { if (process.env.CANVAS_FIXTURE_FORK_EDITOR && event.reason === 'fork') { delete process.env.CANVAS_FIXTURE_FORK_EDITOR; ctx.ui.setEditorText('Native fork draft.'); } });
-    pi.registerCommand('fork-editor', { handler: async () => { process.env.CANVAS_FIXTURE_FORK_EDITOR = '1'; } });
-    pi.on('input', async (event, ctx) => {
-      if (event.text.includes('preflight-held')) {
-        ctx.ui.setStatus('fixture-preflight', 'Preparing fixture input');
-        await new Promise(done => setTimeout(done, 1000));
-        ctx.ui.setStatus('fixture-preflight', undefined);
-      }
-      return { action: 'continue' };
-    });
-    pi.registerTool({
-      name: 'fixture_nested', label: 'Nested fixture', description: 'Exercise native nested parallel tools', parameters: Type.Object({}),
-      reachesTools: () => 'all',
-      async execute(_id, _args, _signal, _onUpdate, ctx) {
-        const results = await Promise.all([ctx.executeTool('read', { path: 'hello.txt' }), ctx.executeTool('read', { path: 'missing-native-fixture.txt' })]);
-        return { content: [{ type: 'text', text: 'Nested tools finished.' }], details: { outcomes: results.map(result => result.isError ? 'error' : 'ok') } };
-      },
-    });
-    pi.registerTool({
-      name: 'fixture_wait', label: 'Fixture command', description: 'Wait for the browser fixture to release a command',
-      parameters: Type.Object({ gate: Type.String(), command: Type.String() }),
-      async execute(_id, { gate }, signal, onUpdate, ctx) {
-        const lines = ['starting checks', 'reading configuration', 'running tests', 'waiting for release'];
-        const result = () => ({ content: [{ type: 'text', text: lines.join('\\n') }], details: {} });
-        onUpdate(result());
-        while (!existsSync(join(ctx.cwd, gate))) {
-          if (signal.aborted) throw new Error('aborted');
-          await new Promise(done => setTimeout(done, 50));
-        }
-        lines.push('checks passed');
-        return result();
-      },
-    });
-    pi.on('session_start', (_event, ctx) => {
-      ctx.ui.setStatus('fixture', 'Extension ready');
-      ctx.ui.setWidget('fixture', ['Native extension loaded']);
-    });
-    pi.registerCommand('ask', { description: 'Exercise native RPC dialogs', handler: async (_args, ctx) => {
-      if (!(await ctx.ui.confirm('Fixture confirmation', 'Continue?'))) return;
-      const name = await ctx.ui.input('Fixture input', 'Your name');
-      if (name === undefined) return;
-      const text = await ctx.ui.editor('Fixture editor', 'Hello ' + name);
-      if (text !== undefined) pi.sendMessage({ customType: 'fixture-answer', content: text, display: true });
-    }});
-    pi.registerCommand('usage-fixture', { handler: async (_args, ctx) => {
-      ctx.ui.setWidget('canvas.usage', ['5 hr 12.5% used · Reset 8:00 PM', 'Week 48.2% used · Reset Fri 8:00 PM', 'Reset Nov 30, 8:00 PM']);
-    }});
-    pi.registerCommand('veto', { handler: async () => { veto = true; } });
-    pi.registerCommand('veto-fork', { handler: async () => { vetoFork = true; } });
-    pi.on('session_before_fork', () => { if (vetoFork) { vetoFork = false; return { cancel: true }; } });
-    pi.on('session_before_switch', () => { if (veto) { veto = false; return { cancel: true }; } });
-  }`);
   const timers = new Set<ReturnType<typeof setInterval>>();
   const toolGates = new Set<string>();
   const thinkingReleases = new Set<() => void>();
   const thinkingUpdates = new Set<(text: string) => void>();
   const requests: Record<string, unknown>[] = [];
   let calls = 0;
+  const customTools: ToolDefinition[] = [
+    {
+      name: 'fixture_nested', label: 'Nested fixture', description: 'Exercise native nested parallel tools', parameters: Type.Object({}),
+      reachesTools: () => 'all',
+      async execute(_id, _args, _signal, _onUpdate, ctx) {
+        const results = await Promise.all([ctx.executeTool('read', { path: 'hello.txt' }), ctx.executeTool('read', { path: 'missing-native-fixture.txt' })]);
+        return { content: [{ type: 'text', text: 'Nested tools finished.' }], details: { outcomes: results.map(result => result.isError ? 'error' : 'ok') } };
+      },
+    },
+    {
+      name: 'fixture_wait', label: 'Fixture command', description: 'Wait for the browser fixture to release a command',
+      parameters: Type.Object({ gate: Type.String(), command: Type.String() }),
+      async execute(_id, args, signal, onUpdate, ctx) {
+        const { gate } = args as { gate: string };
+        const lines = ['starting checks', 'reading configuration', 'running tests', 'waiting for release'];
+        const result = () => ({ content: [{ type: 'text' as const, text: lines.join('\n') }], details: {} });
+        onUpdate?.(result());
+        while (!existsSync(join(ctx.cwd, gate))) {
+          if (signal?.aborted) throw new Error('aborted');
+          await new Promise(done => setTimeout(done, 50));
+        }
+        lines.push('checks passed');
+        return result();
+      },
+    },
+  ];
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk);
@@ -154,6 +150,19 @@ export async function createFixture() {
       thinkingReleases.add(release); thinkingUpdates.add(update);
       res.on('close', () => { thinkingReleases.delete(release); thinkingUpdates.delete(update); });
       return;
+    }
+    if (prompt.includes('interleaved-actions')) {
+      const completedTools = messages.filter(message => message.role === 'tool').length;
+      if (completedTools === 0) {
+        send({ tool_calls: [{ index: 0, id: 'interleaved-' + call + '-first', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'hello.txt' }) } }] });
+        finish('tool_calls'); return;
+      }
+      if (completedTools === 1) {
+        send({ content: 'Text A stays between the two action batches.' });
+        send({ tool_calls: [{ index: 0, id: 'interleaved-' + call + '-second', type: 'function', function: { name: 'read', arguments: JSON.stringify({ path: 'guide.md' }) } }] });
+        finish('tool_calls'); return;
+      }
+      send({ content: 'Text B follows the second action batch.' }); finish(); return;
     }
     if (/activity-tools|activity-abort|nested-tools/.test(prompt) && messages.at(-1)?.role !== 'tool') {
       const tools: { name: string; args: unknown }[] = [];
@@ -200,7 +209,7 @@ export async function createFixture() {
     compaction: { enabled: false },
   }));
   return {
-    root, agentDir, cwd, otherCwd, requests, extendThought(text: string) { for (const update of thinkingUpdates) update(text); }, releaseThoughts() { for (const release of [...thinkingReleases]) release(); }, env: { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
+    root, agentDir, cwd, otherCwd, requests, customTools, extendThought(text: string) { for (const update of thinkingUpdates) update(text); }, releaseThoughts() { for (const release of [...thinkingReleases]) release(); }, env: { PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: '1' },
     async releaseTools() { await Promise.all([...toolGates].map(path => writeFile(path, 'released'))); toolGates.clear(); },
     async close() {
       for (const timer of timers) clearInterval(timer);

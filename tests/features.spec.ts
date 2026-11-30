@@ -9,7 +9,7 @@ import { UNSORTED } from '../folders.ts';
 let fixture: Awaited<ReturnType<typeof createFixture>>, app: Awaited<ReturnType<typeof createCanvasServer>>, previous: string | undefined;
 test.beforeAll(async () => {
   fixture = await createFixture(); previous = process.env.PI_CODING_AGENT_DIR; process.env.PI_CODING_AGENT_DIR = fixture.agentDir;
-  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
+  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), customTools: fixture.customTools });
 });
 test.afterAll(async () => { await app?.close(); await fixture?.close(); if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR; else process.env.PI_CODING_AGENT_DIR = previous; });
 async function connect(page: Page) { await page.goto(`${app.url}/#${app.token}`); await expect(page.getByRole('button', { name: 'New chat', exact: true })).toBeEnabled(); }
@@ -54,6 +54,33 @@ async function loadAll(page: Page) {
   }
 }
 
+test('right-pane context is inferred and code/diagram bookmarks toggle from either surface', async ({ page }) => {
+  await connect(page); await createChat(page); await prompt(page, 'Focus only on the browser UI. Do not edit any files. Assume tests are local. rich');
+  await expect(page.getByRole('button', { name: 'Send prompt', exact: true })).toBeVisible();
+  const pane = page.locator('.right-pane');
+  await expect(pane).toHaveCount(0);
+  const paneToggle = page.getByRole('button', { name: 'Open conversation details' });
+  await expect(paneToggle).toHaveAttribute('aria-expanded', 'false');
+  await paneToggle.click();
+  await expect(pane).toBeVisible();
+  const context = page.locator('.right-pane-section').filter({ hasText: 'Context' });
+  const bookmarks = page.locator('.right-pane-section').filter({ hasText: 'Bookmarks' });
+  await expect(context).toHaveAttribute('open', '');
+  await expect(bookmarks).toHaveAttribute('open', '');
+  await expect(context).toContainText('Focus only on the browser UI.');
+  await expect(context).toContainText('Do not edit any files.');
+  await expect(context).toContainText('Assume tests are local.');
+  const codeBookmark = page.getByRole('button', { name: 'Bookmark code block' }).first();
+  await expect(codeBookmark).toBeVisible();
+  await codeBookmark.click();
+  await expect(page.getByRole('button', { name: 'Remove code block' }).first()).toBeVisible();
+  await expect(bookmarks.locator('.bookmark-list')).toHaveCount(1);
+  await bookmarks.getByRole('button', { name: /Remove bookmark:/ }).click();
+  await expect(bookmarks.locator('.bookmark-list')).toHaveCount(0);
+  await pane.getByRole('button', { name: 'Close conversation details' }).click();
+  await expect(pane).toHaveCount(0);
+});
+
 test('folders reorder, nest, reject cycles and keep Unsorted as a normal destination', async ({ page }) => {
   await connect(page); await createChat(page); await prompt(page, 'thinking-live');
   await expect(page.getByText('Folders', { exact: true })).toHaveCount(0);
@@ -61,7 +88,7 @@ test('folders reorder, nest, reject cycles and keep Unsorted as a normal destina
   const newChat = (await page.getByRole('button', { name: 'New chat', exact: true }).boundingBox())!;
   const newFolder = (await page.getByRole('button', { name: 'New folder', exact: true }).boundingBox())!;
   expect(newFolder.y).toBeGreaterThan(newChat.y);
-  await expect(page.locator('.reasoning-item > .markdown')).toContainText('latest thought');
+  await expect(page.locator('.reasoning-preview')).toContainText('latest thought');
   const session = app.agent.view.state!.sessionFile!, id = app.agent.view.state!.sessionId;
   for (const name of ['Work', 'Personal']) {
     await page.getByRole('button', { name: 'New folder', exact: true }).click(); await page.getByRole('textbox', { name: 'Folder name' }).fill(name); await page.getByRole('button', { name: 'Save', exact: true }).click();
@@ -74,10 +101,13 @@ test('folders reorder, nest, reject cycles and keep Unsorted as a normal destina
   await page.getByRole('button', { name: 'Work', exact: true }).dragTo(personal.locator(':scope > .folder-header'), { targetPosition: { x: 70, y: 18 } });
   await expect.poll(() => app.metadata.get().groups.find(f => f.id === workId)!.parentId).toBe(personalId);
   await page.getByLabel('Options for folder Work', { exact: true }).click();
-  await expect(page.getByRole('button', { name: /Move folder (up|down)/ })).toHaveCount(0);
-  await expect(page.getByLabel('Parent folder for Work', { exact: true })).toHaveCount(0);
-  await page.getByRole('button', { name: 'New subfolder', exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Rename', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Remove', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /New subfolder|Move folder/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'New folder', exact: true }).click();
   await page.getByRole('textbox', { name: 'Folder name' }).fill('Drafts'); await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Drafts', exact: true }).dragTo(work.locator(':scope > .folder-header'), { targetPosition: { x: 55, y: 18 } });
   await expect.poll(() => app.metadata.get().groups.find(f => f.name === 'Drafts')?.parentId).toBe(workId);
   const draftsId = app.metadata.get().groups.find(f => f.name === 'Drafts')!.id;
   await page.locator('.session-row[aria-current="page"]').dragTo(page.locator(`section[data-folder-id="${draftsId}"] > .folder-header`));
@@ -94,30 +124,31 @@ test('folders reorder, nest, reject cycles and keep Unsorted as a normal destina
   await expect.poll(() => app.metadata.get().sessionGroups[session]).toBe(UNSORTED);
   await expect(unsorted.locator('.folder-toggle')).toContainText('Unsorted');
   fixture.releaseThoughts(); await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-  await page.getByLabel('Options for folder Personal', { exact: true }).click(); await page.getByRole('button', { name: 'Remove folder', exact: true }).click();
-  await page.getByLabel('Options for folder Work', { exact: true }).click(); await page.getByRole('button', { name: 'Remove folder', exact: true }).click();
-  await page.getByLabel('Options for folder Drafts', { exact: true }).click(); await page.getByRole('button', { name: 'Remove folder', exact: true }).click();
+  await page.getByLabel('Options for folder Personal', { exact: true }).click(); await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.getByLabel('Options for folder Work', { exact: true }).click(); await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await page.getByLabel('Options for folder Drafts', { exact: true }).click(); await page.getByRole('button', { name: 'Remove', exact: true }).click();
 });
 
 test('latest reasoning streams in place; completed reasoning and tools fold into one work log', async ({ page }) => {
   await connect(page); await createChat(page); await prompt(page, 'thinking-live');
-  const thought = page.locator('.reasoning-item > .markdown');
-  await expect(thought).toBeVisible(); await expect(thought).toContainText('latest thought');
-  const retained = await thought.elementHandle();
+  const preview = page.locator('.reasoning-preview');
+  await expect(preview).toBeVisible(); await expect(preview).toContainText('latest thought');
+  const retained = await preview.elementHandle();
   fixture.extendThought('Now checking the next part of the same thought.');
-  await expect(thought).toContainText('next part of the same thought');
-  expect(await thought.evaluate((node, retained) => node === retained, retained)).toBe(true);
-  await expect(page.locator('.work-log-toggle')).toHaveCount(0);
+  await expect(preview).toContainText('next part of the same thought');
+  expect(await preview.evaluate((node, retained) => node === retained, retained)).toBe(true);
+  await expect(page.locator('.work-log-toggle')).toHaveText(/Working for/);
   await page.screenshot({ path: '.reference/canvas-thinking-live.png', animations: 'disabled' });
   fixture.releaseThoughts();
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-  await expect(thought).toHaveCount(0);
+  await expect(preview).toHaveCount(0);
   await expect(page.locator('.work-log-toggle')).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('.assistant .answer-block')).toContainText('Finished thinking.');
   await page.locator('.work-log-toggle').click();
-  await expect(thought).toContainText('latest thought');
+  const detailedThought = page.locator('.reasoning-item .markdown');
+  await expect(detailedThought).toContainText('latest thought');
   await page.locator('.work-log-toggle').click();
-  await expect(thought).toHaveCount(0);
+  await expect(detailedThought).toHaveCount(0);
 });
 
 test('session indicators distinguish working, unseen completion, and a read completion across reload', async ({ page }) => {
@@ -147,7 +178,7 @@ test('a foreground reader anchored in older history keeps a new completion unrea
   const history = seedHistory(fixture.cwd);
   await connect(page); await page.locator(`.session-row[data-session-path=${JSON.stringify(history.path)}]`).click();
   await expect(page.getByRole('heading', { name: 'History reply 79', exact: true })).toBeVisible();
-  await prompt(page, 'thinking-live'); await expect(page.locator('.reasoning-item > .markdown')).toBeVisible();
+  await prompt(page, 'thinking-live'); await expect(page.locator('.reasoning-preview')).toBeVisible();
   await page.locator('.conversation').evaluate(node => { node.scrollTop = 80; });
   fixture.releaseThoughts();
   const indicator = page.locator('.session-row[aria-current="page"] .session-indicator');
@@ -162,7 +193,7 @@ test('conversation follows the latest output while it is at the bottom', async (
   const conversation = page.locator('.conversation');
   await expect.poll(() => conversation.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
   fixture.extendThought('More live output.\n'.repeat(180));
-  await expect(page.locator('.reasoning-item > .markdown')).toContainText('More live output.');
+  await expect(page.locator('.reasoning-preview')).toContainText('More live output.');
   await expect.poll(() => conversation.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight)).toBeLessThan(2);
   fixture.releaseThoughts();
   await expect(page.getByRole('button', { name: 'Send prompt', exact: true })).toBeVisible();
@@ -279,8 +310,6 @@ test('very old user prompts rewrite into native branches; Pi replies only offer 
   const original = await readFile(history.path, 'utf8');
   await connect(page); await page.locator(`.session-row[data-session-path=${JSON.stringify(history.path)}]`).click();
   await expect(page.getByRole('heading', { name: 'History reply 79', exact: true })).toBeVisible();
-  await prompt(page, '/fork-editor');
-  await expect(page.getByRole('button', { name: 'Send prompt', exact: true })).toBeVisible();
   await loadAll(page);
   await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Keep the original draft.');
   const first = page.locator('.message.user').filter({ hasText: 'History prompt 0' });
@@ -293,11 +322,11 @@ test('very old user prompts rewrite into native branches; Pi replies only offer 
   expect(await readFile(history.path, 'utf8')).toBe(original);
   await expect(page.locator('.message.user')).toContainText('Edited from the very first prompt.');
   const branch = app.agent.view.state!.sessionFile!;
-  await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveValue('Native fork draft.');
+  await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveValue('');
   await page.locator(`.session-row[data-session-path=${JSON.stringify(history.path)}]`).click();
   await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveValue('Keep the original draft.');
   await page.locator(`.session-row[data-session-path=${JSON.stringify(branch)}]`).click();
-  await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveValue('Native fork draft.');
+  await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveValue('');
   const response = page.locator('.message.assistant').last();
   await response.hover();
   await expect(response.getByRole('button', { name: 'Rewrite message', exact: true })).toHaveCount(0);
@@ -312,7 +341,7 @@ test('very old user prompts rewrite into native branches; Pi replies only offer 
 
 test('messages steer a running Pi response, survive reconnect, and stop clears the native queue', async ({ page }) => {
   await connect(page); await createChat(page); await prompt(page, 'thinking-live');
-  await expect(page.locator('.reasoning-item > .markdown')).toBeVisible();
+  await expect(page.locator('.reasoning-preview')).toBeVisible();
   const calls = fixture.requests.length;
   const textbox = page.getByRole('textbox', { name: 'Prompt', exact: true });
   await textbox.fill('Give me a brief summary instead.');
@@ -324,6 +353,15 @@ test('messages steer a running Pi response, survive reconnect, and stop clears t
   await textbox.press('Enter');
   await expect(textbox).toHaveValue('');
   await expect(page.locator('.queue-status')).toHaveText('1 queued');
+  const queued = page.getByLabel('Restore queued steering message', { exact: true });
+  await expect(queued).toContainText('Give me a brief summary instead.');
+  await queued.click();
+  await expect(textbox).toHaveValue('Give me a brief summary instead.');
+  await expect(page.locator('.queue-status')).toHaveCount(0);
+  await expect(queued).toHaveCount(0);
+  await page.getByRole('button', { name: 'Steer response', exact: true }).click();
+  await expect(textbox).toHaveValue('');
+  await expect(page.locator('.queue-status')).toHaveText('1 queued');
   await expect(page.getByRole('button', { name: 'Interrupt generation', exact: true })).toBeEnabled();
   expect(fixture.requests.length).toBe(calls);
   await page.reload(); await expect(page.locator('.queue-status')).toHaveText('1 queued');
@@ -333,7 +371,7 @@ test('messages steer a running Pi response, survive reconnect, and stop clears t
   await expect(page.locator('.queue-status')).toHaveCount(0);
   expect(JSON.stringify(fixture.requests.at(-1))).toContain('Give me a brief summary instead.');
   expect(app.agent.view.transcript.messages.some(m => m.role === 'assistant' && m.stopReason === 'aborted')).toBe(false);
-  await prompt(page, 'thinking-live'); await expect(page.locator('.reasoning-item > .markdown')).toBeVisible();
+  await prompt(page, 'thinking-live'); await expect(page.locator('.reasoning-preview')).toBeVisible();
   await textbox.fill('This queued instruction should be cleared.');
   await page.getByRole('button', { name: 'Steer response', exact: true }).click();
   await expect(page.locator('.queue-status')).toHaveText('1 queued');

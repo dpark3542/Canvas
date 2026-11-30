@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import type { RpcCommand, RpcExtensionUIRequest } from '@earendil-works/pi-coding-agent';
-import { emptyTranscript, reduceTranscript, visibleMessages, USAGE_WIDGET, type Bootstrap, type Snapshot, type SessionItem, type Metadata, type Preferences, type PiEvent, type Model, type Folder, type SessionState, type HistoryPage } from '../shared.ts';
+import { emptyTranscript, reduceTranscript, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type PiEvent, type Model, type Folder, type SessionState, type HistoryPage } from '../shared.ts';
 import { folderAncestors, relocateFolder } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
+import { RightPane } from './RightPane.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
 import { Composer } from './Composer.tsx';
 import { getDraft, saveDraft, type Draft } from './drafts.ts';
-import { Dialog, TextDialog, ExtensionPrompt, FolderDialog, RewriteDialog } from './Dialog.tsx';
+import { TextDialog, FolderDialog, RewriteDialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
 import { SelectionExpansion } from './selection.ts';
 import { matches, shortcuts } from './shortcuts.ts';
@@ -18,8 +18,8 @@ export async function api<T>(path: string, input?: unknown): Promise<T> {
   if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
   return value;
 }
-type Modal = { kind: 'new' } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder?: Folder; parentId?: string } | { kind: 'switch'; path: string } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
-const blankView: Snapshot = { state: null, cwd: '', transcript: emptyTranscript(), history: { revision: 'empty', offset: 0 }, dialogs: [], statuses: {}, widgets: {} };
+type Modal = { kind: 'new' } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder?: Folder; parentId?: string } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
+const blankView: Snapshot = { state: null, cwd: '', transcript: emptyTranscript(), history: { revision: 'empty', offset: 0 }, runningSessions: [] };
 
 export function App() {
   const [boot, setBoot] = useState<Bootstrap>();
@@ -34,6 +34,7 @@ export function App() {
   const [models, setModels] = useState<Model[]>([]);
   const [levels, setLevels] = useState<string[]>([]);
   const [sidebarWidth, setSidebarWidth] = useState<number>();
+  const [rightPaneOpen, setRightPaneOpen] = useState(false);
   const [focused, setFocused] = useState(() => document.visibilityState === 'visible' && document.hasFocus());
   const [annotationFocus, setAnnotationFocus] = useState<{ id: string; request: number }>();
   const sentReceipts = useRef(new Map<string, number>());
@@ -42,7 +43,6 @@ export function App() {
   const selection = useRef(new SelectionExpansion());
   const sessionId = view.state?.sessionId;
   const draftKey = sessionId || `new:${view.cwd || boot?.cwd || ''}`;
-  const currentDraftKey = useRef(draftKey); currentDraftKey.current = draftKey;
   const draft = useMemo(() => getDraft(drafts, draftKey), [drafts, draftKey]);
   const updateDraft = (change: (value: Draft) => Draft) => setDrafts(old => ({ ...old, [draftKey]: change(getDraft(old, draftKey)) }));
   const report = (error: unknown) => setNotice(error instanceof Error ? error.message : String(error));
@@ -79,6 +79,8 @@ export function App() {
       events = new EventSource('/api/events');
       function listen<T>(name: string, receive: (data: T) => void) { events!.addEventListener(name, event => { if (!disposed) receive(JSON.parse((event as MessageEvent).data)); }); }
       listen<Snapshot>('snapshot', setView);
+      listen<SessionItem[]>('sessions', setSessions);
+      listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
       listen<SessionState>('state', state => setView(v => ({ ...v, state })));
       listen<PiEvent>('pi', event => setView(v => {
         let state = v.state;
@@ -89,19 +91,9 @@ export function App() {
       }));
       listen<Metadata>('metadata', setMetadata);
       listen<string>('notice', setNotice);
-      listen<Snapshot['dialogs']>('dialogs', dialogs => setView(v => ({ ...v, dialogs })));
+      listen<string[] | undefined>('usage', usage => setView(v => ({ ...v, usage })));
       listen('sessions-changed', () => { void refreshSessions(); });
       refreshTimer = setInterval(() => { void refreshSessions(); }, 30_000);
-      listen<RpcExtensionUIRequest & { sessionId?: string }>('extension', event => {
-        switch (event.method) {
-          case 'select': case 'confirm': case 'input': case 'editor': setView(v => ({ ...v, dialogs: [...v.dialogs.filter(d => d.id !== event.id), event] })); break;
-          case 'notify': setNotice(event.message); break;
-          case 'setTitle': document.title = event.title; break;
-          case 'set_editor_text': setDrafts(old => { const key = event.sessionId || currentDraftKey.current; return { ...old, [key]: { ...getDraft(old, key), text: event.text } }; }); break;
-          case 'setStatus': setView(v => { const statuses = { ...v.statuses }; if (event.statusText) statuses[event.statusKey] = event.statusText; else delete statuses[event.statusKey]; return { ...v, statuses }; }); break;
-          case 'setWidget': setView(v => { const widgets = { ...v.widgets }; if (event.widgetLines) widgets[event.widgetKey] = event.widgetLines; else delete widgets[event.widgetKey]; return { ...v, widgets }; }); break;
-        }
-      });
       events.onopen = () => setConnected(true);
       events.onerror = () => { setConnected(false); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
     }
@@ -122,8 +114,16 @@ export function App() {
       if (event.defaultPrevented) return;
       if (matches(event, 'expand') || matches(event, 'shrink')) { if (selection.current.change(matches(event, 'expand') ? 'expand' : 'shrink')) event.preventDefault(); return; }
       if (document.querySelector('dialog[open]')) return;
-      if (matches(event, 'sidebar') && metadata) { event.preventDefault(); void savePreferences({ ...metadata, sidebarCollapsed: !metadata.sidebarCollapsed }); }
-      else if (matches(event, 'interrupt') && view.transcript.busy) { event.preventDefault(); stop(); }
+      if (matches(event, 'interrupt')) {
+        // Sidebar's own document listener also dismisses menus. Check the
+        // event target/focus rather than only `[open]`, whose attribute may
+        // already have been removed by the time this listener runs.
+        const target = event.target instanceof Element ? event.target : undefined;
+        const focused = document.activeElement instanceof Element ? document.activeElement : undefined;
+        const menu = target?.closest<HTMLDetailsElement>('.row-menu') ?? focused?.closest<HTMLDetailsElement>('.row-menu') ?? document.querySelector<HTMLDetailsElement>('.row-menu[open]');
+        if (menu) { menu.open = false; event.preventDefault(); return; }
+        if (view.transcript.busy) { event.preventDefault(); stop(); }
+      } else if (matches(event, 'sidebar') && metadata) { event.preventDefault(); void savePreferences({ ...metadata, sidebarCollapsed: !metadata.sidebarCollapsed }); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   }, [metadata, view.transcript.busy, sessionId]);
@@ -150,7 +150,7 @@ export function App() {
   }
   function resume(path: string) {
     if (path === active && (view.transcript.busy || !sessions.some(s => s.path === path))) return;
-    if (view.transcript.busy || pending) { setModal({ kind: 'switch', path }); return; }
+    if (pending) return;
     perform(() => api('/api/open', { path }));
   }
   function send() {
@@ -174,15 +174,48 @@ export function App() {
     });
   }
   function stop() { if (view.state) void api('/api/command', { sessionId: view.state.sessionId, command: { type: 'abort' } }).catch(report); }
-  function command(command: RpcCommand) { if (view.state) perform(() => api('/api/command', { sessionId: view.state!.sessionId, command })); }
+  function dequeue() {
+    if (!sessionId || pending) return;
+    perform(async () => {
+      const value = await api<{ message: string }>('/api/dequeue', { sessionId });
+      if (!value.message) throw new Error('The queued message was already read.');
+      updateDraft(old => ({ ...old, text: value.message }));
+    });
+  }
+  function command(command: CanvasCommand) { if (view.state) perform(() => api('/api/command', { sessionId: view.state!.sessionId, command })); }
   const allSessions = active && !sessions.some(s => s.path === active) ? [{ path: active, id: view.state!.sessionId, cwd: view.cwd, name: view.state!.sessionName, created: new Date().toISOString(), modified: new Date().toISOString(), messageCount: 0, firstMessage: 'New chat' }, ...sessions] : sessions;
   const selected = allSessions.find(s => s.path === active);
   const title = view.state?.sessionName || (selected ? sessionTitle(selected) : 'New chat');
   const hasMessages = visibleMessages(view.transcript.messages).length > 0;
+  const sessionContexts = active ? metadata?.sessionContexts[active] ?? [] : [];
+  const sessionBookmarks = active ? metadata?.sessionBookmarks[active] ?? [] : [];
+  const toggleBookmark = useCallback((bookmark: Bookmark) => {
+    if (!active || !metadata) return;
+    const previous = metadata;
+    const current = previous.sessionBookmarks[active] ?? [];
+    const bookmarks = current.some(value => value.id === bookmark.id) ? current.filter(value => value.id !== bookmark.id) : [...current, bookmark];
+    const next = { ...previous, sessionBookmarks: { ...previous.sessionBookmarks, [active]: bookmarks } };
+    setMetadata(next);
+    void api<Metadata>('/api/bookmarks', { path: active, bookmarks }).then(setMetadata, error => { setMetadata(previous); report(error); });
+  }, [active, metadata]);
+  const removeContext = useCallback((id: string) => {
+    if (!active || !metadata) return;
+    const previous = metadata;
+    const contexts = (previous.sessionContexts[active] ?? []).filter(value => value.id !== id);
+    const next = { ...previous, sessionContexts: { ...previous.sessionContexts, [active]: contexts } };
+    setMetadata(next);
+    void api<Metadata>('/api/context', { path: active, contexts }).then(setMetadata, error => { setMetadata(previous); report(error); });
+  }, [active, metadata]);
+  const openBookmark = useCallback((bookmark: Bookmark) => {
+    const target = document.querySelector<HTMLElement>(`[data-bookmark-id="${CSS.escape(bookmark.id)}"]`) ??
+      [...document.querySelectorAll<HTMLElement>('[data-bookmark-source]')].find(node => node.dataset.bookmarkSource === bookmark.source);
+    if (!target) { setNotice('This bookmarked block is not loaded in the current history view.'); return; }
+    target.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  }, []);
   const width = sidebarWidth ?? metadata?.sidebarWidth ?? 284;
-  return <div className={`app ${metadata?.sidebarCollapsed ? 'sidebar-hidden' : ''}`} style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
+  return <div className={`app ${metadata?.sidebarCollapsed ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
     <div className="sidebar-slot" inert={metadata?.sidebarCollapsed ?? true} aria-hidden={metadata?.sidebarCollapsed ?? true}>
-      {metadata && <Sidebar metadata={metadata} sessions={allSessions} active={active} working={view.transcript.busy ? active : undefined} pending={pending || !connected} usage={view.widgets[USAGE_WIDGET]} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onFolder={(folder, parentId) => setModal({ kind: 'folder', folder, parentId })} onSave={value => { void savePreferences(value); }} />}
+      {metadata && <Sidebar metadata={metadata} sessions={allSessions} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onFolder={(folder, parentId) => setModal({ kind: 'folder', folder, parentId })} onSave={value => { void savePreferences(value); }} />}
     </div>
     {metadata && !metadata.sidebarCollapsed && <SidebarResize width={width} onResize={setSidebarWidth} onCommit={value => { void savePreferences({ ...metadata, sidebarWidth: value }).finally(() => setSidebarWidth(undefined)); }} />}
     <main className={hasMessages ? undefined : 'new-chat'}>
@@ -190,16 +223,16 @@ export function App() {
         {metadata?.sidebarCollapsed && <button className="icon-button" aria-label="Expand sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={() => void savePreferences({ ...metadata, sidebarCollapsed: false })}><Icon name="panel" /></button>}
         <strong title={title}>{title}</strong>
         {selected && <button className="icon-button" aria-label="Rename current session" title="Rename session" onClick={() => setModal({ kind: 'rename', session: selected })}><Icon name="more" /></button>}
+        {metadata && <button className="icon-button right-pane-toggle" type="button" aria-label={rightPaneOpen ? 'Close conversation details' : 'Open conversation details'} aria-expanded={rightPaneOpen} title={rightPaneOpen ? 'Close details' : 'Open details'} onClick={() => setRightPaneOpen(open => !open)}><Icon name="panelRight" /></button>}
         <span className="connection" role="status">{connected ? '' : boot ? 'Reconnecting…' : 'Connecting…'}</span>
       </header>
-      <Conversation key={`${sessionId}:${view.history.revision}:${view.history.offset}`} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} onAddAnnotation={note => updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations }))} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={() => setNotice('The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !view.transcript.busy && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} />
+      <Conversation key={`${sessionId}:${view.history.revision}:${view.history.offset}`} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} onAddAnnotation={note => updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations }))} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={() => setNotice('The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !view.transcript.busy && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} />
       <div className="composer-area">
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
-        {Object.entries(view.widgets).filter(([key]) => key !== USAGE_WIDGET).map(([key, lines]) => <div className="extension-widget" key={key}>{lines.join('\n')}</div>)}
         <Composer key={draftKey} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} models={models} levels={levels} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
-        {Object.keys(view.statuses).length > 0 && <div className="extension-status">{Object.values(view.statuses).join(' · ')}</div>}
       </div>
     </main>
+    {metadata && rightPaneOpen && <RightPane contexts={sessionContexts} bookmarks={sessionBookmarks} onRemoveContext={removeContext} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={() => setRightPaneOpen(false)} />}
     {modal?.kind === 'new' && <TextDialog title="New chat" label="Working directory" initial={view.cwd || boot?.cwd || ''} submitLabel="Create chat" onClose={() => setModal(undefined)} onSubmit={cwd => transact(() => api('/api/new', { cwd }))} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
     {modal?.kind === 'folder' && metadata && <FolderDialog groups={metadata.groups} folder={modal.folder} parentId={modal.parentId} onClose={() => setModal(undefined)} onSubmit={async (name, parentId) => {
@@ -209,7 +242,5 @@ export function App() {
       await api('/api/ui', { ...metadata, groups: groups.map(f => ancestors.has(f.id) ? { ...f, collapsed: false } : f) });
     }} />}
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
-    {modal?.kind === 'switch' && <Dialog title="Switch chat?" onClose={() => setModal(undefined)}><p>This will interrupt the current response. Pi keeps the partial conversation.</p><div className="dialog-actions"><button onClick={() => setModal(undefined)}>Cancel</button><button className="primary" onClick={() => { perform(() => api('/api/open', { path: modal.path })); setModal(undefined); }}>Interrupt and switch</button></div></Dialog>}
-    {view.dialogs[0] && <ExtensionPrompt key={view.dialogs[0].id} request={view.dialogs[0]} respond={value => api('/api/dialog', value)} />}
   </div>;
 }

@@ -45,12 +45,14 @@ test('quote anchors survive preceding text changes and disambiguate repeated tex
   assert.equal(locateQuote('anything', { ...anchor, quote: '' }), undefined);
 });
 
-test('one work log per turn chooses only the latest active thought/tool and survives prepends', () => {
+test('Worked batches preserve prose boundaries, merge adjacent native activity, and choose the latest active step', () => {
   const user: Message = { role: 'user', content: 'hello', timestamp: 1 };
   const first: Message = { ...assistant, content: [{ type: 'thinking', thinking: 'Earlier' }, { type: 'toolCall', id: 'read', name: 'read', arguments: {} }], stopReason: 'toolUse' };
   const last: Message = { ...assistant, timestamp: 3, stopReason: 'pending', content: [{ type: 'thinking', thinking: 'Latest' }] };
   const initial = conversationTurns([user, first, last], 0, {}, true, new Map());
   assert.equal(initial.turns.length, 1); assert.equal(initial.turns[0].steps.length, 3);
+  assert.equal(initial.turns[0].groups.length, 1, 'Adjacent assistant activity belongs to one Worked batch.');
+  assert.equal(initial.groupsByMessage.get(2), undefined, 'The batch remains anchored before its first action.');
   assert.equal(initial.turns[0].active, `${messageKey(last, 2)}|0`);
   const streamingAnswer: Message = { ...last, content: [...last.content, { type: 'text', text: 'Answer' }] };
   assert.equal(conversationTurns([user, first, streamingAnswer], 0, {}, true, initial.membership).turns[0].active, undefined, 'Earlier reasoning closes when the answer begins.');
@@ -59,8 +61,19 @@ test('one work log per turn chooses only the latest active thought/tool and surv
   const recent = conversationTurns([first, last], 1, {}, false, new Map());
   const prepended = conversationTurns([user, first, last], 0, {}, false, recent.membership);
   assert.equal(prepended.turns[0].id, recent.turns[0].id, 'Loading the preceding prompt cannot reset disclosure state.');
+  const hiddenStart: Message = { ...assistant, timestamp: 8, content: [{ type: 'toolCall', id: 'hidden-start', name: 'read', arguments: {} }] };
+  const visibleContinuation: Message = { ...assistant, timestamp: 9, content: [{ type: 'thinking', thinking: 'Continued work.' }] };
+  const partialBatch = conversationTurns([visibleContinuation], 2, {}, false, new Map());
+  const revealedBatch = conversationTurns([user, hiddenStart, visibleContinuation], 0, {}, false, partialBatch.membership);
+  assert.equal(revealedBatch.turns[0].groups[0].id, partialBatch.turns[0].groups[0].id, 'Prepending a batch start preserves an open continuation disclosure.');
   const two = conversationTurns([user, first, { ...user, timestamp: 4 }, { ...last, timestamp: 5 }], 0, {}, true, new Map());
   assert.equal(two.turns.length, 2); assert.equal(two.turns[0].active, undefined);
   const mixed: Message = { ...assistant, timestamp: 6, stopReason: 'toolUse', content: [{ type: 'text', text: 'Keep this agent message visible.' }, { type: 'thinking', thinking: 'Private work.' }, { type: 'toolCall', id: 'mixed', name: 'read', arguments: {} }] };
   assert.deepEqual(conversationTurns([user, mixed], 0, {}, false, new Map()).turns[0].steps.map(step => step.block), [1, 2], 'Assistant prose is not hidden inside Worked.');
+  const interleaved: Message = { ...assistant, timestamp: 7, content: [
+    { type: 'toolCall', id: 'before-a', name: 'read', arguments: {} }, { type: 'text', text: 'Text A' },
+    { type: 'thinking', thinking: 'Between A and B' }, { type: 'toolCall', id: 'before-b', name: 'read', arguments: {} }, { type: 'text', text: 'Text B' },
+  ] };
+  const ordered = conversationTurns([user, interleaved], 0, {}, false, new Map());
+  assert.deepEqual(ordered.groupsByMessage.get(1)?.map(group => [group.start, group.steps.map(step => step.block)]), [[0, [0]], [2, [2, 3]]], 'Each prose boundary creates a distinct Worked batch in native order.');
 });

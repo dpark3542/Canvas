@@ -2,7 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
-import { createFixture, seedHistory } from './fixture.ts';
+import { createFixture, seedHistory, seedReasoningLayout } from './fixture.ts';
 import { HISTORY_PAGE_SIZE } from '../server/history.ts';
 
 let fixture: Awaited<ReturnType<typeof createFixture>>;
@@ -12,7 +12,7 @@ test.beforeAll(async () => {
   fixture = await createFixture();
   previous = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = fixture.agentDir;
-  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui') });
+  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), customTools: fixture.customTools });
 });
 test.afterAll(async () => {
   await app?.close(); await fixture?.close();
@@ -36,19 +36,18 @@ async function prompt(page: Page, message: string) {
   await page.getByRole('button', { name: 'Send prompt' }).click();
 }
 
-test('Codex-like UI: native stream, rendering, folders, extensions, usage, reconnect and interrupt', async ({ page }) => {
+test('Codex-like UI: direct SDK stream, rendering, folders, reconnect and interrupt', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   await connect(page);
   await createChat(page, fixture.cwd);
-  await expect(page.getByText('Native extension loaded', { exact: true })).toBeVisible();
   await prompt(page, 'rich use-tool');
   await expect(page.getByRole('button', { name: 'Interrupt generation' })).toBeVisible();
   await expect(page.locator('.assistant h2')).toHaveText('A small, native interface');
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-  await expect(page.locator('.katex-display')).toHaveCount(1);
-  await expect(page.locator('.katex')).toHaveCount(2);
+  await expect(page.locator('.katex-display')).toHaveCount(2);
+  await expect(page.locator('.katex')).toHaveCount(4);
   await expect(page.locator('[data-streamdown="mermaid"] svg')).toBeVisible();
   await expect(page.locator('[data-streamdown="code-block-body"]')).toContainText('const canvas');
   const colors = await page.locator('[data-streamdown="code-block-body"] span[style]').evaluateAll(nodes => [...new Set(nodes.map(node => getComputedStyle(node).color))]);
@@ -80,13 +79,10 @@ test('Codex-like UI: native stream, rendering, folders, extensions, usage, recon
   const nestedTitle = (await folder.locator('.session-title').boundingBox())!;
   expect(Math.abs(folderName.x - nestedTitle.x)).toBeLessThan(4);
   expect(app.agent.view.state!.sessionId).toBe(currentId);
-  // The native select remains available for keyboard/non-drag workflows.
   await page.getByLabel('Options for Proof of concept', { exact: true }).click();
-  await page.getByRole('combobox', { name: 'Folder for Proof of concept' }).selectOption({ label: 'Unsorted' });
-  await expect(folder.locator('.session-row')).toHaveCount(0);
-  await folderToggle.click();
-  await page.locator('.session-row').filter({ hasText: 'Proof of concept' }).dragTo(folderToggle);
-  await expect(folderToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByRole('button', { name: 'Rename', exact: true })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: /Folder for Proof/ })).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await folderToggle.click();
   await page.reload();
   await expect(folderToggle).toHaveAttribute('aria-expanded', 'false');
@@ -96,41 +92,15 @@ test('Codex-like UI: native stream, rendering, folders, extensions, usage, recon
   await expect.poll(() => page.locator('[data-streamdown="code-block-body"] span[style]').evaluateAll(nodes => new Set(nodes.map(node => getComputedStyle(node).color)).size)).toBeGreaterThan(1);
   await page.screenshot({ path: '.reference/canvas-conversation.png', fullPage: true });
 
-  // A standard Pi extension command is handled without an agent run.
-  await prompt(page, '/ask');
-  await expect(page.getByRole('dialog', { name: 'Fixture confirmation' })).toBeVisible();
-  await page.getByRole('button', { name: 'Yes', exact: true }).click();
-  await page.getByRole('dialog', { name: 'Fixture input' }).getByRole('textbox').fill('Canvas');
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: 'Fixture editor' }).getByRole('textbox')).toHaveValue('Hello Canvas');
-  await page.getByRole('dialog', { name: 'Fixture editor' }).getByRole('textbox').fill('Native dialogs work.');
-  await page.getByRole('button', { name: 'Continue', exact: true }).click();
-  await expect(page.getByText('Native dialogs work.', { exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-  await prompt(page, '/usage-fixture');
   const usage = page.getByRole('status', { name: 'Usage', exact: true });
-  await expect(usage.locator('.usage-row')).toHaveCount(3);
-  await expect(usage.locator('.usage-row').nth(0)).toHaveText('5 hr 12.5% used Reset 8:00 PM');
-  await expect(usage.locator('.usage-row').nth(1)).toHaveText('Week 48.2% used Reset Fri 8:00 PM');
-  const manualReset = usage.locator('.usage-manual-reset');
-  await expect(manualReset).toHaveText('Reset Nov 30, 8:00 PM');
-  expect((await manualReset.boundingBox())!.y).toBeGreaterThan((await usage.locator('.usage-row').nth(1).boundingBox())!.y);
+  await expect(usage).toContainText('Subscription usage is available for Codex sessions.');
   await expect(page.locator('.sidebar-footer')).not.toContainText(/Next reset|Weekly reset|Reset credits|Updated|Local · Pi/);
-  await expect(page.locator('.sidebar-version')).toHaveCount(0);
-  for (const row of await usage.locator('.usage-row').all()) {
-    const quota = (await row.locator('span').first().boundingBox())!;
-    const reset = (await row.locator('span').last().boundingBox())!;
-    expect(Math.abs(quota.y - reset.y)).toBeLessThan(1);
-    expect(await row.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-  }
-  await expect(page.locator('.composer-area')).not.toContainText('5 hr 12.5% used');
+  await expect(page.locator('.composer-area')).not.toContainText('Subscription usage');
   await expect(page.locator('[data-streamdown="mermaid"] svg')).toBeVisible();
-  await page.screenshot({ path: '.reference/canvas-usage.png', fullPage: true });
   await page.reload();
-  await expect(usage).toContainText('5 hr 12.5% used');
-  await expect(manualReset).toHaveText('Reset Nov 30, 8:00 PM');
+  await expect(usage).toContainText('Subscription usage is available for Codex sessions.');
   await page.getByLabel('Options for folder Personal', { exact: true }).click();
-  await page.getByRole('button', { name: 'Remove folder', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Personal', exact: true })).toHaveCount(0);
   await expect(page.locator('.session-row').filter({ hasText: 'Proof of concept' })).toBeVisible();
 
@@ -140,7 +110,7 @@ test('Codex-like UI: native stream, rendering, folders, extensions, usage, recon
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
   await page.locator('.session-row').filter({ hasText: 'Proof of concept' }).click();
   await expect(page.locator('.session-header strong')).toHaveText('Proof of concept');
-  await expect(page.getByText('Native dialogs work.', { exact: true })).toBeVisible();
+  await expect(page.locator('.assistant .markdown').first()).toContainText('A small, native interface');
   await prompt(page, 'slow');
   await expect(page.locator('.assistant .markdown').last()).toContainText('streaming');
   await page.reload();
@@ -162,12 +132,23 @@ test('activity shows only the latest live step, then keeps details behind one fo
   await expect(live).toHaveAttribute('data-tool-state', 'running');
   await expect(live).toContainText('Running');
   await expect(live.locator('.activity-shimmer')).toHaveCount(1);
-  await expect(page.locator('.work-log-toggle')).toHaveCount(0);
+  const group = page.locator('.work-log-toggle');
+  await expect(group).toHaveText(/Working for/);
+  await expect(group).toHaveAttribute('aria-expanded', 'false');
+  const preview = page.locator('.live-work-preview');
+  await expect(preview).toHaveCount(1);
+  const previewHeight = (await preview.boundingBox())!.height;
+  await page.waitForTimeout(1100);
+  expect((await preview.boundingBox())!.height).toBe(previewHeight);
   await expect(page.locator('.tool-block:visible')).toHaveCount(0);
+  // Live activity has a stable, compact footprint, but it can still be opened
+  // before the run settles to inspect every action including the latest one.
+  await group.click();
+  await expect(page.locator('.tool-block')).toHaveCount(4);
+  await group.click();
   await fixture.releaseTools();
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-  const group = page.locator('.work-log-toggle');
-  await expect(group).toHaveText('Worked');
+  await expect(group).toHaveText(/Worked for/);
   await expect(group).toHaveAttribute('aria-expanded', 'false');
   await expect(group).not.toContainText(/step|failed/);
   const groupTop = (await group.boundingBox())!.y;
@@ -183,6 +164,11 @@ test('activity shows only the latest live step, then keeps details behind one fo
   await command.locator(':scope > summary').click();
   await expect(command.locator('.tool-arguments')).toContainText('fixture activity command');
   await expect(command.locator('.tool-output')).toContainText('checks passed');
+  const [workFont, commandFont] = await Promise.all([
+    group.evaluate(node => ({ family: getComputedStyle(node).fontFamily, size: getComputedStyle(node).fontSize })),
+    command.locator('.command-hint').evaluate(node => ({ family: getComputedStyle(node).fontFamily, size: getComputedStyle(node).fontSize })),
+  ]);
+  expect(commandFont).toEqual(workFont);
   await expect(page.locator('.tool-preview')).toHaveCount(0);
   await group.click();
   await expect(page.locator('.tool-body')).toHaveCount(0);
@@ -191,15 +177,53 @@ test('activity shows only the latest live step, then keeps details behind one fo
   expect(errors).toEqual([]);
 });
 
+test('every activity line has an icon and an even work-log rhythm', async ({ page }) => {
+  const layout = seedReasoningLayout(fixture.cwd);
+  await connect(page);
+  await page.locator(`.session-row[data-session-path=${JSON.stringify(layout.path)}]`).click();
+  await page.locator('.work-log-toggle').click();
+
+  const reasoning = page.locator('.reasoning-item');
+  await expect(reasoning).toHaveCount(8);
+  await expect(reasoning.locator('svg')).toHaveCount(8);
+  await expect(reasoning.locator('.markdown p')).toHaveCount(8);
+  expect(await reasoning.evaluateAll(nodes => nodes.every(node => node.querySelectorAll('svg').length === 1 && node.querySelectorAll('.markdown p').length === 1))).toBe(true);
+
+  const rows = page.locator('.work-log-details > .activity-item');
+  await expect(rows).toHaveCount(9);
+  const tops = await rows.evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().top));
+  for (let index = 1; index < tops.length; index++) expect(tops[index] - tops[index - 1]).toBeCloseTo(38.4, 0);
+  await page.locator('.work-log').screenshot({ path: '.reference/canvas-reasoning-layout.png', animations: 'disabled' });
+});
+
+test('interleaved Worked batches remain ordered around assistant prose', async ({ page }) => {
+  await connect(page);
+  await createChat(page, fixture.cwd);
+  await prompt(page, 'interleaved-actions');
+  await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
+  const ordered = page.locator('.message.assistant .work-log-toggle, .message.assistant .answer-block');
+  await expect(ordered).toHaveCount(4);
+  await expect(ordered.nth(0)).toHaveText(/Worked/);
+  await expect(ordered.nth(1)).toHaveText('Text A stays between the two action batches.');
+  await expect(ordered.nth(2)).toHaveText(/Worked/);
+  await expect(ordered.nth(3)).toHaveText('Text B follows the second action batch.');
+  const work = page.locator('.message.assistant .work-log');
+  await expect(work).toHaveCount(2);
+  await work.nth(0).locator('.work-log-toggle').click();
+  await expect(work.nth(0).locator('.tool-hint')).toHaveText('hello.txt');
+  await work.nth(1).locator('.work-log-toggle').click();
+  await expect(work.nth(1).locator('.tool-hint')).toHaveText('guide.md');
+});
+
 test('nested parallel calls stay correlated and disclose independently across reconnect', async ({ page }) => {
   await connect(page);
   await createChat(page, fixture.cwd);
   await prompt(page, 'nested-tools');
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
   const parent = page.locator('.tool-block').filter({ has: page.locator('.tool-hint', { hasText: 'fixture_nested' }) });
+  await page.locator('.work-log-toggle').click();
   await expect(parent.locator(':scope > summary')).toContainText('2 sub-tools');
   await expect(page.locator('.nested-tools')).toHaveCount(0);
-  await page.locator('.work-log-toggle').click();
   await parent.locator(':scope > summary').focus();
   await page.keyboard.press('Enter');
   const children = parent.locator('.nested-tools .tool-block');
@@ -212,9 +236,9 @@ test('nested parallel calls stay correlated and disclose independently across re
   const ids = await children.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-id')));
   expect(ids[0]).not.toBe(ids[1]);
   await page.reload();
+  await page.locator('.work-log-toggle').click();
   await expect(parent.locator(':scope > summary')).toContainText('2 sub-tools');
   await expect(page.locator('.tool-body')).toHaveCount(0);
-  await page.locator('.work-log-toggle').click();
   await parent.locator(':scope > summary').click();
   await expect(children).toHaveCount(2);
   expect(await children.evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-id')))).toEqual(ids);
@@ -263,6 +287,7 @@ test('an unfinished historical call does not start running again with a newer tu
   manager.appendSessionInfo('Unfinished native tool');
   await connect(page);
   await page.locator(`.session-row[data-session-path=${JSON.stringify(manager.getSessionFile())}]`).click();
+  await page.locator('.work-log-toggle').first().click();
   const old = page.locator('.tool-block[data-tool-id="unfinished-native-call"]');
   await expect(old).toHaveAttribute('data-tool-state', 'incomplete');
   await prompt(page, 'slow');
@@ -359,6 +384,29 @@ test('a short recent chunk does not fetch an oversized earlier message without a
   expect(requests).toBe(1);
 });
 
+test('one upward gesture prepends one history page without a top-loading loop', async ({ page }) => {
+  const long = seedHistory(fixture.cwd);
+  let requests = 0, release!: () => void, received!: () => void;
+  const gate = new Promise<void>(done => { release = done; });
+  const seen = new Promise<void>(done => { received = done; });
+  await page.route('**/api/history', async route => { requests++; received(); await gate; await route.continue(); });
+  await connect(page);
+  await page.locator(`.session-row[data-session-path=${JSON.stringify(long.path)}]`).click();
+  const conversation = page.locator('.conversation');
+  const messages = page.locator('.conversation [data-message]');
+  await expect(messages).toHaveCount(HISTORY_PAGE_SIZE);
+  await messages.first().evaluate(node => { (window as unknown as { retainedHistoryMessage: Element }).retainedHistoryMessage = node; });
+  await conversation.evaluate(node => { node.scrollTop = 1; });
+  await seen;
+  const before = await page.evaluate(() => (window as unknown as { retainedHistoryMessage: Element }).retainedHistoryMessage.getBoundingClientRect().y);
+  release();
+  await expect(messages).toHaveCount(HISTORY_PAGE_SIZE * 2);
+  expect(Math.abs(await page.evaluate(() => (window as unknown as { retainedHistoryMessage: Element }).retainedHistoryMessage.getBoundingClientRect().y) - before)).toBeLessThan(2);
+  await page.waitForTimeout(300);
+  expect(requests).toBe(1);
+  await expect(messages).toHaveCount(HISTORY_PAGE_SIZE * 2);
+});
+
 test('recent history first; prepending preserves viewport, selection, disclosures and live streaming', async ({ page }) => {
   const long = seedHistory(fixture.cwd);
   const requests: string[] = [];
@@ -414,7 +462,7 @@ test('recent history first; prepending preserves viewport, selection, disclosure
 
   await prompt(page, 'slow');
   await expect(page.locator('.assistant .markdown').last()).toContainText('streaming');
-  await conversation.evaluate(node => { node.scrollTop = 80; });
+  await conversation.evaluate(node => { node.scrollTop = 1; node.dispatchEvent(new Event('scroll', { bubbles: true })); });
   await expect(messages).toHaveCount(HISTORY_PAGE_SIZE * 3 + 2);
   expect(app.agent.view.transcript.busy).toBe(true);
   const active = app.agent.view.state!.sessionId;
@@ -432,6 +480,10 @@ test('recent history first; prepending preserves viewport, selection, disclosure
     await expect(messages).toHaveCount(Math.min(loaded + HISTORY_PAGE_SIZE, total));
   }
   await expect(page.getByRole('button', { name: 'Load earlier messages', exact: true })).toHaveCount(0);
+  const startMarker = page.locator('.history-loader[role="separator"]');
+  await expect(startMarker).toBeVisible();
+  const markerBox = (await startMarker.boundingBox())!, innerBox = (await page.locator('.conversation-inner').boundingBox())!;
+  expect(Math.abs(markerBox.x + markerBox.width / 2 - (innerBox.x + innerBox.width / 2))).toBeLessThan(1);
   expect(await page.locator('.conversation .message.user').allTextContents()).toEqual([
     ...Array.from({ length: 80 }, (_, i) => `History prompt ${i}`), 'slow',
   ]);
@@ -504,8 +556,30 @@ test('folder drops do not interrupt generation and reject unknown session paths'
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
   await page.getByLabel('Options for folder Active work', { exact: true }).click();
-  await page.getByRole('button', { name: 'Remove folder', exact: true }).click();
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
   await expect(folder).toHaveCount(0);
+});
+
+test('switching sessions leaves an in-flight Pi run working in the background', async ({ page }) => {
+  await connect(page);
+  await createChat(page, fixture.cwd);
+  await prompt(page, 'thinking-live');
+  await expect(page.locator('.reasoning-preview')).toContainText('latest thought');
+  const first = app.agent.view.state!.sessionFile!;
+  const firstRow = page.locator(`.session-row[data-session-path=${JSON.stringify(first)}]`);
+  await page.getByRole('button', { name: 'New chat', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Working directory' }).fill(fixture.otherCwd);
+  await page.getByRole('button', { name: 'Create chat' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeEnabled();
+  expect(app.agent.view.state!.sessionFile).not.toBe(first);
+  await expect(firstRow.locator('.session-indicator')).toHaveAttribute('aria-label', 'Working');
+  await firstRow.click();
+  await expect(page.getByRole('button', { name: 'Interrupt generation' })).toBeVisible();
+  await expect(page.locator('.reasoning-preview')).toContainText('latest thought');
+  fixture.releaseThoughts();
+  await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
+  expect(app.agent.view.transcript.messages.some(message => message.role === 'assistant' && message.stopReason === 'aborted')).toBe(false);
 });
 
 test('sidebar keyboard state persists, including a narrow dark layout', async ({ page }) => {

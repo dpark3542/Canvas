@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
-import type { ExtensionDialog, Folder } from '../shared.ts';
+import type { Folder } from '../shared.ts';
 import { folderAncestors, folderLabel, orderedFolders } from '../folders.ts';
 import { Icon } from './Icon.tsx';
 
@@ -64,27 +64,6 @@ export function RewriteDialog({ initial, onSubmit, onClose }: { initial: string;
       <p className="dialog-help">This forks from your message and generates a new response. Existing images are retained. The original conversation stays available; tool/file changes are not undone.</p>
       {error && <p className="dialog-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={busy || !text.trim()}>{busy ? 'Creating branch…' : 'Fork and send'}</button></div>
-    </form>
-  </Dialog>;
-}
-
-export function ExtensionPrompt({ request, respond }: { request: ExtensionDialog; respond: (value: Record<string, unknown>) => Promise<unknown> }) {
-  const [value, setValue] = useState(request.method === 'editor' ? request.prefill ?? '' : request.method === 'select' ? request.options[0] ?? '' : '');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  function answer(fields: Record<string, unknown>) {
-    if (busy) return;
-    setBusy(true);
-    void respond({ id: request.id, ...fields }).catch(e => { setError(e.message); setBusy(false); });
-  }
-  return <Dialog title={request.title} onClose={() => answer({ cancelled: true })}>
-    <form onSubmit={event => { event.preventDefault(); answer(request.method === 'confirm' ? { confirmed: true } : { value }); }}>
-      {request.method === 'confirm' && <p>{request.message}</p>}
-      {request.method === 'select' && <label>Choose<select autoFocus value={value} onChange={event => setValue(event.target.value)}>{request.options.map(option => <option key={option}>{option}</option>)}</select></label>}
-      {request.method === 'input' && <label>Response<input autoFocus placeholder={request.placeholder} value={value} onChange={event => setValue(event.target.value)} /></label>}
-      {request.method === 'editor' && <label>Response<textarea autoFocus rows={8} value={value} onChange={event => setValue(event.target.value)} /></label>}
-      {error && <p className="dialog-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" disabled={busy} onClick={() => answer(request.method === 'confirm' ? { confirmed: false } : { cancelled: true })}>{request.method === 'confirm' ? 'No' : 'Cancel'}</button><button className="primary" disabled={busy}>{request.method === 'confirm' ? 'Yes' : 'Continue'}</button></div>
     </form>
   </Dialog>;
 }
