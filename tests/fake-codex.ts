@@ -1,0 +1,273 @@
+import { randomUUID } from 'node:crypto';
+import type { CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexNoticeListener, CodexRpc } from '../server/codex.ts';
+
+type Item = Record<string, unknown> & { id: string; type: string; startedAtMs?: number; completedAtMs?: number };
+type Turn = { id: string; items: Item[]; status: 'completed' | 'interrupted' | 'failed' | 'inProgress'; startedAt: number; completedAt?: number; error?: unknown };
+type Queued = { id: string; input: unknown[]; clientUserMessageId: string };
+type Thread = {
+  id: string; cwd: string; name: string | null; model: string; modelProvider: string; reasoningEffort: string;
+  createdAt: number; updatedAt: number; recencyAt: number; status: { type: 'idle' | 'active' }; turns: Turn[]; queue: Queued[]; forkedFromId: string | null;
+};
+type Held = { thread: Thread; turn: Turn; agent?: Item };
+
+function copy<T>(value: T): T { return structuredClone(value); }
+function record(value: unknown): Record<string, unknown> { return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
+function inputText(input: unknown[]) {
+  return input.map(value => {
+    const item = record(value);
+    return item.type === 'text' && typeof item.text === 'string' ? item.text : '';
+  }).join('\n');
+}
+
+/** In-process app-server double. It emits the same JSON-RPC notification names Canvas consumes. */
+export class FakeCodex implements CodexRpc {
+  private readonly notifications = new Set<CodexNotificationListener>();
+  private readonly notices = new Set<CodexNoticeListener>();
+  private readonly disconnects = new Set<CodexDisconnectListener>();
+  private readonly threads = new Map<string, Thread>();
+  private readonly held = new Map<string, Held>();
+  private readonly releaseRequested = new Set<string>();
+  readonly requests: Array<{ method: string; params: unknown }> = [];
+  private sequence = 0;
+  private started = false;
+
+  async start() { this.started = true; }
+  notify(_method: string, _params: unknown = {}) { /* Tests never need client-to-server notifications. */ }
+  onNotification(listener: CodexNotificationListener) { this.notifications.add(listener); return () => this.notifications.delete(listener); }
+  onNotice(listener: CodexNoticeListener) { this.notices.add(listener); return () => this.notices.delete(listener); }
+  onDisconnect(listener: CodexDisconnectListener) { this.disconnects.add(listener); return () => this.disconnects.delete(listener); }
+  private emit(method: string, params: Record<string, unknown>) {
+    for (const listener of this.notifications) listener({ method, params });
+  }
+  private id(prefix: string) { this.sequence++; return `${prefix}-${this.sequence}-${randomUUID().slice(0, 8)}`; }
+  private now() { return Date.now(); }
+  private response(thread: Thread) {
+    return { thread: this.publicThread(thread), model: thread.model, modelProvider: thread.modelProvider, reasoningEffort: thread.reasoningEffort };
+  }
+  private publicThread(thread: Thread) {
+    const first = thread.turns.flatMap(turn => turn.items).find(item => item.type === 'userMessage');
+    return {
+      id: thread.id, cwd: thread.cwd, name: thread.name, model: thread.model, modelProvider: thread.modelProvider, reasoningEffort: thread.reasoningEffort,
+      createdAt: thread.createdAt / 1000, updatedAt: thread.updatedAt / 1000, recencyAt: thread.recencyAt / 1000, status: copy(thread.status),
+      preview: first ? inputText(Array.isArray(first.content) ? first.content : []) : '', forkedFromId: thread.forkedFromId, turns: copy(thread.turns),
+      sessionId: thread.id, path: null, ephemeral: false,
+    };
+  }
+  private requireThread(params: Record<string, unknown>) {
+    const id = typeof params.threadId === 'string' ? params.threadId : '';
+    const thread = this.threads.get(id);
+    if (!thread) throw new Error(`Unknown test thread ${id}`);
+    return thread;
+  }
+
+  async request<T = unknown>(method: string, raw: unknown = {}): Promise<T> {
+    const params = record(raw);
+    this.requests.push({ method, params: copy(params) });
+    switch (method) {
+      case 'model/list': return {
+        data: [
+          { id: 'fixture', model: 'fixture', displayName: 'Fixture', inputModalities: ['text', 'image'], supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'medium', isDefault: true },
+          { id: 'fixture-text', model: 'fixture-text', displayName: 'Fixture text', inputModalities: ['text'], supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }], defaultReasoningEffort: 'medium', isDefault: false },
+        ], nextCursor: null,
+      } as T;
+      case 'account/rateLimits/read': return { rateLimits: { primary: { usedPercent: 12.5, resetsAt: (this.now() + 3_600_000) / 1000 }, secondary: { usedPercent: 48.2, resetsAt: (this.now() + 3 * 86_400_000) / 1000 } }, rateLimitResetCredits: { availableCount: 0, credits: [] } } as T;
+      case 'thread/start': {
+        const cwd = typeof params.cwd === 'string' ? params.cwd : process.cwd();
+        const now = this.now();
+        const thread: Thread = { id: this.id('thread'), cwd, name: null, model: typeof params.model === 'string' ? params.model : 'fixture', modelProvider: 'openai', reasoningEffort: 'medium', createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' }, turns: [], queue: [], forkedFromId: null };
+        this.threads.set(thread.id, thread);
+        this.emit('thread/started', { thread: this.publicThread(thread) });
+        return this.response(thread) as T;
+      }
+      case 'thread/list': {
+        const cwd = params.cwd;
+        const filter = Array.isArray(cwd) ? new Set(cwd.filter((value): value is string => typeof value === 'string')) : typeof cwd === 'string' ? new Set([cwd]) : undefined;
+        const data = [...this.threads.values()].filter(thread => !filter || filter.has(thread.cwd)).sort((a, b) => b.recencyAt - a.recencyAt).map(thread => this.publicThread(thread));
+        return { data, nextCursor: null, backwardsCursor: null } as T;
+      }
+      case 'thread/read': return { thread: this.publicThread(this.requireThread(params)) } as T;
+      case 'thread/resume': return this.response(this.requireThread(params)) as T;
+      case 'thread/settings/update': {
+        const thread = this.requireThread(params);
+        if (typeof params.model === 'string') thread.model = params.model;
+        if (typeof params.effort === 'string') thread.reasoningEffort = params.effort;
+        if (typeof params.cwd === 'string') thread.cwd = params.cwd;
+        thread.updatedAt = this.now();
+        this.emit('thread/settings/updated', { threadId: thread.id, threadSettings: { model: thread.model, modelProvider: thread.modelProvider, effort: thread.reasoningEffort } });
+        return {} as T;
+      }
+      case 'thread/name/set': {
+        const thread = this.requireThread(params);
+        thread.name = typeof params.name === 'string' ? params.name : null;
+        thread.updatedAt = this.now();
+        this.emit('thread/name/updated', { threadId: thread.id, threadName: thread.name ?? '' });
+        return {} as T;
+      }
+      case 'thread/fork': {
+        const source = this.requireThread(params);
+        const before = typeof params.beforeTurnId === 'string' ? params.beforeTurnId : undefined;
+        const last = typeof params.lastTurnId === 'string' ? params.lastTurnId : undefined;
+        let turns = copy(source.turns);
+        if (before) turns = turns.slice(0, Math.max(0, turns.findIndex(turn => turn.id === before)));
+        if (last) turns = turns.slice(0, Math.max(0, turns.findIndex(turn => turn.id === last) + 1));
+        const now = this.now();
+        const thread: Thread = { ...copy(source), id: this.id('thread'), name: null, turns, queue: [], forkedFromId: source.id, createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' } };
+        this.threads.set(thread.id, thread);
+        this.emit('thread/started', { thread: this.publicThread(thread) });
+        return this.response(thread) as T;
+      }
+      case 'thread/delete': {
+        const thread = this.requireThread(params); this.threads.delete(thread.id); this.emit('thread/deleted', { threadId: thread.id }); return {} as T;
+      }
+      case 'thread/queue/add': {
+        const thread = this.requireThread(params);
+        const queued: Queued = { id: this.id('queued'), input: Array.isArray(params.input) ? copy(params.input) : [], clientUserMessageId: typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client') };
+        thread.queue.push(queued); this.emit('thread/queue/changed', { threadId: thread.id });
+        // Codex advances an accepted native submission when the thread is idle.
+        if (thread.status.type === 'idle') setTimeout(() => {
+          const index = thread.queue.findIndex(value => value.id === queued.id);
+          if (thread.status.type !== 'idle' || index < 0) return;
+          const [next] = thread.queue.splice(index, 1);
+          this.emit('thread/queue/changed', { threadId: thread.id });
+          this.startQueued(thread, next);
+        }, 0);
+        return { queuedSubmission: copy(queued) } as T;
+      }
+      case 'thread/queue/list': return { data: copy(this.requireThread(params).queue), nextCursor: null } as T;
+      case 'thread/queue/delete': {
+        const thread = this.requireThread(params), id = typeof params.queuedSubmissionId === 'string' ? params.queuedSubmissionId : '';
+        thread.queue = thread.queue.filter(value => value.id !== id); this.emit('thread/queue/changed', { threadId: thread.id }); return {} as T;
+      }
+      case 'thread/queue/start': {
+        const thread = this.requireThread(params);
+        if (thread.status.type === 'active') throw new Error('Expected idle test thread.');
+        const requested = typeof params.queuedSubmissionId === 'string' ? params.queuedSubmissionId : undefined;
+        const index = requested ? thread.queue.findIndex(value => value.id === requested) : 0;
+        const queued = thread.queue[index];
+        if (!queued) throw new Error('Queued test submission not found.');
+        thread.queue.splice(index, 1);
+        this.emit('thread/queue/changed', { threadId: thread.id });
+        return { turn: copy(this.startQueued(thread, queued)) } as T;
+      }
+      case 'turn/start': {
+        const thread = this.requireThread(params);
+        const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now() };
+        thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
+        const input = Array.isArray(params.input) ? copy(params.input) : [];
+        const clientId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client');
+        setTimeout(() => this.begin(thread, turn, input, clientId), 0);
+        return { turn: copy(turn) } as T;
+      }
+      case 'turn/steer': {
+        const thread = this.requireThread(params);
+        const turn = thread.turns.find(value => value.id === params.expectedTurnId && value.status === 'inProgress');
+        if (!turn) throw new Error('Expected active test turn.');
+        const input = Array.isArray(params.input) ? copy(params.input) : [];
+        const clientId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client');
+        setTimeout(() => this.emitUser(thread, turn, input, clientId), 0);
+        return { turnId: turn.id } as T;
+      }
+      case 'turn/interrupt': {
+        const thread = this.requireThread(params), turn = thread.turns.find(value => value.id === params.turnId);
+        if (turn && turn.status === 'inProgress') this.finish(thread, turn, 'interrupted');
+        return {} as T;
+      }
+      default: throw new Error(`Fake Codex does not implement ${method}`);
+    }
+  }
+
+  private startQueued(thread: Thread, queued: Queued): Turn {
+    const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now() };
+    thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
+    setTimeout(() => this.begin(thread, turn, copy(queued.input), queued.clientUserMessageId), 0);
+    return turn;
+  }
+  private begin(thread: Thread, turn: Turn, input: unknown[], clientId: string) {
+    if (turn.status !== 'inProgress') return;
+    this.emit('thread/status/changed', { threadId: thread.id, status: { type: 'active' } });
+    this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
+    this.emitUser(thread, turn, input, clientId);
+    const prompt = inputText(input);
+    if (/slow|thinking-live/i.test(prompt)) {
+      const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
+      turn.items.push(reasoning); this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: this.now(), item: copy(reasoning) });
+      this.emit('item/reasoning/textDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, contentIndex: 0, delta: 'Thinking while streaming. ' });
+      const agent: Item = { type: 'agentMessage', id: this.id('message'), text: '' };
+      turn.items.push(agent); this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: this.now(), item: copy(agent) });
+      this.emit('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: agent.id, delta: 'streaming ' });
+      this.held.set(thread.id, { thread, turn, agent });
+      if (this.releaseRequested.delete(thread.id)) this.release();
+      return;
+    }
+    if (/use-tool/i.test(prompt)) this.tool(thread, turn);
+    this.answer(thread, turn, prompt.includes('OK') ? 'OK' : `Fixture reply: ${prompt || 'annotation'}`);
+  }
+  private emitUser(thread: Thread, turn: Turn, input: unknown[], clientId: string) {
+    if (turn.status !== 'inProgress') return;
+    const item: Item = { type: 'userMessage', id: this.id('user'), clientId, content: copy(input) };
+    turn.items.push(item);
+    const now = this.now();
+    this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: now, item: copy(item) });
+    item.completedAtMs = now;
+    this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: now, item: copy(item) });
+  }
+  private tool(thread: Thread, turn: Turn) {
+    const item: Item = { type: 'commandExecution', id: this.id('command'), command: 'read hello.txt', cwd: thread.cwd, status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
+    turn.items.push(item); const now = this.now();
+    this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: now, item: copy(item) });
+    this.emit('item/commandExecution/outputDelta', { threadId: thread.id, turnId: turn.id, itemId: item.id, delta: 'fixture tool output\n' });
+    item.status = 'completed'; item.aggregatedOutput = 'fixture tool output\n'; item.exitCode = 0; item.durationMs = 2; item.completedAtMs = this.now();
+    this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
+  }
+  private answer(thread: Thread, turn: Turn, answer: string) {
+    if (turn.status !== 'inProgress') return;
+    const item: Item = { type: 'agentMessage', id: this.id('message'), text: '' };
+    turn.items.push(item); const now = this.now();
+    this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: now, item: copy(item) });
+    this.emit('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: item.id, delta: answer.slice(0, Math.max(1, Math.ceil(answer.length / 2))) });
+    item.text = answer; item.completedAtMs = this.now();
+    this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
+    this.finish(thread, turn, 'completed');
+  }
+  private finish(thread: Thread, turn: Turn, status: 'completed' | 'interrupted' | 'failed') {
+    if (turn.status !== 'inProgress') return;
+    turn.status = status; turn.completedAt = this.now(); thread.status = { type: 'idle' }; thread.updatedAt = this.now(); thread.recencyAt = thread.updatedAt; this.held.delete(thread.id);
+    this.emit('thread/status/changed', { threadId: thread.id, status: { type: 'idle' } });
+    this.emit('turn/completed', { threadId: thread.id, turn: copy(turn) });
+    if (status === 'completed' && thread.queue.length) {
+      const queued = thread.queue.shift()!;
+      this.emit('thread/queue/changed', { threadId: thread.id });
+      setTimeout(() => this.startQueued(thread, queued), 0);
+    }
+  }
+  release() {
+    for (const thread of this.threads.values()) if (thread.status.type === 'active' && !this.held.has(thread.id)) this.releaseRequested.add(thread.id);
+    for (const { thread, turn, agent } of [...this.held.values()]) {
+      if (agent && turn.status === 'inProgress') {
+        const current = typeof agent.text === 'string' ? agent.text : '';
+        agent.text = `${current}finished.`; agent.completedAtMs = this.now();
+        this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: agent.completedAtMs, item: copy(agent) });
+      }
+      this.finish(thread, turn, 'completed');
+    }
+  }
+  crash(message = 'Codex app-server stopped unexpectedly.') {
+    this.started = false;
+    const error = new Error(message);
+    for (const listener of this.disconnects) listener(error);
+  }
+  seedHistory(cwd: string, count = 80) {
+    const now = this.now();
+    const thread: Thread = { id: this.id('seed'), cwd, name: null, model: 'fixture', modelProvider: 'openai', reasoningEffort: 'medium', createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' }, turns: [], queue: [], forkedFromId: null };
+    for (let index = 0; index < count; index++) {
+      const startedAt = now + index;
+      const user: Item = { type: 'userMessage', id: this.id('user'), clientId: null, content: [{ type: 'text', text: `History prompt ${index}`, text_elements: [] }], startedAtMs: startedAt, completedAtMs: startedAt };
+      const answer: Item = { type: 'agentMessage', id: this.id('message'), text: `History reply ${index}`, startedAtMs: startedAt + 1, completedAtMs: startedAt + 1 };
+      thread.turns.push({ id: this.id('turn'), items: [user, answer], status: 'completed', startedAt: startedAt / 1000, completedAt: (startedAt + 1) / 1000 });
+    }
+    thread.updatedAt = now + count; thread.recencyAt = thread.updatedAt;
+    this.threads.set(thread.id, thread);
+    return { id: thread.id, path: thread.id };
+  }
+  async close() { this.started = false; }
+}

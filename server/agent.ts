@@ -1,83 +1,137 @@
-import { realpath, stat } from 'node:fs/promises';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { extname, relative, resolve, sep } from 'node:path';
 import {
-  createAgentSession, DefaultResourceLoader, getAgentDir, SessionManager, SettingsManager,
-  type AgentSession, type AgentSessionEvent, type ToolDefinition,
-} from '@earendil-works/pi-coding-agent';
-import { emptyTranscript, reduceTranscript, visibleMessages, type CanvasCommand, type HistoryPage, type Model, type PiEvent, type SessionState, type Snapshot } from '../shared.ts';
+  emptyTranscript, reduceTranscript, visibleMessages,
+  type Assistant, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
+  type Model, type CanvasAgentEvent, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type Transcript, type UserMessage,
+} from '../shared.ts';
 import { UNSORTED } from '../folders.ts';
 import { inferredContexts, mergeContexts } from '../contexts.ts';
 import { historyPage } from './history.ts';
-import { expandPath, historyMessages, Sessions } from './sessions.ts';
+import { expandPath, Sessions } from './sessions.ts';
+import type { CodexNotification, CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
 
-type NativeModel = { id: string; provider: string; name?: string; input?: string[] };
+// Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
+// Canvas only reads fields it displays and leaves unknown fields owned by Codex.
+type Native = Record<string, unknown>;
+type NativeThread = Native & { id: string; cwd: string };
+type NativeItem = Native & { id: string; type: string };
+type NativeEntry = { turnId: string; item: NativeItem; startedAtMs?: number | null; completedAtMs?: number | null };
+type NativeTurn = Native & { id: string; status?: string; error?: unknown; startedAt?: number | null; completedAt?: number | null };
+type NativeModel = Native & { id: string; model?: string; displayName?: string; inputModalities?: unknown[]; supportedReasoningEfforts?: unknown[]; defaultReasoningEffort?: unknown };
+type QueuedSubmission = Native & { id: string; input: unknown[]; clientUserMessageId?: string };
+
+type LocalAssistant = { message: Assistant; blocks: Map<string, number>; textBlocks: Map<string, number>; thinkingBlocks: Map<string, number> };
+type LocalUser = { message: UserMessage; edited?: boolean; displayed: boolean };
 type Run = {
-  session: AgentSession;
+  thread: NativeThread;
   cwd: string;
   view: Omit<Snapshot, 'history'>;
   historyRevision: string;
-  unsubscribe: () => void;
-  runPath?: string;
   disposed: boolean;
+  hydrating: boolean;
+  deferred: CodexNotification[];
+  modelId?: string;
+  provider: string;
+  effort: ThinkingLevel;
+  name?: string;
+  activeTurnId?: string;
+  activeTurns: Set<string>;
+  assistants: Map<string, LocalAssistant>;
+  itemTurns: Map<string, string>;
+  itemTimes: Map<string, number>;
+  seenItems: Set<string>;
+  toolsByItem: Map<string, { name: string; args: unknown; turnId: string }>;
+  localUsers: Map<string, LocalUser>;
+  queued: QueuedSubmission[];
+  queueVersion: number;
+  awaitingQueuedTurn: boolean;
+  queueWaitTimer?: ReturnType<typeof setTimeout>;
+  preventQueueStart: boolean;
+  settling: boolean;
 };
 
-function modelForBrowser(model: NativeModel): Model {
-  return { id: model.id, provider: model.provider, name: model.name ?? model.id, input: model.input };
-}
-function stateForBrowser(session: AgentSession): SessionState {
-  return {
-    ...(session.model ? { model: modelForBrowser(session.model) } : {}),
-    thinkingLevel: session.thinkingLevel,
-    isStreaming: session.isStreaming,
-    isCompacting: session.isCompacting,
-    steeringMode: session.steeringMode,
-    followUpMode: session.followUpMode,
-    ...(session.sessionFile ? { sessionFile: session.sessionFile } : {}),
-    sessionId: session.sessionId,
-    ...(session.sessionName ? { sessionName: session.sessionName } : {}),
-    autoCompactionEnabled: session.autoCompactionEnabled,
-    messageCount: session.messages.length,
-    pendingMessageCount: session.pendingMessageCount,
-  };
-}
+type ToolShape = { name: string; args: unknown; output: string; details: unknown; status?: string; durationMs?: number; isError: boolean };
 
-// Direct AgentSession tool-call starts retain a cumulative partial snapshot.
-// Canvas keeps its delta reducer by dropping that transport-only field here.
-function browserEvent(event: AgentSessionEvent): PiEvent {
-  if (event.type !== 'message_update') return event as PiEvent;
-  const raw = event.assistantMessageEvent as { type: string; partial?: { content?: unknown[] }; contentIndex?: number; [key: string]: unknown };
-  const { partial: _partial, ...update } = raw;
-  if (raw.type === 'toolcall_start') {
-    const call = raw.partial?.content?.[raw.contentIndex ?? -1] as { type?: string; id?: string; name?: string } | undefined;
-    if (call?.type === 'toolCall' && call.id && call.name) Object.assign(update, { id: call.id, toolName: call.name });
-  }
-  return { type: 'message_update', usage: (event.message as Extract<typeof event.message, { role: 'assistant' }>).usage, assistantMessageEvent: update } as PiEvent;
+function record(value: unknown): Native | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Native : undefined;
+}
+function text(value: unknown): string | undefined { return typeof value === 'string' ? value : undefined; }
+function number(value: unknown): number | undefined { return typeof value === 'number' && Number.isFinite(value) ? value : undefined; }
+function array(value: unknown): unknown[] { return Array.isArray(value) ? value : []; }
+function nativeItem(value: unknown): NativeItem | undefined {
+  const item = record(value), id = item && text(item.id), type = item && text(item.type);
+  return item && id && type ? item as NativeItem : undefined;
+}
+function nativeThread(value: unknown): NativeThread {
+  const thread = record(value), id = thread && text(thread.id), cwd = thread && text(thread.cwd);
+  if (!thread || !id || !cwd) throw new Error('Codex returned an invalid conversation.');
+  return thread as NativeThread;
+}
+function nativeTurn(value: unknown): NativeTurn | undefined {
+  const turn = record(value), id = turn && text(turn.id);
+  return turn && id ? turn as NativeTurn : undefined;
+}
+function safeJson(value: unknown): string {
+  try { return JSON.stringify(value, (_key, item) => typeof item === 'bigint' ? item.toString() : item, 2); }
+  catch { return String(value); }
+}
+function asThinking(value: unknown, fallback: ThinkingLevel = 'medium'): ThinkingLevel {
+  return ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(value)) ? value as ThinkingLevel : fallback;
+}
+function statusStop(status: unknown): Assistant['stopReason'] {
+  if (status === 'interrupted') return 'aborted';
+  if (status === 'failed') return 'error';
+  return 'stop';
+}
+function isActiveStatus(status: unknown) { return status === 'inProgress' || status === 'active'; }
+function itemTime(item: Native, fallback = Date.now()) {
+  const value = number(item.startedAtMs) ?? number(item.completedAtMs);
+  return value && value > 0 ? value : fallback;
+}
+function isInside(directory: string, file: string) {
+  const path = relative(directory, file);
+  return path === '' || (!path.startsWith(`..${sep}`) && path !== '..' && !path.startsWith('../') && !path.startsWith('..\\'));
 }
 
 export class Conflict extends Error {}
+
 export class Agent {
   view: Omit<Snapshot, 'history'>;
   private historyRevision: string = randomUUID();
   private active?: Run;
+  private readonly runs = new Map<string, Run>();
   private readonly background = new Map<string, Run>();
   private changing = false;
   private holdingTranscript = false;
   private readonly submitting = new WeakSet<Run>();
   private readonly sessions: Sessions;
   private readonly publish: (event: string, value: unknown) => void;
-  private readonly customTools: ToolDefinition[];
+  private readonly codex: CodexRpc;
+  private readonly attachmentsDir: string;
   private readonly usage: CodexUsageService;
+  private readonly unsubscribeNotification: () => void;
+  private readonly unsubscribeNotice: () => void;
+  private readonly unsubscribeDisconnect: () => void;
+  private models?: Model[];
+  private modelNative = new Map<string, NativeModel>();
+  private modelsLoading?: Promise<Model[]>;
 
-  constructor(sessions: Sessions, publish: (event: string, value: unknown) => void, options: { customTools?: ToolDefinition[] } = {}) {
+  constructor(sessions: Sessions, codex: CodexRpc, publish: (event: string, value: unknown) => void, options: { attachmentsDir: string }) {
     this.sessions = sessions;
+    this.codex = codex;
     this.publish = publish;
-    this.customTools = options.customTools ?? [];
+    this.attachmentsDir = options.attachmentsDir;
     this.view = this.blank(sessions.cwd);
-    this.usage = new CodexUsageService(lines => {
+    this.usage = new CodexUsageService(codex, lines => {
       this.view.usage = lines;
       this.publish('usage', lines);
     });
+    this.unsubscribeNotification = codex.onNotification(notification => this.notification(notification));
+    this.unsubscribeNotice = codex.onNotice(message => this.error(message));
+    this.unsubscribeDisconnect = codex.onDisconnect(error => this.disconnected(error));
   }
 
   private blank(cwd: string): Omit<Snapshot, 'history'> {
@@ -88,7 +142,7 @@ export class Agent {
     return { ...this.view, history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions() };
   }
   private runningSessions() {
-    const active = this.active?.view.transcript.busy && this.active.session.sessionFile ? [this.active.session.sessionFile] : [];
+    const active = this.active?.view.transcript.busy ? [this.active.thread.id] : [];
     return [...new Set([...active, ...this.background.keys()])];
   }
   private publishRuns() { this.publish('runs', this.runningSessions()); }
@@ -100,116 +154,363 @@ export class Agent {
     if (!/^[1-9]\d*$/.test(offset)) throw new Error('Invalid history cursor.');
     return historyPage(this.view.transcript, this.historyRevision, Number(offset));
   }
-  private error(error: unknown) {
-    this.publish('notice', error instanceof Error ? error.message : String(error));
+  private error(error: unknown) { this.publish('notice', error instanceof Error ? error.message : String(error)); }
+  private disconnected(error: Error) {
+    this.error(error);
+    for (const run of this.runs.values()) {
+      if (run.disposed || !run.view.transcript.busy) continue;
+      let endedAssistant = false;
+      for (const assistant of run.assistants.values()) {
+        if (assistant.message.stopReason !== 'pending') continue;
+        assistant.message.stopReason = 'error';
+        assistant.message.errorMessage = error.message;
+        this.dispatch(run, { type: 'message_end', message: assistant.message });
+        endedAssistant = true;
+      }
+      // A transport can disappear after turn/start but before Codex emits its
+      // first item. Leave a visible terminal response rather than an endlessly
+      // blank "Working" state.
+      if (!endedAssistant && run.activeTurnId) {
+        const assistant = this.assistant(run, run.activeTurnId);
+        assistant.message.stopReason = 'error';
+        assistant.message.errorMessage = error.message;
+        this.dispatch(run, { type: 'message_end', message: assistant.message });
+      }
+      run.activeTurns.clear();
+      run.activeTurnId = undefined;
+      this.settle(run);
+    }
   }
-  private applyEventState(run: Run, event: PiEvent) {
-    if (!run.view.state) return;
+
+  private async modelSnapshot(): Promise<Model[]> {
+    if (this.models) return this.models;
+    if (this.modelsLoading) return this.modelsLoading;
+    this.modelsLoading = this.codex.request<{ data?: unknown[]; models?: unknown[] }>('model/list', { limit: 100, includeHidden: false }).then(response => {
+      const models: Model[] = [];
+      this.modelNative.clear();
+      for (const raw of response.data ?? response.models ?? []) {
+        const model = record(raw), id = model && text(model.id);
+        if (!model || !id) continue;
+        const inputs = array(model.inputModalities).filter((value): value is string => typeof value === 'string');
+        const provider = text(model.modelProvider) ?? 'openai';
+        const browser: Model = { id, provider, name: text(model.displayName) ?? text(model.model) ?? id, ...(inputs.length ? { input: inputs } : {}) };
+        models.push(browser);
+        this.modelNative.set(`${provider}:${id}`, model as NativeModel);
+      }
+      this.models = models;
+      return models;
+    }).finally(() => { this.modelsLoading = undefined; });
+    return this.modelsLoading;
+  }
+  private modelFor(run: Run): Model | undefined {
+    if (!run.modelId) return;
+    const exact = this.models?.find(model => model.id === run.modelId && model.provider === run.provider);
+    return exact ?? this.models?.find(model => model.id === run.modelId);
+  }
+  private levelsFor(run: Run): ThinkingLevel[] {
+    const native = run.modelId ? this.modelNative.get(`${run.provider}:${run.modelId}`) ?? [...this.modelNative.values()].find(model => model.id === run.modelId) : undefined;
+    const levels = array(native?.supportedReasoningEfforts).map(option => {
+      if (typeof option === 'string') return option;
+      return text(record(option)?.reasoningEffort);
+    }).filter((value): value is string => !!value).map(value => asThinking(value));
+    return [...new Set(levels.length ? levels : [run.effort])];
+  }
+  private stateForBrowser(run: Run): SessionState {
+    return {
+      ...(this.modelFor(run) ? { model: this.modelFor(run) } : {}),
+      thinkingLevel: run.effort,
+      isStreaming: run.view.transcript.busy,
+      isCompacting: run.view.transcript.activity === 'Compacting context',
+      steeringMode: 'one-at-a-time', followUpMode: 'one-at-a-time',
+      sessionFile: run.thread.id, sessionId: run.thread.id, ...(run.name ? { sessionName: run.name } : {}),
+      autoCompactionEnabled: true, messageCount: run.view.transcript.messages.length,
+      pendingMessageCount: run.queued.length,
+    };
+  }
+  private refreshState(run: Run, shouldPublish = run === this.active) {
+    run.view.state = this.stateForBrowser(run);
+    if (shouldPublish && !this.changing) this.publish('state', run.view.state);
+  }
+  private applyEventState(run: Run, event: CanvasAgentEvent) {
     const state = run.view.state;
+    if (!state) return;
     if (event.type === 'session_info_changed') state.sessionName = event.name;
     if (event.type === 'thinking_level_changed') state.thinkingLevel = event.level;
     if (event.type === 'queue_update') state.pendingMessageCount = event.steering.length + event.followUp.length;
     if (event.type === 'compaction_start') state.isCompacting = true;
     if (event.type === 'compaction_end') state.isCompacting = false;
     state.isStreaming = run.view.transcript.busy;
+    state.messageCount = run.view.transcript.messages.length;
   }
-  private refreshState(run: Run, publish = run === this.active) {
-    run.view.state = stateForBrowser(run.session);
-    if (publish && !this.changing) this.publish('state', run.view.state);
-  }
-  private event(run: Run, native: AgentSessionEvent) {
+  private dispatch(run: Run, event: CanvasAgentEvent) {
     if (run.disposed) return;
-    const event = browserEvent(native);
-    if (event.type === 'agent_start') run.runPath = run.session.sessionFile;
+    // A run can serve many turns. Settlement only guards duplicate completion
+    // for one turn boundary, so a new turn must make it eligible again.
+    if (event.type === 'agent_start') run.settling = false;
     run.view.transcript = reduceTranscript(run.view.transcript, event);
     this.applyEventState(run, event);
-    const isActive = run === this.active;
-    if (isActive && !this.holdingTranscript) this.publish('pi', event);
+    const active = run === this.active;
+    if (active && !this.holdingTranscript) this.publish('agent', event);
     if (event.type === 'agent_start' || event.type === 'agent_settled' || event.type === 'compaction_start') this.publishRuns();
     if (event.type === 'agent_settled') {
-      const path = run.runPath ?? run.session.sessionFile;
-      void this.complete(path).catch(error => this.error(error));
-      run.runPath = undefined;
-      this.refreshState(run, isActive);
-      if (isActive) {
+      void this.complete(run.thread.id).catch(error => this.error(error));
+      this.refreshState(run, active);
+      if (active) {
         void this.usage.refresh();
         this.publish('sessions-changed', null);
-      } else {
-        const backgroundPath = [...this.background.entries()].find(([, value]) => value === run)?.[0];
-        if (backgroundPath) {
-          this.background.delete(backgroundPath);
-          this.publishRuns();
-          void this.disposeRun(run).catch(error => this.error(error));
-          this.publish('sessions-changed', null);
-        }
+      } else if (this.background.get(run.thread.id) === run) {
+        this.background.delete(run.thread.id);
+        this.runs.delete(run.thread.id);
+        this.publishRuns();
+        this.publish('sessions-changed', null);
       }
     }
     if (event.type === 'session_info_changed' || (event.type === 'message_end' && event.message.role === 'user')) this.publish('sessions-changed', null);
   }
-  private async complete(path?: string) {
-    if (!path) return;
-    const next = await this.sessions.metadata.update(m => {
-      const old = m.sessionActivity?.[path];
-      return { ...m, sessionActivity: { ...m.sessionActivity, [path]: { completed: Math.max(Date.now(), (old?.completed ?? 0) + 1), read: old?.read ?? 0 } } };
+  private async complete(path: string) {
+    const next = await this.sessions.metadata.update(metadata => {
+      const old = metadata.sessionActivity?.[path];
+      return { ...metadata, sessionActivity: { ...metadata.sessionActivity, [path]: { completed: Math.max(Date.now(), (old?.completed ?? 0) + 1), read: old?.read ?? 0 } } };
     });
     this.publish('metadata', next);
   }
   async markRead(path: string, completed: number) {
     if (!Number.isSafeInteger(completed) || completed < 1) throw new Error('Invalid completion receipt.');
-    const next = await this.sessions.metadata.update(m => {
-      const old = m.sessionActivity?.[path];
-      if (!old || old.completed !== completed || old.read >= completed) return m;
-      return { ...m, sessionActivity: { ...m.sessionActivity, [path]: { ...old, read: completed } } };
+    const next = await this.sessions.metadata.update(metadata => {
+      const old = metadata.sessionActivity?.[path];
+      if (!old || old.completed !== completed || old.read >= completed) return metadata;
+      return { ...metadata, sessionActivity: { ...metadata.sessionActivity, [path]: { ...old, read: completed } } };
     });
     this.publish('metadata', next);
     return next;
   }
 
-  private async makeRun(cwd: string, manager: SessionManager): Promise<Run> {
-    const agentDir = getAgentDir();
-    const settingsManager = SettingsManager.create(cwd, agentDir);
-    // Canvas deliberately keeps Pi's agent/session/tool SDK, but does not load
-    // arbitrary Pi extensions into this long-lived web-server process.
-    const resourceLoader = new DefaultResourceLoader({ cwd, agentDir, settingsManager, noExtensions: true });
-    await resourceLoader.reload();
-    const { session } = await createAgentSession({ cwd, agentDir, settingsManager, resourceLoader, sessionManager: manager, customTools: this.customTools });
-    const run: Run = { session, cwd, view: this.blank(cwd), historyRevision: randomUUID(), unsubscribe: () => {}, disposed: false };
-    run.unsubscribe = session.subscribe(event => this.event(run, event));
-    this.loadHistory(run);
-    return run;
+  private runFromThread(thread: NativeThread, cwd = thread.cwd, details: Native = {}): Run {
+    const model = text(details.model) ?? text(thread.model);
+    const provider = text(details.modelProvider) ?? text(thread.modelProvider) ?? 'openai';
+    const effort = asThinking(details.reasoningEffort ?? thread.reasoningEffort);
+    const name = text(thread.name);
+    return {
+      thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), disposed: false, hydrating: true, deferred: [],
+      modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), assistants: new Map(), itemTurns: new Map(),
+      itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], queueVersion: 0,
+      awaitingQueuedTurn: false, preventQueueStart: false, settling: false,
+    };
   }
-  private loadHistory(run: Run) {
-    const state = stateForBrowser(run.session);
-    const messages = historyMessages(run.cwd, { sessionId: state.sessionId }, run.session.sessionManager.getEntries(), run.session.sessionManager.getLeafId());
-    const base = emptyTranscript(messages);
-    run.view = { cwd: run.cwd, state, transcript: { ...base, busy: run.session.isStreaming || run.session.isCompacting,
-      activity: run.session.isCompacting ? 'Compacting context' : run.session.isStreaming ? 'Working' : '',
-      ...(run.session.isStreaming || run.session.isCompacting ? { runStartedAt: Date.now() } : {}) }, runningSessions: [] };
-    run.historyRevision = randomUUID();
+  private async makeRun(thread: NativeThread, cwd: string, details: Native = {}): Promise<Run> {
+    await this.modelSnapshot().catch(() => []);
+    const run = this.runFromThread(thread, cwd, details);
+    this.runs.set(thread.id, run);
+    try {
+      await this.hydrate(run);
+      return run;
+    } catch (error) {
+      this.runs.delete(thread.id);
+      throw error;
+    }
   }
+  private async hydrate(run: Run) {
+    const { entries, turns } = await this.loadHistory(run.thread.id);
+    run.view.transcript = await this.transcriptFromHistory(run, entries, turns);
+    const active = turns.find(turn => isActiveStatus(turn.status));
+    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); }
+    if (active || isActiveStatus(record(run.thread.status)?.type)) {
+      run.view.transcript = { ...run.view.transcript, busy: true, activity: 'Working', runStartedAt: Date.now() };
+    }
+    await this.refreshQueue(run).catch(() => {});
+    run.view.state = this.stateForBrowser(run);
+    run.hydrating = false;
+    const deferred = run.deferred.splice(0);
+    for (const notification of deferred) this.handleNotification(run, notification);
+  }
+  private async loadHistory(threadId: string): Promise<{ entries: NativeEntry[]; turns: NativeTurn[] }> {
+    // 0.172 advertises paged item/turn methods, but its local implementation
+    // currently returns method-not-supported for them (and thread/read with
+    // includeTurns delegates to that unavailable endpoint). thread/resume is
+    // the compatible full-history hydration path for this app-server version.
+    // Canvas still pages the browser view itself.
+    let response: { thread?: unknown };
+    try { response = await this.codex.request<{ thread?: unknown }>('thread/resume', { threadId }); }
+    catch (error) {
+      // A newly-created Codex thread has no rollout until its first turn.
+      if (error instanceof Error && /no rollout found/i.test(error.message)) return { entries: [], turns: [] };
+      throw error;
+    }
+    const thread = nativeThread(response.thread);
+    const turns: NativeTurn[] = [];
+    const entries: NativeEntry[] = [];
+    for (const rawTurn of array(thread.turns)) {
+      const turn = nativeTurn(rawTurn);
+      if (!turn) continue;
+      turns.push(turn);
+      for (const rawItem of array(turn.items)) {
+        const item = nativeItem(rawItem);
+        if (!item) continue;
+        entries.push({ turnId: turn.id, item, startedAtMs: number(item.startedAtMs), completedAtMs: number(item.completedAtMs) });
+      }
+    }
+    return { entries, turns };
+  }
+
+  private assistantForHistory(run: Run, messages: Message[], turnId: string, timestamp: number): LocalAssistant {
+    const existing = run.assistants.get(turnId);
+    if (existing) return existing;
+    const message: Assistant = { role: 'assistant', content: [], timestamp, stopReason: 'pending' };
+    const assistant: LocalAssistant = { message, blocks: new Map(), textBlocks: new Map(), thinkingBlocks: new Map() };
+    run.assistants.set(turnId, assistant);
+    messages.push(message);
+    return assistant;
+  }
+  private async transcriptFromHistory(run: Run, entries: NativeEntry[], turns: NativeTurn[]): Promise<Transcript> {
+    const messages: Message[] = [];
+    const tools: Record<string, ToolExecution> = {};
+    const turnStates = new Map(turns.map(turn => [turn.id, turn]));
+    for (const entry of entries) {
+      const { item, turnId } = entry;
+      const timestamp = entry.startedAtMs ?? itemTime(item);
+      run.itemTurns.set(item.id, turnId); run.itemTimes.set(item.id, timestamp); run.seenItems.add(item.id);
+      if (item.type === 'userMessage') {
+        messages.push(await this.userFromItem(run, item, timestamp));
+        continue;
+      }
+      if (item.type === 'contextCompaction') {
+        messages.push({ role: 'compactionSummary', summary: 'Context compacted by Codex.', timestamp, entryId: item.id });
+        continue;
+      }
+      if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
+        const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
+        const thinking = item.type === 'reasoning' ? [...array(item.summary), ...array(item.content)].filter((value): value is string => typeof value === 'string').join('\n\n') : text(item.text) ?? safeJson(item.fragments ?? item);
+        assistant.thinkingBlocks.set(item.id, assistant.message.content.length);
+        assistant.message.content.push({ type: 'thinking', thinking });
+        continue;
+      }
+      const tool = this.toolShape(item);
+      if (tool) {
+        const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
+        const index = assistant.message.content.length;
+        assistant.blocks.set(item.id, index);
+        assistant.message.content.push({ type: 'toolCall', id: item.id, name: tool.name, arguments: tool.args });
+        run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
+        tools[item.id] = { toolName: tool.name, args: tool.args, running: false, result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs };
+        continue;
+      }
+      if (item.type === 'agentMessage') {
+        const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
+        assistant.textBlocks.set(item.id, assistant.message.content.length);
+        assistant.message.content.push({ type: 'text', text: text(item.text) ?? '' });
+      }
+    }
+    for (const [turnId, assistant] of run.assistants) {
+      const turn = turnStates.get(turnId);
+      assistant.message.stopReason = statusStop(turn?.status);
+      if (assistant.message.stopReason === 'error') assistant.message.errorMessage = this.turnError(turn);
+      if (assistant.message.stopReason === 'aborted') assistant.message.errorMessage = this.turnError(turn);
+    }
+    return { messages, tools, argumentText: {}, queued: { steering: [], followUp: [] }, busy: false, activity: '' };
+  }
+  private turnError(turn: NativeTurn | undefined) {
+    const error = turn && record(turn.error);
+    return text(error?.message) ?? (typeof turn?.error === 'string' ? turn.error : undefined);
+  }
+
+  private displayInputs(inputs: unknown[]): DisplayBlock[] {
+    const blocks: DisplayBlock[] = [];
+    for (const raw of inputs) {
+      const input = record(raw), type = text(input?.type);
+      if (type === 'text' && typeof input?.text === 'string') blocks.push({ type: 'text', text: input.text });
+      else if (type === 'image' && typeof input?.url === 'string') {
+        const match = input.url.match(/^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
+        if (match) blocks.push({ type: 'image', mimeType: match[1], data: match[2] });
+        else blocks.push({ type: 'text', text: '[Image attachment]' });
+      } else if (type === 'localImage') blocks.push({ type: 'text', text: `[Image attachment: ${String(input?.path ?? 'local file')}]` });
+      else if (type) blocks.push({ type: 'text', text: `[${type} attachment]` });
+    }
+    return blocks;
+  }
+  private async userFromItem(run: Run, item: NativeItem, timestamp: number): Promise<UserMessage> {
+    const clientId = text(item.clientId);
+    const local = clientId ? run.localUsers.get(clientId) : undefined;
+    if (local) {
+      local.displayed = true;
+      const message = { ...local.message, entryId: item.id, ...(local.edited ? { edited: true } : {}) };
+      return message;
+    }
+    const inputs = array(item.content);
+    const display = this.displayInputs(inputs);
+    // Canvas-created attachments stay in its private data directory. Hydrate those
+    // as real images after restart; do not read arbitrary paths from other sessions.
+    for (let index = 0; index < inputs.length; index++) {
+      const input = record(inputs[index]);
+      if (text(input?.type) !== 'localImage' || typeof input?.path !== 'string' || !isInside(this.attachmentsDir, input.path)) continue;
+      const image = await this.readStoredImage(input.path).catch(() => undefined);
+      if (!image) continue;
+      const placeholder = display.findIndex(block => block.type === 'text' && block.text === `[Image attachment: ${input.path}]`);
+      if (placeholder >= 0) display[placeholder] = image;
+    }
+    const content: UserMessage['content'] = display.length === 1 && display[0].type === 'text' ? display[0].text : display;
+    return { role: 'user', content, timestamp, entryId: item.id };
+  }
+  private async readStoredImage(path: string): Promise<ImageBlock | undefined> {
+    const extension = extname(path).toLowerCase();
+    const mimeType = extension === '.png' ? 'image/png' : extension === '.jpg' || extension === '.jpeg' ? 'image/jpeg' : extension === '.gif' ? 'image/gif' : extension === '.webp' ? 'image/webp' : undefined;
+    if (!mimeType) return;
+    const bytes = await readFile(path);
+    return { type: 'image', mimeType, data: bytes.toString('base64') };
+  }
+
+  private toolShape(item: NativeItem): ToolShape | undefined {
+    const duration = number(item.durationMs);
+    if (item.type === 'commandExecution') {
+      const status = text(item.status);
+      return { name: 'bash', args: { command: text(item.command) ?? '', cwd: text(item.cwd) ?? '' }, output: text(item.aggregatedOutput) ?? '', details: item, status, durationMs: duration, isError: status === 'failed' || status === 'declined' || (number(item.exitCode) ?? 0) !== 0 };
+    }
+    if (item.type === 'fileChange') {
+      const status = text(item.status), changes = array(item.changes);
+      return { name: 'edit', args: { changes }, output: changes.length ? safeJson(changes) : '', details: item, status, durationMs: duration, isError: status === 'failed' || status === 'declined' };
+    }
+    if (item.type === 'mcpToolCall') {
+      const status = text(item.status), server = text(item.server), tool = text(item.tool) ?? 'tool';
+      const output = item.result === undefined || item.result === null ? (item.error === undefined || item.error === null ? '' : safeJson(item.error)) : safeJson(item.result);
+      return { name: server ? `${server}.${tool}` : tool, args: item.arguments ?? {}, output, details: item, status, durationMs: duration, isError: status === 'failed' || item.error !== null && item.error !== undefined };
+    }
+    if (item.type === 'dynamicToolCall') {
+      const status = text(item.status), namespace = text(item.namespace), tool = text(item.tool) ?? 'tool';
+      const output = array(item.contentItems).map(value => {
+        const content = record(value);
+        return text(content?.text) ?? safeJson(value);
+      }).join('\n');
+      return { name: namespace ? `${namespace}.${tool}` : tool, args: item.arguments ?? {}, output, details: item, status, durationMs: duration, isError: status === 'failed' || item.success === false };
+    }
+    if (item.type === 'webSearch') return { name: 'search', args: item, output: safeJson(item), details: item, isError: false };
+    if (item.type === 'imageView') return { name: 'read', args: { path: text(item.path) ?? '' }, output: '', details: item, isError: false };
+    if (item.type === 'functionCallOutput') return { name: text(item.name) ?? 'tool', args: { namespace: text(item.namespace) }, output: typeof item.output === 'string' ? item.output : safeJson(item.output), details: item, isError: false };
+    if (item.type === 'collabAgentToolCall' || item.type === 'subAgentActivity') return { name: text(item.tool) ?? item.type, args: item, output: safeJson(item), details: item, isError: false };
+    // Keep newly introduced Codex work items visible instead of silently
+    // dropping tool activity while the app-server protocol evolves.
+    const status = text(item.status);
+    return { name: item.type, args: item, output: typeof item.output === 'string' ? item.output : safeJson(item), details: item, status, durationMs: duration, isError: status === 'failed' || status === 'declined' || status === 'cancelled' };
+  }
+
   private activate(run: Run) {
     this.active = run;
     this.view = run.view;
     this.historyRevision = run.historyRevision;
-    this.usage.setSession(run.session);
+    this.usage.setActive(true);
   }
   private detachRunning() {
-    const run = this.active, path = run?.session.sessionFile;
-    if (!run || !path || !run.view.transcript.busy) throw new Conflict('The active session is not running.');
-    this.background.set(path, run);
+    const run = this.active;
+    if (!run || !run.view.transcript.busy) throw new Conflict('The active conversation is not running.');
+    this.background.set(run.thread.id, run);
     this.active = undefined;
     this.publishRuns();
   }
   private async disposeRun(run: Run, abort = false) {
     if (run.disposed) return;
     run.disposed = true;
-    try { if (abort || !run.session.isIdle) await run.session.abort(); }
-    catch (error) { if (!abort) throw error; }
-    finally {
-      run.unsubscribe();
-      run.session.dispose();
-      await run.session.modelRuntime.settleCredentialWrites();
-    }
+    this.clearQueuedTurnWait(run);
+    if (abort && run.activeTurnId) await this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: run.activeTurnId }).catch(() => {});
+    this.runs.delete(run.thread.id);
+    this.background.delete(run.thread.id);
   }
   private async retireActive() {
     const run = this.active;
@@ -221,22 +522,22 @@ export class Agent {
     this.publish('snapshot', this.snapshot());
   }
   private async rememberActive() {
-    const path = this.active?.session.sessionFile;
+    const path = this.active?.thread.id;
     if (!path) return;
     const next = await this.sessions.metadata.update(value => ({ ...value, lastSession: path }));
     this.publish('metadata', next);
   }
 
   async open(options: { path?: string; cwd?: string }) {
-    if (this.changing) throw new Conflict('A session change is already in progress.');
+    if (this.changing) throw new Conflict('A conversation change is already in progress.');
     if (this.active && this.submitting.has(this.active)) throw new Conflict('Wait for the submitted prompt to be accepted before switching.');
-    if (options.path && options.path === this.active?.session.sessionFile) return { cwd: this.view.cwd, state: this.view.state };
+    if (options.path && options.path === this.active?.thread.id) return { cwd: this.view.cwd, state: this.view.state };
     this.changing = true; this.holdingTranscript = true;
     try {
       if (options.path) {
         const target = await this.sessions.requireKnown(options.path);
         const cwd = await realpath(expandPath(target.cwd || this.sessions.cwd));
-        if (!(await stat(cwd)).isDirectory()) throw new Error('Session working directory is not a directory.');
+        if (!(await stat(cwd)).isDirectory()) throw new Error('Conversation working directory is not a directory.');
         const existing = this.background.get(target.path);
         if (this.active?.view.transcript.busy) this.detachRunning();
         else await this.retireActive();
@@ -244,7 +545,8 @@ export class Agent {
           this.background.delete(target.path);
           this.activate(existing);
         } else {
-          this.activate(await this.makeRun(cwd, SessionManager.open(target.path, undefined, cwd)));
+          const response = await this.codex.request<{ thread?: unknown }>('thread/resume', { threadId: target.id, excludeTurns: true });
+          this.activate(await this.makeRun(nativeThread(response.thread), cwd, record(response) ?? {}));
         }
       } else {
         const cwd = await realpath(expandPath(options.cwd || this.sessions.cwd));
@@ -252,7 +554,8 @@ export class Agent {
         await this.sessions.rememberDirectory(cwd);
         if (this.active?.view.transcript.busy) this.detachRunning();
         else await this.retireActive();
-        this.activate(await this.makeRun(cwd, SessionManager.create(cwd, this.sessions.configuredDirectory(cwd))));
+        const response = await this.codex.request<{ thread?: unknown }>('thread/start', { cwd });
+        this.activate(await this.makeRun(nativeThread(response.thread), cwd, record(response) ?? {}));
       }
       await this.rememberActive();
       this.publish('sessions-changed', null);
@@ -260,40 +563,87 @@ export class Agent {
     } finally { this.finishChange(); }
   }
 
-  private async submit(run: Run, command: Extract<CanvasCommand, { type: 'prompt' }>) {
+  private async persistImages(images: PromptImage[] | undefined): Promise<{ input: Native[]; display: ImageBlock[] }> {
+    if (!images?.length) return { input: [], display: [] };
+    await mkdir(this.attachmentsDir, { recursive: true, mode: 0o700 });
+    const input: Native[] = [], display: ImageBlock[] = [];
+    for (const image of images) {
+      const extension = image.mimeType === 'image/png' ? '.png' : image.mimeType === 'image/jpeg' ? '.jpg' : image.mimeType === 'image/gif' ? '.gif' : '.webp';
+      const path = resolve(this.attachmentsDir, `${randomUUID()}${extension}`);
+      await writeFile(path, Buffer.from(image.data, 'base64'), { mode: 0o600 });
+      input.push({ type: 'localImage', path });
+      display.push({ type: 'image', mimeType: image.mimeType, data: image.data });
+    }
+    return { input, display };
+  }
+  private async userInput(command: Extract<CanvasCommand, { type: 'prompt' }>): Promise<{ input: Native[]; message: UserMessage }> {
+    const images = await this.persistImages(command.images);
+    const input: Native[] = [];
+    if (command.message) input.push({ type: 'text', text: command.message, text_elements: [] });
+    input.push(...images.input);
+    const display: DisplayBlock[] = [ ...(command.message ? [{ type: 'text' as const, text: command.message }] : []), ...images.display ];
+    const content: UserMessage['content'] = images.display.length ? display : command.message;
+    return { input, message: { role: 'user', content, timestamp: Date.now() } };
+  }
+  private showLocalUser(run: Run, clientId: string) {
+    const local = run.localUsers.get(clientId);
+    if (!local || local.displayed) return;
+    local.displayed = true;
+    this.dispatch(run, { type: 'message_start', message: local.message });
+    this.dispatch(run, { type: 'message_end', message: local.message });
+  }
+  private async submit(run: Run, command: Extract<CanvasCommand, { type: 'prompt' }>, edited = false) {
     this.submitting.add(run);
-    let resolveAccepted!: (value: { disposition: string }) => void;
-    let rejectAccepted!: (reason: unknown) => void;
-    let accepted = false;
-    const acceptedResult = new Promise<{ disposition: string }>((resolve, reject) => { resolveAccepted = resolve; rejectAccepted = reject; });
-    void run.session.prompt(command.message, {
-      ...(command.images?.length ? { images: command.images } : {}),
-      ...(command.streamingBehavior ? { streamingBehavior: command.streamingBehavior } : {}),
-      preflightResult: disposition => {
-        accepted = true;
-        this.submitting.delete(run);
-        resolveAccepted({ disposition });
-      },
-    }).catch(error => {
-      if (!accepted) { this.submitting.delete(run); rejectAccepted(error); }
-      else this.error(error);
-    });
-    return acceptedResult;
+    try {
+      const value = await this.userInput(command);
+      const clientUserMessageId = randomUUID();
+      run.localUsers.set(clientUserMessageId, { message: value.message, edited, displayed: false });
+      const busy = run.view.transcript.busy;
+      if (!busy) {
+        run.preventQueueStart = false;
+        run.awaitingQueuedTurn = false;
+        this.clearQueuedTurnWait(run);
+      }
+      if (busy && command.streamingBehavior === 'followUp') {
+        await this.codex.request('thread/queue/add', { threadId: run.thread.id, input: value.input, clientUserMessageId });
+        // Codex owns advancement of this queue at the turn boundary. Retain
+        // the run through its short idle handoff until turn/started arrives.
+        run.awaitingQueuedTurn = true;
+        await this.refreshQueue(run);
+        return { disposition: 'followUp' };
+      }
+      if (busy) {
+        if (!run.activeTurnId) throw new Conflict('Codex has not reported the active turn yet. Try again in a moment.');
+        const response = await this.codex.request<{ turnId?: string }>('turn/steer', { threadId: run.thread.id, expectedTurnId: run.activeTurnId, input: value.input, clientUserMessageId });
+        run.activeTurnId = response.turnId ?? run.activeTurnId;
+        this.showLocalUser(run, clientUserMessageId);
+        return { disposition: 'steered' };
+      }
+      const response = await this.codex.request<{ turn?: unknown }>('turn/start', { threadId: run.thread.id, input: value.input, clientUserMessageId });
+      const turn = nativeTurn(response.turn);
+      if (turn) { run.activeTurnId = turn.id; run.activeTurns.add(turn.id); }
+      if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
+      this.showLocalUser(run, clientUserMessageId);
+      return { disposition: 'sent' };
+    } finally {
+      this.submitting.delete(run);
+    }
   }
   private async recordContexts(run: Run, message: string) {
-    const additions = inferredContexts(message), path = run.session.sessionFile;
-    if (!path || !additions.length) return;
-    const next = await this.sessions.metadata.update(m => ({ ...m, sessionContexts: {
-      ...m.sessionContexts, [path]: mergeContexts(m.sessionContexts[path], additions),
+    const additions = inferredContexts(message), path = run.thread.id;
+    if (!additions.length) return;
+    const next = await this.sessions.metadata.update(metadata => ({ ...metadata, sessionContexts: {
+      ...metadata.sessionContexts, [path]: mergeContexts(metadata.sessionContexts[path], additions),
     } }));
     this.publish('metadata', next);
   }
+
   async command(sessionId: string, command: CanvasCommand) {
-    if (this.changing) throw new Conflict('Wait for the session change to finish.');
+    if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
     const run = this.active;
-    if (!run || run.disposed) throw new Conflict('Pi is not running. Resume or create a session.');
-    if (run.session.sessionId !== sessionId) throw new Conflict('The active session changed in another tab. Please try again.');
-    if (command.type === 'prompt' && command.images?.length && run.session.model?.input && !run.session.model.input.includes('image')) throw new Conflict('This model does not accept images. Choose an image-capable model first.');
+    if (!run || run.disposed) throw new Conflict('Codex is not running. Resume or create a conversation.');
+    if (run.thread.id !== sessionId) throw new Conflict('The active conversation changed in another tab. Please try again.');
+    if (command.type === 'prompt' && command.images?.length && this.modelFor(run)?.input && !this.modelFor(run)!.input!.includes('image')) throw new Conflict('This model does not accept images. Choose an image-capable model first.');
     if (command.type === 'prompt') {
       if (this.submitting.has(run)) throw new Conflict('A prompt is already being submitted.');
       const result = await this.submit(run, command);
@@ -302,23 +652,29 @@ export class Agent {
     }
     switch (command.type) {
       case 'abort':
-        run.session.clearQueue();
-        await run.session.abort();
+        // Do not let a just-completed turn start one more native follow-up while
+        // the user is stopping the conversation.
+        run.preventQueueStart = true;
+        await this.clearQueue(run);
+        if (run.activeTurnId) await this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: run.activeTurnId });
         return;
       case 'get_available_models':
-        return { models: run.session.modelRuntime.getAvailableSnapshot().map(modelForBrowser) };
+        return { models: await this.modelSnapshot() };
       case 'get_available_thinking_levels':
-        return { levels: run.session.getAvailableThinkingLevels() };
+        await this.modelSnapshot();
+        return { levels: this.levelsFor(run) };
       case 'set_model': {
-        const model = run.session.modelRuntime.getAvailableSnapshot().find(value => value.provider === command.provider && value.id === command.modelId);
+        const model = (await this.modelSnapshot()).find(value => value.provider === command.provider && value.id === command.modelId) ?? (await this.modelSnapshot()).find(value => value.id === command.modelId);
         if (!model) throw new Error(`Model not found: ${command.provider}/${command.modelId}`);
-        await run.session.setModel(model);
+        await this.codex.request('thread/settings/update', { threadId: run.thread.id, model: model.id });
+        run.modelId = model.id; run.provider = model.provider;
         this.refreshState(run);
-        void this.usage.refresh();
-        return modelForBrowser(model);
+        return model;
       }
       case 'set_thinking_level':
-        run.session.setThinkingLevel(command.level);
+        await this.codex.request('thread/settings/update', { threadId: run.thread.id, effort: command.level });
+        run.effort = command.level;
+        this.dispatch(run, { type: 'thinking_level_changed', level: command.level });
         this.refreshState(run);
         return;
       default:
@@ -326,85 +682,377 @@ export class Agent {
     }
   }
 
+  private async refreshQueue(run: Run): Promise<QueuedSubmission[]> {
+    // Queue-change notifications may arrive faster than list responses. Only
+    // apply the newest snapshot so an older response cannot resurrect a
+    // follow-up that Codex has already started or removed.
+    const version = ++run.queueVersion;
+    const submissions: QueuedSubmission[] = [];
+    let cursor: unknown = null;
+    for (let pages = 0; ; pages++) {
+      if (pages > 1000) throw new Error('Codex returned too many pending follow-ups.');
+      const response = await this.codex.request<{ data?: unknown[]; nextCursor?: unknown }>('thread/queue/list', { threadId: run.thread.id, cursor });
+      for (const raw of response.data ?? []) {
+        const value = record(raw), id = value && text(value.id);
+        if (value && id) submissions.push(value as QueuedSubmission);
+      }
+      cursor = response.nextCursor;
+      if (!cursor) break;
+    }
+    if (run.disposed || version !== run.queueVersion) return run.queued;
+    run.queued = submissions;
+    const followUp = submissions.map(submission => this.inputText(array(submission.input)));
+    this.dispatch(run, { type: 'queue_update', steering: [], followUp });
+    this.refreshState(run);
+    return submissions;
+  }
+  private inputText(input: unknown[]) {
+    return this.displayInputs(input).map(block => block.type === 'text' ? block.text : '[Image attachment]').join('\n').trim();
+  }
+  private async clearQueue(run: Run): Promise<QueuedSubmission[]> {
+    this.clearQueuedTurnWait(run);
+    run.awaitingQueuedTurn = false;
+    const submissions = await this.refreshQueue(run).catch(() => [...run.queued]);
+    // An idle handoff can start a submission between list and delete. Treat a
+    // missing native entry as already started, not as an abort failure; the
+    // turn/started handler interrupts that race when stopping.
+    const removed = (await Promise.all(submissions.map(async submission => {
+      try {
+        await this.codex.request('thread/queue/delete', { threadId: run.thread.id, queuedSubmissionId: submission.id });
+        return submission;
+      } catch { return undefined; }
+    }))).filter((submission): submission is QueuedSubmission => !!submission);
+    run.queueVersion++;
+    run.queued = [];
+    this.dispatch(run, { type: 'queue_update', steering: [], followUp: [] });
+    this.refreshState(run);
+    return removed;
+  }
   async dequeue(sessionId: string) {
-    if (this.changing) throw new Conflict('Wait for the session change to finish.');
+    if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
     const run = this.active;
-    if (!run || run.session.sessionId !== sessionId) throw new Conflict('The active session changed in another tab. Please try again.');
-    const cleared = run.session.clearQueue();
-    return { message: [...cleared.steering, ...cleared.followUp].join('\n\n') };
+    if (!run || run.thread.id !== sessionId) throw new Conflict('The active conversation changed in another tab. Please try again.');
+    const removed = await this.clearQueue(run);
+    const message = removed.map(submission => this.inputText(array(submission.input))).filter(Boolean).join('\n\n');
+    return { message };
   }
 
   async rewrite(sessionId: string, revision: string, position: number, replacement: string) {
     const run = this.active;
-    if (this.changing || run?.view.transcript.busy || run?.session.isCompacting || (run && this.submitting.has(run))) throw new Conflict('Finish or interrupt the current response before rewriting a message.');
-    if (!run || run.session.sessionId !== sessionId || revision !== this.historyRevision) throw new Conflict('The conversation changed. Reopen it before rewriting.');
+    if (this.changing || run?.view.transcript.busy || (run && this.submitting.has(run))) throw new Conflict('Finish or interrupt the current response before rewriting a message.');
+    if (!run || run.thread.id !== sessionId || revision !== this.historyRevision) throw new Conflict('The conversation changed. Reopen it before rewriting.');
     if (!Number.isSafeInteger(position) || position < 0 || typeof replacement !== 'string' || !replacement.trim() || replacement.length > 1024 * 1024) throw new Error('Invalid message replacement.');
     const expected = visibleMessages(this.view.transcript.messages)[position];
     if (!expected) throw new Error('Message no longer exists.');
     if (expected.role !== 'user') throw new Error('Only your messages can be rewritten.');
-    const sourcePath = run.session.sessionFile, cwd = run.cwd, oldName = run.session.sessionName;
-    if (!sourcePath) throw new Error('This session has not been saved yet. Send a message before editing it.');
+    if (!expected.entryId) throw new Conflict('This message is not saved yet. Wait for Codex before rewriting it.');
+    const sourcePath = run.thread.id, cwd = run.cwd, oldName = run.name;
+    const turnId = run.itemTurns.get(expected.entryId);
+    if (!turnId) throw new Conflict('The source message is not available for branching. Reopen the conversation and try again.');
     this.changing = true; this.holdingTranscript = true;
     try {
-      // Branch a fresh manager, never the active runtime's manager. Native
-      // createBranchedSession mutates its receiver, and a failed replacement
-      // must leave the currently visible session intact.
-      const sourceManager = SessionManager.open(sourcePath, run.session.sessionManager.getSessionDir(), cwd);
-      const messages = historyMessages(cwd, { sessionId: run.session.sessionId }, sourceManager.getEntries(), sourceManager.getLeafId());
-      const selected = visibleMessages(messages)[position];
-      if (!selected || selected.role !== 'user' || selected.timestamp !== expected.timestamp || !selected.entryId) throw new Conflict('The conversation changed. Reopen it before rewriting.');
-      const entry = sourceManager.getEntry(selected.entryId);
-      if (!entry || entry.type !== 'message' || entry.message.role !== 'user') throw new Error('This message is not saved yet.');
-      let branchManager: SessionManager;
-      if (entry.parentId) {
-        const branch = sourceManager.createBranchedSession(entry.parentId);
-        if (!branch) throw new Error('Failed to create an edited branch.');
-        // This can defer writing an empty prefix, so retain the manager with
-        // its in-memory parentSession header until the replacement persists.
-        branchManager = sourceManager;
-      } else {
-        branchManager = SessionManager.create(cwd, sourceManager.getSessionDir());
-        branchManager.newSession({ parentSession: sourcePath });
-      }
+      const response = await this.codex.request<{ thread?: unknown }>('thread/fork', { threadId: sourcePath, beforeTurnId: turnId, excludeTurns: true });
+      const fork = nativeThread(response.thread);
+      // Hydrate the branch before retiring the source so a transient resume
+      // failure leaves the original conversation usable.
+      const branch = await this.makeRun(fork, cwd, record(response) ?? {});
       await this.retireActive();
-      const branch = await this.makeRun(cwd, branchManager);
       this.activate(branch);
-      branch.session.setSessionName(`${oldName || 'Conversation'} · edited`);
+      const name = `${oldName || 'Conversation'} · edited`;
+      await this.codex.request('thread/name/set', { threadId: branch.thread.id, name });
+      branch.name = name;
       this.refreshState(branch, false);
-      // The browser must see the new branch before its first streamed delta.
       this.holdingTranscript = false;
       this.publish('snapshot', this.snapshot());
-      const images = typeof selected.content === 'string' ? [] : selected.content.filter(block => block.type === 'image');
-      await this.submit(branch, { type: 'prompt', message: replacement, ...(images.length ? { images } : {}) });
+      const images = typeof expected.content === 'string' ? [] : expected.content.filter((block): block is ImageBlock => block.type === 'image').map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data }));
+      await this.submit(branch, { type: 'prompt', message: replacement, ...(images.length ? { images } : {}) }, true);
       await this.recordContexts(branch, replacement);
-      const path = branch.session.sessionFile;
-      if (path) {
-        const next = await this.sessions.metadata.update(m => ({ ...m, sessionGroups: { ...m.sessionGroups, [path]: m.sessionGroups[sourcePath] ?? UNSORTED } }));
-        this.publish('metadata', next);
-      }
+      const next = await this.sessions.metadata.update(metadata => ({ ...metadata, sessionGroups: { ...metadata.sessionGroups, [branch.thread.id]: metadata.sessionGroups[sourcePath] ?? UNSORTED } }));
+      this.publish('metadata', next);
       this.publish('sessions-changed', null);
       return { cwd: this.view.cwd, state: this.view.state };
     } finally { this.finishChange(); }
   }
 
   async rename(path: string, name: string) {
-    if (this.changing) throw new Conflict('Wait for the session change to finish.');
-    if (!name.trim()) throw new Error('Session name cannot be empty.');
-    const active = this.active;
-    if (active?.session.sessionFile === path) {
-      active.session.setSessionName(name);
-      this.refreshState(active);
-    } else {
-      await this.sessions.requireKnown(path);
-      SessionManager.open(path).appendSessionInfo(name);
+    if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
+    if (!name.trim()) throw new Error('Conversation name cannot be empty.');
+    await this.sessions.requireKnown(path);
+    await this.codex.request('thread/name/set', { threadId: path, name: name.trim() });
+    const run = this.runs.get(path);
+    if (run) {
+      run.name = name.trim();
+      this.dispatch(run, { type: 'session_info_changed', name: run.name });
+      this.refreshState(run);
     }
     this.publish('sessions-changed', null);
   }
 
+  private notification(notification: CodexNotification) {
+    const threadId = text(notification.params.threadId);
+    if (!threadId) return;
+    const run = this.runs.get(threadId);
+    if (!run) {
+      if (notification.method.startsWith('thread/')) this.publish('sessions-changed', null);
+      return;
+    }
+    if (run.hydrating) { run.deferred.push(notification); return; }
+    this.handleNotification(run, notification);
+  }
+  private handleNotification(run: Run, notification: CodexNotification) {
+    const params = notification.params;
+    switch (notification.method) {
+      case 'thread/name/updated': {
+        const name = text(params.threadName) ?? '';
+        run.name = name || undefined;
+        this.dispatch(run, { type: 'session_info_changed', name });
+        this.refreshState(run);
+        break;
+      }
+      case 'thread/settings/updated': {
+        const settings = record(params.threadSettings);
+        run.modelId = text(settings?.model) ?? run.modelId;
+        run.provider = text(settings?.modelProvider) ?? run.provider;
+        run.effort = asThinking(settings?.effort, run.effort);
+        this.refreshState(run);
+        break;
+      }
+      case 'thread/queue/changed': void this.refreshQueue(run).catch(error => this.error(error)); break;
+      case 'thread/compacted':
+        if (run.view.transcript.activity !== 'Compacting context') this.dispatch(run, { type: 'compaction_start' });
+        break;
+      case 'turn/started': {
+        const turn = nativeTurn(params.turn);
+        if (turn) {
+          this.clearQueuedTurnWait(run);
+          run.awaitingQueuedTurn = false;
+          run.activeTurnId = turn.id;
+          run.activeTurns.add(turn.id);
+        }
+        if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
+        // A native follow-up can cross the stop boundary just as Codex starts
+        // it. Interrupt that newly reported turn too; otherwise a stop could
+        // leave one last follow-up running after its queue entry disappeared.
+        if (turn && run.preventQueueStart) void this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: turn.id }).catch(() => { /* It may already have completed. */ });
+        break;
+      }
+      case 'item/started': this.itemStarted(run, params); break;
+      case 'item/completed': this.itemCompleted(run, params); break;
+      case 'item/agentMessage/delta': this.agentDelta(run, params); break;
+      case 'item/reasoning/textDelta':
+      case 'item/reasoning/summaryTextDelta':
+      case 'item/plan/delta': this.reasoningDelta(run, params); break;
+      case 'item/commandExecution/outputDelta':
+      case 'item/fileChange/outputDelta':
+      case 'item/mcpToolCall/progress': this.toolDelta(run, params); break;
+      case 'item/fileChange/patchUpdated': this.fileChangePatch(run, params); break;
+      case 'turn/completed': this.turnCompleted(run, params); break;
+      case 'thread/deleted':
+        if (run === this.active) this.error('This Codex conversation was deleted.');
+        break;
+    }
+  }
+  private turnId(params: Native) { return text(params.turnId) ?? nativeTurn(params.turn)?.id; }
+  private assistant(run: Run, turnId: string, timestamp = Date.now()): LocalAssistant {
+    const existing = run.assistants.get(turnId);
+    if (existing) return existing;
+    const message: Assistant = { role: 'assistant', content: [], timestamp, stopReason: 'pending' };
+    const local: LocalAssistant = { message, blocks: new Map(), textBlocks: new Map(), thinkingBlocks: new Map() };
+    run.assistants.set(turnId, local);
+    this.dispatch(run, { type: 'message_start', message });
+    return local;
+  }
+  private itemStarted(run: Run, params: Native) {
+    const item = nativeItem(params.item), turnId = this.turnId(params);
+    if (!item || !turnId) return;
+    run.itemTurns.set(item.id, turnId); run.itemTimes.set(item.id, number(params.startedAtMs) ?? itemTime(item));
+    if (run.seenItems.has(item.id)) return;
+    run.seenItems.add(item.id);
+    if (item.type === 'userMessage') {
+      const clientId = text(item.clientId), local = clientId ? run.localUsers.get(clientId) : undefined;
+      if (local) {
+        const message = { ...local.message, entryId: item.id, ...(local.edited ? { edited: true } : {}) };
+        if (local.displayed) this.dispatch(run, { type: 'message_end', message });
+        else { local.displayed = true; this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message }); }
+      } else {
+        const display = this.displayInputs(array(item.content));
+        const content: UserMessage['content'] = display.length === 1 && display[0].type === 'text' ? display[0].text : display;
+        const message: UserMessage = { role: 'user', content, timestamp: run.itemTimes.get(item.id) ?? Date.now(), entryId: item.id };
+        this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message });
+      }
+      return;
+    }
+    if (item.type === 'contextCompaction') { this.dispatch(run, { type: 'compaction_start' }); return; }
+    if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
+      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+      const index = assistant.message.content.length;
+      assistant.thinkingBlocks.set(item.id, index);
+      assistant.message.content.push({ type: 'thinking', thinking: '' });
+      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: index } });
+      return;
+    }
+    if (item.type === 'agentMessage') {
+      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+      const index = assistant.message.content.length;
+      assistant.textBlocks.set(item.id, index);
+      assistant.message.content.push({ type: 'text', text: '' });
+      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: index } });
+      return;
+    }
+    const tool = this.toolShape(item);
+    if (!tool) return;
+    const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+    const index = assistant.message.content.length;
+    const call: ToolCallBlock = { type: 'toolCall', id: item.id, name: tool.name, arguments: tool.args };
+    assistant.blocks.set(item.id, index); assistant.message.content.push(call);
+    run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
+    this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: index, id: item.id, toolName: tool.name } });
+    this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', contentIndex: index, toolCall: call } });
+    this.dispatch(run, { type: 'tool_execution_start', toolCallId: item.id, toolName: tool.name, args: tool.args });
+  }
+  private itemCompleted(run: Run, params: Native) {
+    const item = nativeItem(params.item), turnId = this.turnId(params);
+    if (!item || !turnId) return;
+    run.itemTurns.set(item.id, turnId);
+    if (!run.seenItems.has(item.id)) this.itemStarted(run, { ...params, item, startedAtMs: params.completedAtMs });
+    if (item.type === 'contextCompaction') {
+      this.dispatch(run, { type: 'compaction_end' });
+      return;
+    }
+    if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
+      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+      const index = assistant.thinkingBlocks.get(item.id) ?? 0;
+      const content = item.type === 'reasoning' ? [...array(item.summary), ...array(item.content)].filter((value): value is string => typeof value === 'string').join('\n\n') : text(item.text) ?? safeJson(item.fragments ?? item);
+      assistant.message.content[index] = { type: 'thinking', thinking: content };
+      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: index, content } });
+      return;
+    }
+    if (item.type === 'agentMessage') {
+      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+      const index = assistant.textBlocks.get(item.id) ?? 0;
+      const content = text(item.text) ?? '';
+      assistant.message.content[index] = { type: 'text', text: content };
+      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: index, content } });
+      return;
+    }
+    const tool = this.toolShape(item);
+    if (!tool) return;
+    const remembered = run.toolsByItem.get(item.id) ?? { name: tool.name, args: tool.args, turnId };
+    this.dispatch(run, {
+      type: 'tool_execution_end', toolCallId: item.id, toolName: remembered.name, args: remembered.args,
+      result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
+    });
+  }
+  private agentDelta(run: Run, params: Native) {
+    const turnId = this.turnId(params), itemId = text(params.itemId), delta = text(params.delta);
+    if (!turnId || !itemId || delta === undefined) return;
+    const assistant = this.assistant(run, turnId);
+    let index = assistant.textBlocks.get(itemId);
+    if (index === undefined) {
+      index = assistant.message.content.length; assistant.textBlocks.set(itemId, index); assistant.message.content.push({ type: 'text', text: '' });
+      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: index } });
+    }
+    const old = assistant.message.content[index];
+    assistant.message.content[index] = { type: 'text', text: (old?.type === 'text' ? old.text : '') + delta };
+    this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: index, delta } });
+  }
+  private reasoningDelta(run: Run, params: Native) {
+    const turnId = this.turnId(params), itemId = text(params.itemId), delta = text(params.delta);
+    if (!turnId || !itemId || delta === undefined) return;
+    const assistant = this.assistant(run, turnId);
+    let index = assistant.thinkingBlocks.get(itemId);
+    if (index === undefined) {
+      index = assistant.message.content.length; assistant.thinkingBlocks.set(itemId, index); assistant.message.content.push({ type: 'thinking', thinking: '' });
+      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: index } });
+    }
+    const old = assistant.message.content[index];
+    assistant.message.content[index] = { type: 'thinking', thinking: (old?.type === 'thinking' ? old.thinking : '') + delta };
+    this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: index, delta } });
+  }
+  private toolDelta(run: Run, params: Native) {
+    const itemId = text(params.itemId), delta = text(params.delta) ?? text(params.message);
+    if (!itemId || delta === undefined) return;
+    const tool = run.toolsByItem.get(itemId);
+    if (!tool) return;
+    const current = run.view.transcript.tools[itemId]?.result?.content.filter((block): block is TextBlock => block.type === 'text').map(block => block.text).join('') ?? '';
+    this.dispatch(run, { type: 'tool_execution_update', toolCallId: itemId, toolName: tool.name, args: tool.args, partialResult: { content: [{ type: 'text', text: current + delta }] } });
+  }
+  private fileChangePatch(run: Run, params: Native) {
+    const itemId = text(params.itemId);
+    if (!itemId) return;
+    const tool = run.toolsByItem.get(itemId);
+    if (!tool) return;
+    const changes = array(params.changes);
+    this.dispatch(run, {
+      type: 'tool_execution_update', toolCallId: itemId, toolName: tool.name, args: { changes },
+      partialResult: { content: [{ type: 'text', text: safeJson(changes) }], details: { changes } },
+    });
+  }
+  private turnCompleted(run: Run, params: Native) {
+    const turn = nativeTurn(params.turn);
+    if (!turn) return;
+    run.activeTurns.delete(turn.id);
+    if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
+    const assistant = run.assistants.get(turn.id);
+    if (assistant) {
+      assistant.message.stopReason = statusStop(turn.status);
+      const error = this.turnError(turn);
+      if (error) assistant.message.errorMessage = error;
+      this.dispatch(run, { type: 'message_end', message: assistant.message });
+    }
+    if (!run.activeTurns.size) void this.continueOrSettle(run, turn.status === 'interrupted');
+  }
+  private settle(run: Run, aborted = false) {
+    if (run.settling || run.disposed || !run.view.transcript.busy) return;
+    run.settling = true;
+    this.dispatch(run, { type: 'agent_settled', aborted });
+  }
+  private clearQueuedTurnWait(run: Run) {
+    if (run.queueWaitTimer) clearTimeout(run.queueWaitTimer);
+    run.queueWaitTimer = undefined;
+  }
+  private async continueOrSettle(run: Run, aborted: boolean) {
+    if (run.disposed || run.activeTurns.size) return;
+    // Queue changes can race turn/completed. Codex advances accepted
+    // submissions itself, so wait for its next turn/started notification
+    // rather than starting a duplicate turn from Canvas.
+    await this.refreshQueue(run).catch(error => this.error(error));
+    if (run.disposed || run.activeTurns.size) return;
+    if (aborted || run.preventQueueStart) {
+      run.awaitingQueuedTurn = false;
+      this.clearQueuedTurnWait(run);
+      this.settle(run, aborted);
+      return;
+    }
+    if (!run.awaitingQueuedTurn && !run.queued.length) {
+      this.settle(run);
+      return;
+    }
+    run.awaitingQueuedTurn = true;
+    this.clearQueuedTurnWait(run);
+    run.queueWaitTimer = setTimeout(() => { void this.queueStartTimedOut(run); }, 15_000);
+    run.queueWaitTimer.unref();
+  }
+  private async queueStartTimedOut(run: Run) {
+    run.queueWaitTimer = undefined;
+    if (run.disposed || run.activeTurns.size || run.preventQueueStart) return;
+    await this.refreshQueue(run).catch(error => this.error(error));
+    if (run.disposed || run.activeTurns.size) return;
+    // Keep any unstarted native submission visible so the user can restore it;
+    // Canvas must not silently re-submit or duplicate it.
+    run.awaitingQueuedTurn = false;
+    this.settle(run);
+  }
+
   async stop() {
     this.usage.stop();
+    this.unsubscribeNotification(); this.unsubscribeNotice(); this.unsubscribeDisconnect();
     const runs = [...new Set([this.active, ...this.background.values()].filter((run): run is Run => !!run))];
-    this.active = undefined; this.background.clear();
-    await Promise.all(runs.map(run => this.disposeRun(run, true).catch(error => this.error(error))));
+    this.active = undefined; this.background.clear(); this.runs.clear();
+    await Promise.all(runs.map(async run => {
+      run.disposed = true;
+      this.clearQueuedTurnWait(run);
+      if (run.activeTurnId) await this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: run.activeTurnId }).catch(error => this.error(error));
+    }));
   }
 }

@@ -8,7 +8,7 @@ import { testPng as png } from './image.ts';
 const assistant: Assistant = { role: 'assistant', content: [], timestamp: 2, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
 
 test('annotations-only prompts are real native text; empty prompts without annotations stay invalid', () => {
-  const note = { quote: 'A quoted <script> & a sentence.', comment: 'Please explain this.', source: 'Pi message · 5' };
+  const note = { quote: 'A quoted <script> & a sentence.', comment: 'Please explain this.', source: 'Codex message · 5' };
   const command = promptInput({ message: '', annotations: [note] });
   assert.equal(command.type, 'prompt');
   assert(command.message.includes(note.comment)); assert(command.message.includes(JSON.stringify(note.quote)));

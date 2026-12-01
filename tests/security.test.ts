@@ -4,11 +4,12 @@ import { request as httpRequest } from 'node:http';
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createCanvasServer, controlCommand, launchPort, sameSecret } from '../server/index.ts';
+import { FakeCodex } from './fake-codex.ts';
 
 test('all agent APIs require launch authentication and same-origin mutation headers', async t => {
   await mkdir(resolve('.cache'), { recursive: true });
   const directory = await mkdtemp(resolve('.cache/security-'));
-  const app = await createCanvasServer({ port: 0, cwd: directory, dataDir: 'canvas-ui' });
+  const app = await createCanvasServer({ port: 0, cwd: directory, dataDir: 'canvas-ui', codex: new FakeCodex() });
   assert.equal(app.metadata.path, resolve(directory, 'canvas-ui', 'ui.json'));
   t.after(async () => { await app.close(); await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
   const post = (path: string, headers: Record<string, string>, input = {}) => fetch(app.url + path, {

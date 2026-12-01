@@ -7,7 +7,7 @@ export function ToolOutput({ content }: { content: unknown }) {
   if (!Array.isArray(content)) return null;
   return content.map((block, index) => {
     if (block?.type === 'text') return <pre className="tool-output" key={index}>{block.text}</pre>;
-    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <img key={index} className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Pi attachment" loading="lazy" decoding="async" />;
+    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <img key={index} className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" loading="lazy" decoding="async" />;
     return null;
   });
 }
@@ -55,13 +55,13 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
       </>}>
       {() => <div className="tool-body">
         <div className="tool-section-label">{name} · Arguments</div>
-        {missingArguments ? <p className="tool-history-note">Arguments not retained by Pi{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p> : <pre className="tool-arguments" data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|arguments` : undefined}>{raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(actual, null, 2)}</pre>}
+        {missingArguments ? <p className="tool-history-note">Arguments not retained by Codex{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p> : <pre className="tool-arguments" data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|arguments` : undefined}>{raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(actual, null, 2)}</pre>}
         {execution?.result && <>
           <div className="tool-section-label">{execution.result.edited ? 'Edited output' : execution.running && busy ? 'Live output' : 'Output'}</div>
           <div data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|output` : undefined}><ToolOutput content={execution.result.content} /></div>
           {!execution.result.content.length && <p className="tool-empty-output">No output</p>}
         </>}
-        {!execution?.result && execution?.record && <div className="tool-history-note"><p>Pi retained only this nested call’s metadata, not its full output.</p>{execution.record.error && <pre data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|error` : undefined}>{execution.record.error}</pre>}</div>}
+        {!execution?.result && execution?.record && <div className="tool-history-note"><p>Codex retained only this nested call’s metadata, not its full output.</p>{execution.record.error && <pre data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|error` : undefined}>{execution.record.error}</pre>}</div>}
         {execution?.result?.details !== undefined && <Disclosure className="tool-details" summary={<><span>Result details</span><span className="disclosure-chevron"><Icon name="chevron" size={11} /></span></>} onInspect={onInspect}>{() => <pre>{JSON.stringify(execution.result!.details, null, 2)}</pre>}</Disclosure>}
         {children.length > 0 && <div className="nested-tools">{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} activeId={activeId} visible={showAll || activeId === childId || !!activeId?.startsWith(childId + '/')} showAll={showAll} onInspect={onInspect} />)}</div>}
       </div>}

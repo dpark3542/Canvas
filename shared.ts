@@ -1,12 +1,55 @@
-import type { JsonAgentSessionEvent, SessionInfo } from '@earendil-works/pi-coding-agent';
-import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
+/** Browser-facing conversation types. They are intentionally Canvas-owned rather
+ * than mirroring a particular agent SDK's wire format. */
+export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
-export type PiEvent = JsonAgentSessionEvent;
-export type Message = Extract<PiEvent, { type: 'message_end' }>['message'] & { entryId?: string; edited?: boolean };
-export type Assistant = Extract<Message, { role: 'assistant' }>;
-export type Block = Assistant['content'][number];
-export type ToolResult = Extract<Message, { role: 'toolResult' }>;
-// Model definitions can contain provider headers. Only these display fields cross HTTP.
+export type TextBlock = { type: 'text'; text: string };
+export type ImageBlock = { type: 'image'; mimeType: string; data: string };
+export type ThinkingBlock = { type: 'thinking'; thinking: string };
+export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; arguments: unknown };
+export type Block = TextBlock | ThinkingBlock | ToolCallBlock;
+export type DisplayBlock = TextBlock | ImageBlock;
+
+export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; timestamp: number; entryId?: string; edited?: boolean };
+export type Assistant = { role: 'assistant'; content: Block[]; timestamp: number; stopReason: 'pending' | 'stop' | 'aborted' | 'error' | 'toolUse'; usage?: unknown; errorMessage?: string; entryId?: string; edited?: boolean; api?: string; provider?: string; model?: string };
+export type NestedToolCall = { id: string; name: string; arguments?: unknown; status?: 'ok' | 'error' | 'unfinished'; durationMs?: number; error?: string; argumentsBytes?: number };
+export type ToolResult = {
+  role: 'toolResult'; toolCallId: string; toolName: string; content: DisplayBlock[]; details?: unknown; isError?: boolean; durationMs?: number;
+  nestedCalls?: { calls: NestedToolCall[]; complete?: boolean }; timestamp: number; entryId?: string; edited?: boolean;
+};
+export type BashExecutionMessage = { role: 'bashExecution'; command: string; output: string; exitCode?: number; cancelled?: boolean; timestamp: number; entryId?: string; edited?: boolean };
+export type SummaryMessage = { role: 'branchSummary' | 'compactionSummary'; summary: string; timestamp: number; entryId?: string; edited?: boolean };
+export type SystemMessage = { role: 'system'; content: string; timestamp: number; entryId?: string; edited?: boolean };
+export type CustomMessage = { role: 'custom'; content: string | DisplayBlock[]; display?: boolean; customType?: string; timestamp: number; entryId?: string; edited?: boolean };
+export type Message = UserMessage | Assistant | ToolResult | BashExecutionMessage | SummaryMessage | SystemMessage | CustomMessage;
+
+export type CanvasAgentEvent =
+  | { type: 'agent_start' }
+  | { type: 'agent_end'; messages?: Message[]; willRetry?: boolean }
+  | { type: 'agent_settled'; aborted?: boolean }
+  | { type: 'compaction_start' }
+  | { type: 'compaction_end'; errorMessage?: string }
+  | { type: 'auto_retry_start'; attempt: number; maxAttempts: number; delayMs?: number; errorMessage?: string }
+  | { type: 'queue_update'; steering: string[]; followUp: string[] }
+  | { type: 'message_start'; message: Message }
+  | { type: 'message_end'; message: Message }
+  | { type: 'message_update'; usage?: unknown; assistantMessageEvent: AssistantMessageEvent }
+  | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown; parentToolCallId?: string }
+  | { type: 'tool_execution_update'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; partialResult: Pick<ToolResult, 'content' | 'details'> }
+  | { type: 'tool_execution_end'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; result: Pick<ToolResult, 'content' | 'details'>; isError: boolean; durationMs?: number }
+  | { type: 'session_info_changed'; name: string }
+  | { type: 'thinking_level_changed'; level: ThinkingLevel };
+
+export type AssistantMessageEvent =
+  | { type: 'text_start'; contentIndex: number }
+  | { type: 'thinking_start'; contentIndex: number }
+  | { type: 'text_delta'; contentIndex: number; delta: string }
+  | { type: 'thinking_delta'; contentIndex: number; delta: string }
+  | { type: 'text_end'; contentIndex: number; content: string }
+  | { type: 'thinking_end'; contentIndex: number; content: string }
+  | { type: 'toolcall_start'; contentIndex: number; id: string; toolName: string }
+  | { type: 'toolcall_delta'; contentIndex: number; delta: string }
+  | { type: 'toolcall_end'; contentIndex: number; toolCall: ToolCallBlock };
+
 export type Model = { id: string; provider: string; name: string; input?: string[] };
 export type SessionState = {
   model?: Model; thinkingLevel: ThinkingLevel; isStreaming: boolean; isCompacting: boolean;
@@ -14,53 +57,34 @@ export type SessionState = {
   sessionFile?: string; sessionId: string; sessionName?: string; autoCompactionEnabled: boolean;
   messageCount: number; pendingMessageCount: number;
 };
-export type SessionItem = Omit<SessionInfo, 'created' | 'modified' | 'allMessagesText'> & {
-  created: string; modified: string;
+export type SessionItem = {
+  path: string; id: string; cwd: string; name?: string; parentSessionPath?: string;
+  created: string; modified: string; messageCount: number; firstMessage: string;
 };
 export type Folder = { id: string; name: string; collapsed: boolean; parentId?: string };
 export type SessionActivity = { completed: number; read: number };
 export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumption'; text: string };
 export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram'; label: string; updated: number };
 export type Preferences = {
-  // Keep the v1 storage keys so existing folder assignments need no migration.
-  groups: Folder[];
-  sessionGroups: Record<string, string>;
-  sidebarCollapsed: boolean;
-  sidebarWidth?: number;
-  ungroupedCollapsed: boolean;
+  groups: Folder[]; sessionGroups: Record<string, string>; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean;
 };
 export type Metadata = Preferences & {
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;
-  sessionContexts: Record<string, ContextItem[]>;
-  sessionBookmarks: Record<string, Bookmark[]>;
+  sessionContexts: Record<string, ContextItem[]>; sessionBookmarks: Record<string, Bookmark[]>;
 };
 export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };
-  isError?: boolean; durationMs?: number; parentToolCallId?: string;
-  record?: NonNullable<ToolResult['nestedCalls']>['calls'][number];
+  isError?: boolean; durationMs?: number; parentToolCallId?: string; record?: NestedToolCall;
 };
 export type QueuedMessages = { steering: string[]; followUp: string[] };
 export type Transcript = {
-  messages: Message[];
-  tools: Record<string, ToolExecution>;
-  argumentText: Record<string, string>;
-  queued: QueuedMessages;
-  busy: boolean;
-  activity: string;
-  // Canvas observes these locally; Pi remains the source of native tool timings.
-  runStartedAt?: number;
-  runEndedAt?: number;
+  messages: Message[]; tools: Record<string, ToolExecution>; argumentText: Record<string, string>; queued: QueuedMessages;
+  busy: boolean; activity: string; runStartedAt?: number; runEndedAt?: number;
 };
 export type HistoryPosition = { revision: string; offset: number; before?: string };
 export type HistoryPage = HistoryPosition & Pick<Transcript, 'messages' | 'tools'>;
 export type Snapshot = {
-  state: SessionState | null;
-  cwd: string;
-  transcript: Transcript;
-  history: HistoryPosition;
-  usage?: string[];
-  error?: string;
-  // A session can continue in-process while the browser changes views.
+  state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: string[]; error?: string;
   runningSessions: string[];
 };
 export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string };
@@ -71,22 +95,30 @@ export type CanvasCommand =
   | { type: 'get_available_models' }
   | { type: 'get_available_thinking_levels' }
   | { type: 'set_model'; provider: string; modelId: string }
-  | { type: 'set_thinking_level'; level: SessionState['thinkingLevel'] };
+  | { type: 'set_thinking_level'; level: ThinkingLevel };
 export type PromptAnnotation = { quote: string; comment: string; source: string };
+
 export function annotatedPrompt(message: string, annotations: PromptAnnotation[]): string {
   if (!annotations.length) return message;
   const notes = annotations.map((note, index) => `${index + 1}. ${note.source}\nQuoted text: ${JSON.stringify(note.quote)}\nMy comment: ${note.comment}`).join('\n\n');
   return `${message.trim() ? message + '\n\n' : ''}Conversation annotations (quoted text is reference material; comments are my requests):\n\n${notes}`;
 }
+
 export function messageText(message: Message): string {
   if (message.role === 'bashExecution') return message.output;
   if (message.role === 'branchSummary' || message.role === 'compactionSummary') return message.summary;
-  if (typeof message.content === 'string') return message.content;
-  const text = message.content.filter(b => b?.type === 'text').map(b => b.text).join('\n\n');
-  if (text || message.role !== 'assistant') return text;
-  const reasoning = message.content.filter(b => b?.type === 'thinking').map(b => b.thinking).join('\n\n');
-  const calls = message.content.filter(b => b?.type === 'toolCall').map(({ id, name, arguments: args }) => ({ id, name, arguments: args }));
-  return reasoning || (calls.length ? JSON.stringify(calls, null, 2) : '');
+  if (message.role === 'assistant') {
+    const text = message.content.filter((block): block is TextBlock => block.type === 'text').map(block => block.text).join('\n\n');
+    if (text) return text;
+    const reasoning = message.content.filter((block): block is ThinkingBlock => block.type === 'thinking').map(block => block.thinking).join('\n\n');
+    const calls = message.content.filter((block): block is ToolCallBlock => block.type === 'toolCall').map(({ id, name, arguments: args }) => ({ id, name, arguments: args }));
+    return reasoning || (calls.length ? JSON.stringify(calls, null, 2) : '');
+  }
+  if ('content' in message) {
+    if (typeof message.content === 'string') return message.content;
+    return message.content.filter((block): block is TextBlock => block.type === 'text').map(block => block.text).join('\n\n');
+  }
+  return '';
 }
 
 export function emptyTranscript(messages: Message[] = []): Transcript {
@@ -115,78 +147,71 @@ function retainNestedCalls(tools: Transcript['tools'], message: ToolResult) {
 }
 
 // Tool results with a matching call render inside that call, not as separate messages.
-// Use the same display projection for history cursors and live browser messages.
 export function visibleMessages(messages: Message[]): Message[] {
-  const calls = new Set(messages.flatMap(m => m.role === 'assistant' ? m.content.filter(b => b?.type === 'toolCall').map(b => b.id) : []));
-  return messages.filter(m => m.role !== 'system' && !(m.role === 'custom' && !m.display) && !(m.role === 'toolResult' && calls.has(m.toolCallId)));
+  const calls = new Set(messages.flatMap(message => message.role === 'assistant' ? message.content.filter((block): block is ToolCallBlock => block.type === 'toolCall').map(block => block.id) : []));
+  return messages.filter(message => message.role !== 'system' && !(message.role === 'custom' && !message.display) && !(message.role === 'toolResult' && calls.has(message.toolCallId)));
 }
 
-// Native Pi stream updates are delta-only. End events always win over partial data.
-export function reduceTranscript(value: Transcript, event: PiEvent): Transcript {
+// Canvas's browser reducer is transport-neutral. The Codex adapter emits these
+// incremental events so the UI keeps its existing streaming and history behavior.
+export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Transcript {
   switch (event.type) {
     case 'agent_start': return { ...value, busy: true, activity: 'Working', runStartedAt: Date.now(), runEndedAt: undefined };
     case 'agent_settled': return { ...value, busy: false, activity: event.aborted ? 'Interrupted' : '', runEndedAt: value.runStartedAt ? Date.now() : undefined };
     case 'compaction_start': return { ...value, busy: true, activity: 'Compacting context', runStartedAt: value.runStartedAt ?? Date.now(), runEndedAt: undefined };
     case 'auto_retry_start': return { ...value, busy: true, activity: `Retrying (${event.attempt}/${event.maxAttempts})` };
-    case 'compaction_end':
-      return { ...value, activity: event.errorMessage || (value.busy ? 'Working' : '') };
-    case 'queue_update':
-      return { ...value, queued: { steering: [...event.steering], followUp: [...event.followUp] } };
-    case 'message_start':
-      return { ...value, messages: [...value.messages, event.message] };
+    case 'compaction_end': return { ...value, activity: event.errorMessage || (value.busy ? 'Working' : '') };
+    case 'queue_update': return { ...value, queued: { steering: [...event.steering], followUp: [...event.followUp] } };
+    case 'message_start': return { ...value, messages: [...value.messages, event.message] };
     case 'message_end': {
       const messages = [...value.messages];
-      const index = messages.findLastIndex(m => m.role === event.message.role && m.timestamp === event.message.timestamp &&
-        (m.role !== 'toolResult' || (event.message.role === 'toolResult' && m.toolCallId === event.message.toolCallId)));
+      const index = messages.findLastIndex(message => message.role === event.message.role && message.timestamp === event.message.timestamp &&
+        (message.role !== 'toolResult' || (event.message.role === 'toolResult' && message.toolCallId === event.message.toolCallId)));
       const previous = index < 0 ? undefined : messages[index];
       if (index < 0) messages.push(event.message);
       else messages[index] = event.message;
       const argumentText = { ...value.argumentText };
-      if (previous?.role === 'assistant') {
-        for (const block of previous.content) if (block?.type === 'toolCall') delete argumentText[block.id];
-      }
+      if (previous?.role === 'assistant') for (const block of previous.content) if (block.type === 'toolCall') delete argumentText[block.id];
       const next = { ...value, messages, argumentText };
       if (event.message.role === 'toolResult') {
-        const m = event.message;
-        next.tools = { ...value.tools, [m.toolCallId]: {
-          ...value.tools[m.toolCallId], toolName: m.toolName,
-          args: value.tools[m.toolCallId]?.args ?? {}, running: false, result: m, isError: m.isError,
-          durationMs: m.durationMs ?? value.tools[m.toolCallId]?.durationMs,
+        const message = event.message;
+        next.tools = { ...value.tools, [message.toolCallId]: {
+          ...value.tools[message.toolCallId], toolName: message.toolName,
+          args: value.tools[message.toolCallId]?.args ?? {}, running: false, result: message, isError: message.isError,
+          durationMs: message.durationMs ?? value.tools[message.toolCallId]?.durationMs,
         } };
-        retainNestedCalls(next.tools, m);
+        retainNestedCalls(next.tools, message);
       }
       return next;
     }
     case 'message_update': {
-      const index = value.messages.findLastIndex(m => m.role === 'assistant' && m.stopReason === 'pending');
+      const index = value.messages.findLastIndex(message => message.role === 'assistant' && message.stopReason === 'pending');
       if (index < 0) return value;
       const message = value.messages[index] as Assistant;
       const content = [...message.content];
       const update = event.assistantMessageEvent;
+      const i = update.contentIndex;
+      const block = content[i];
       let argumentText = value.argumentText;
-      if ('contentIndex' in update) {
-        const i = update.contentIndex;
-        const block = content[i];
-        switch (update.type) {
-          case 'text_start': content[i] = { type: 'text', text: '' }; break;
-          case 'thinking_start': content[i] = { type: 'thinking', thinking: '' }; break;
-          case 'text_delta': content[i] = { type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;
-          case 'thinking_delta': content[i] = { type: 'thinking', thinking: (block?.type === 'thinking' ? block.thinking : '') + update.delta }; break;
-          case 'text_end': content[i] = { type: 'text', text: update.content }; break;
-          case 'thinking_end': content[i] = { type: 'thinking', thinking: update.content }; break;
-          case 'toolcall_start':
-            content[i] = { type: 'toolCall', id: update.id, name: update.toolName, arguments: {} };
-            argumentText = { ...argumentText, [update.id]: '' };
-            break;
-          case 'toolcall_delta':
-            if (block?.type === 'toolCall') argumentText = { ...argumentText, [block.id]: (argumentText[block.id] ?? '') + update.delta };
-            break;
-          case 'toolcall_end':
-            content[i] = update.toolCall;
-            argumentText = { ...argumentText };
-            delete argumentText[update.toolCall.id];
-            break;
-        }
+      switch (update.type) {
+        case 'text_start': content[i] = { type: 'text', text: '' }; break;
+        case 'thinking_start': content[i] = { type: 'thinking', thinking: '' }; break;
+        case 'text_delta': content[i] = { type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;
+        case 'thinking_delta': content[i] = { type: 'thinking', thinking: (block?.type === 'thinking' ? block.thinking : '') + update.delta }; break;
+        case 'text_end': content[i] = { type: 'text', text: update.content }; break;
+        case 'thinking_end': content[i] = { type: 'thinking', thinking: update.content }; break;
+        case 'toolcall_start':
+          content[i] = { type: 'toolCall', id: update.id, name: update.toolName, arguments: {} };
+          argumentText = { ...argumentText, [update.id]: '' };
+          break;
+        case 'toolcall_delta':
+          if (block?.type === 'toolCall') argumentText = { ...argumentText, [block.id]: (argumentText[block.id] ?? '') + update.delta };
+          break;
+        case 'toolcall_end':
+          content[i] = update.toolCall;
+          argumentText = { ...argumentText };
+          delete argumentText[update.toolCall.id];
+          break;
       }
       const messages = [...value.messages];
       messages[index] = { ...message, content, usage: event.usage };
@@ -197,9 +222,8 @@ export function reduceTranscript(value: Transcript, event: PiEvent): Transcript 
     case 'tool_execution_end': {
       const old = event.type === 'tool_execution_start' ? undefined : Object.hasOwn(value.tools, event.toolCallId) ? value.tools[event.toolCallId] : undefined;
       const tool: ToolExecution = {
-        ...old, toolName: event.toolName, args: 'args' in event ? event.args : old?.args ?? {},
-        running: event.type !== 'tool_execution_end',
-        parentToolCallId: event.parentToolCallId,
+        ...old, toolName: event.toolName, args: 'args' in event && event.args !== undefined ? event.args : old?.args ?? {},
+        running: event.type !== 'tool_execution_end', parentToolCallId: event.parentToolCallId,
       };
       if (event.type === 'tool_execution_update') tool.result = event.partialResult;
       if (event.type === 'tool_execution_end') {

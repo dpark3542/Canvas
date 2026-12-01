@@ -4,8 +4,8 @@ import { UNSORTED, dropFolder, folderAncestors, folderChildren, relocateFolder, 
 import { Icon } from './Icon.tsx';
 import { shortcuts } from './shortcuts.ts';
 
-const sessionDragType = 'application/x-pi-canvas-session';
-const folderDragType = 'application/x-pi-canvas-folder';
+const sessionDragType = 'application/x-canvas-codex-session';
+const folderDragType = 'application/x-canvas-codex-folder';
 export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>) {
   return session.name || session.firstMessage.split('\n').find(line => line.trim())?.slice(0, 100) || 'New chat';
 }
@@ -33,7 +33,7 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
       for (const menu of sidebar.current?.querySelectorAll('details[open]') ?? []) {
         if (!menu.contains(event.target as Node) || (event instanceof KeyboardEvent && event.key === 'Escape')) {
           menu.removeAttribute('open');
-          // Escape dismisses a menu; it must not also interrupt a Pi run.
+          // Escape dismisses a menu; it must not also interrupt a Codex run.
           if (event instanceof KeyboardEvent && event.key === 'Escape') event.preventDefault();
         }
       }

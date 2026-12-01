@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { emptyTranscript, reduceTranscript, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type PiEvent, type Model, type Folder, type SessionState, type HistoryPage } from '../shared.ts';
+import { emptyTranscript, reduceTranscript, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type Folder, type SessionState, type HistoryPage } from '../shared.ts';
 import { folderAncestors, relocateFolder } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -82,7 +82,7 @@ export function App() {
       listen<SessionItem[]>('sessions', setSessions);
       listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
       listen<SessionState>('state', state => setView(v => ({ ...v, state })));
-      listen<PiEvent>('pi', event => setView(v => {
+      listen<CanvasAgentEvent>('agent', event => setView(v => {
         let state = v.state;
         if (state && event.type === 'session_info_changed') state = { ...state, sessionName: event.name };
         if (state && event.type === 'thinking_level_changed') state = { ...state, thinkingLevel: event.level };
@@ -178,7 +178,7 @@ export function App() {
     if (!sessionId || pending) return;
     perform(async () => {
       const value = await api<{ message: string }>('/api/dequeue', { sessionId });
-      if (!value.message) throw new Error('The queued message was already read.');
+      if (!value.message) throw new Error('The follow-up has already started.');
       updateDraft(old => ({ ...old, text: value.message }));
     });
   }

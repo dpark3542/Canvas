@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { emptyTranscript, reduceTranscript, type Assistant, type PiEvent } from '../shared.ts';
+import { emptyTranscript, reduceTranscript, type Assistant, type CanvasAgentEvent } from '../shared.ts';
 
 const assistant: Assistant = {
   role: 'assistant', content: [], timestamp: 1, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'pending',
@@ -8,8 +8,8 @@ const assistant: Assistant = {
 };
 test('streaming text, thinking and tool arguments are replaced by authoritative endings', () => {
   let transcript = emptyTranscript();
-  const apply = (event: PiEvent) => { transcript = reduceTranscript(transcript, event); };
-  const update = (assistantMessageEvent: Extract<PiEvent, { type: 'message_update' }>['assistantMessageEvent']) => apply({ type: 'message_update', assistantMessageEvent, usage: assistant.usage });
+  const apply = (event: CanvasAgentEvent) => { transcript = reduceTranscript(transcript, event); };
+  const update = (assistantMessageEvent: Extract<CanvasAgentEvent, { type: 'message_update' }>['assistantMessageEvent']) => apply({ type: 'message_update', assistantMessageEvent, usage: assistant.usage });
   apply({ type: 'agent_start' }); apply({ type: 'message_start', message: assistant });
   update({ type: 'thinking_start', contentIndex: 0 }); update({ type: 'thinking_delta', contentIndex: 0, delta: 'partial' });
   update({ type: 'thinking_end', contentIndex: 0, content: 'Final thinking' });
@@ -32,7 +32,7 @@ test('streaming text, thinking and tool arguments are replaced by authoritative 
   assert(transcript.busy);
   apply({ type: 'agent_settled', aborted: false }); assert(!transcript.busy);
 });
-test('native queue updates retain queued text until Pi clears it', () => {
+test('native queue updates retain pending follow-up text until Codex clears it', () => {
   let transcript = emptyTranscript();
   transcript = reduceTranscript(transcript, { type: 'queue_update', steering: ['Steer here'], followUp: ['Then continue'] });
   assert.deepEqual(transcript.queued, { steering: ['Steer here'], followUp: ['Then continue'] });
@@ -73,7 +73,7 @@ test('native nested-call records restore status/arguments without inventing miss
 });
 test('parallel tool events correlate by call id; final results win over partial output', () => {
   let transcript = emptyTranscript();
-  const apply = (event: PiEvent) => { transcript = reduceTranscript(transcript, event); };
+  const apply = (event: CanvasAgentEvent) => { transcript = reduceTranscript(transcript, event); };
   apply({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'read', args: { path: 'a' } });
   apply({ type: 'tool_execution_start', toolCallId: 'b', toolName: 'read', args: { path: 'b' } });
   apply({ type: 'tool_execution_update', toolCallId: 'a', toolName: 'read', args: { path: 'a' }, partialResult: { content: [{ type: 'text', text: 'partial' }], details: {} } });

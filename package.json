@@ -1,5 +1,5 @@
 {
-  "name": "pi-canvas",
+  "name": "codex-canvas",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -16,7 +16,6 @@
     "test:browser:install": "node scripts/playwright.mjs install chromium"
   },
   "dependencies": {
-    "@earendil-works/pi-coding-agent": "1.6.1",
     "@streamdown/code": "2.0.1",
     "@streamdown/math": "1.0.4",
     "@streamdown/mermaid": "1.0.4",
@@ -25,13 +24,15 @@
     "react-dom": "19.3.1",
     "streamdown": "2.8.1"
   },
-  "overrides": { "katex": "$katex" },
+  "overrides": {
+    "katex": "$katex"
+  },
   "devDependencies": {
     "@playwright/test": "1.60.0",
     "@types/node": "22.19.19",
     "@types/react": "19.2.17",
     "@types/react-dom": "19.2.3",
     "typescript": "5.9.3",
-    "vite": "8.4.0"
+    "vite": "6.4.6"
   }
 }

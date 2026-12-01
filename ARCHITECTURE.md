@@ -1,51 +1,33 @@
 # Architecture
 
-Canvas is a local browser UI over Pi's public SDK. It is not an agent runtime and it does not launch a Pi CLI/RPC child process.
+Canvas is a local browser UI over the Codex app-server JSON-RPC protocol. It is not an agent runtime: Codex remains responsible for authentication, models, conversation persistence, tools, sandboxing, approvals, and execution.
 
-## Pi integration
+## Codex integration
 
-`server/agent.ts` creates `AgentSession` instances with Pi's SDK (`createAgentSession`, `SessionManager`, `SettingsManager`, `DefaultResourceLoader`). Pi remains the authority for model/auth resolution, native tools, prompt queues, streaming, compaction, session JSONL and tool results.
+`server/codex.ts` starts one long-lived `codex app-server --stdio` transport and performs JSON-RPC initialization with the required capabilities. It correlates requests, forwards notifications, reports connection failures, and automatically accepts native command, file-change, and permission approval callbacks. Other callbacks that require real user input or client-side tool execution are rejected.
 
-Canvas deliberately creates the resource loader with `noExtensions: true`. It does not load Pi extensions, emulate extension UI, or run extension code in the web server. Skills/templates and configured native tools remain Pi resources; arbitrary extension lifecycle/UI is intentionally outside the browser surface.
+`server/agent.ts` maps Codex threads, turns, items, deltas, tool lifecycle notifications, interruption, forks, model settings, reasoning effort, and native follow-ups into Canvas's transport-neutral reducer events. A busy thread can remain in the same app-server while Canvas changes views; it is tracked as a background run until the turn completes.
 
-The active session is an in-process SDK session. A busy session can be detached into a bounded in-process background run while the browser opens another session; it receives no browser commands until resumed. On settlement Canvas disposes it. There is no per-session child process. Do not write the same native Pi session concurrently from Canvas and a terminal: Pi session files are not multi-writer transactions.
+Codex's current app-server implementation may expose full thread hydration through `thread/resume` before paged item/turn endpoints are enabled. Canvas keeps the complete native history server-side and bounds only the browser projection with its 40-message/256 KiB page policy.
 
-Direct SDK events are projected through the shared reducer in `shared.ts`. Native `agent_settled` is the busy/completion authority. A reconnect receives a bounded snapshot and later events over SSE. Prompt preflight reserves switching only until Pi accepts or queues the prompt, preserving native queue semantics without a Canvas scheduler.
+## Conversation and metadata ownership
 
-## Storage and security
+Codex owns conversations and native storage. Canvas uses opaque Codex thread IDs as sidebar/session keys; it does not inspect or modify Codex rollout files. Rewriting a user message forks the thread before that turn, names the branch, and sends the replacement, leaving the source thread unchanged.
 
-Pi session files remain Pi JSONL files. Canvas does not maintain a transcript database or invent a session format. `SessionManager.listAll()` discovers native sessions; `SessionManager` branches, names and projects native histories. Browser paging only bounds rendered history, never the native model context.
+Canvas-owned metadata remains `.canvas/ui.json`: folders, folder assignments, drafts, inferred context, bookmarks, UI preferences, and unread completion receipts. Image inputs are written privately under `.canvas/attachments` and passed to Codex as local-image inputs so Canvas-created images survive reopening and branch rewrites.
 
-`.canvas/ui.json` contains Canvas-only metadata: folders/preferences, completion receipts, inferred context and bookmarks. The existing `groups`, `sessionGroups`, and `ungroupedCollapsed` keys remain intact. Metadata writes are serialized through a same-directory temporary file/rename and validated on load.
+## Browser transport
 
-The Node server binds only to `127.0.0.1`. A per-launch fragment token establishes an HttpOnly SameSite=Strict cookie. APIs require that cookie; mutations also require same-origin Origin/Fetch-Metadata checks and `X-Canvas-Request`. CSP, no framing, no CORS and path containment protect the UI server. Browser-visible model data is limited to ID/provider/name/input capability, never provider headers or credentials.
+The loopback HTTP server uses a launch-token-to-HttpOnly-cookie handshake and same-origin mutation checks. A single SSE stream sends snapshots, state, transcript events, sessions, metadata, usage, notices, and running-thread updates. The browser reducer in `shared.ts` stays transport-neutral so live Codex notifications and hydrated history render identically.
 
-## Sessions and history
+## Tools and safety
 
-Discovery is asynchronous. Bootstrap returns the cached list immediately; Pi's discovery callback publishes a recent-first first page (40 sessions) while the remaining transcript tree is read, then a complete sorted list. A native session created between publications gets one explicit coalesced rescan when opened.
+Codex built-in command, file-change, MCP, dynamic-tool, web-search, image-view, and collaboration items are projected into Canvas activity blocks. Canvas does not reinterpret commands or translate shells. Canvas auto-approves Codex command/file/permission callbacks; Codex remains authoritative for sandbox enforcement.
 
-`server/history.ts` pages visible native branch messages (40 messages / 256 KiB target) newest first. Tool results stay with their calls; hidden system/custom messages do not consume the page budget. An oversized message remains whole. Older pages are fetched only after an upward reader gesture. Stable message keys, DOM anchors and scroll-height compensation preserve selection, disclosure state and viewport position during prepends and delayed diagram layout.
+## Usage
 
-A user-only rewrite verifies the current native entry, branches through Pi's `SessionManager`, preserves image attachments and submits the replacement on the new branch. Assistant/tool/shell content has no rewrite endpoint. Rewriting conversation context never undoes filesystem side effects.
+`server/usage.ts` reads best-effort rate-limit data through `account/rateLimits/read` on the existing authenticated app-server connection. It publishes only sanitized display text and never handles a browser-visible credential.
 
-## Rendering
+## Dependencies
 
-The fixed-viewport shell has bounded sidebar, conversation and right-pane scrolling. The start-of-session marker is centered. The sidebar keeps its DOM mounted while collapsed to preserve its own scroll state; reduced motion disables pane/reveal/shimmer animation.
-
-`src/turns.ts` preserves native chronology: prose is always normal conversation content and forms a hard boundary around action groups. Adjacent non-prose reasoning/tool activity collapses into one **Worked** group. While a run is active the group stays folded except for a fixed-height one-line **Working** preview of the latest action, preventing changing action text from moving the page. Settled groups remain folded. Only assistant prose gets a copy button; action summaries do not.
-
-Tool labels, nested calls, argument streaming and durations come from Pi events/results. Canvas does not reinterpret shell commands or translate Bash to PowerShell. Reduced motion and forced-color modes retain readable status text.
-
-Markdown uses Streamdown with code, math and Mermaid plugins. Its DOM is observed only to add bookmark controls to rendered code/diagram blocks; no transcript HTML is persisted by Canvas. Selection/annotations use native Range/Selection and CSS Highlights, preserving rendered Markdown nodes.
-
-## Context, bookmarks and usage
-
-The right pane is closed by default; when opened, its Context and Bookmarks subpanes start expanded. Explicit user statements such as “focus only on X”, “do not edit any files”, and “assume X” are recognized after Pi accepts the native prompt and saved as fixed-grammar context items. Context can be copied or removed. Each rendered code block/diagram has a top-right bookmark toggle; bookmarked entries can be opened or removed from the Bookmarks subpane. Bookmark state is Canvas metadata, not a Pi transcript mutation.
-
-`server/usage.ts` is a Canvas-owned, best-effort Codex subscription display. It obtains the selected session's credential through Pi's `modelRuntime.getAuth('openai-codex')`; no credential reaches HTTP/SSE/the browser or a second auth store. It queries the same private usage/reset-availability endpoints used by Pi's footer, sanitizes them to 5 hr, Week and manual Reset display lines, coalesces/aborts requests and labels unavailable or stale readings honestly. It is display-only and does not reset credits.
-
-## Platform and dependencies
-
-Canvas uses native Node path APIs and works with Pi's native Windows paths. It does not invoke a shell to run Pi and does not translate tool commands. Windows metadata replacement tolerates short antivirus/indexer locks. Browser test installation remains project-local.
-
-Dependencies are intentionally narrow: Pi 1.6.1 SDK, React/React DOM, Streamdown code/math/Mermaid, KaTeX, Vite, TypeScript and project-local Playwright. No database, state library, UI framework or copied Codex runtime is shipped.
+Dependencies are intentionally narrow: native Node APIs, React/React DOM, Streamdown code/math/Mermaid, KaTeX, Vite, TypeScript, and project-local Playwright. No Pi SDK, database, state library, component framework, or copied Codex runtime is shipped.

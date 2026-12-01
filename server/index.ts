@@ -3,9 +3,9 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { VERSION, type ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { CanvasCommand } from '../shared.ts';
 import { Agent, Conflict } from './agent.ts';
+import { CodexAppServer, type CodexRpc } from './codex.ts';
 import { expandPath, MetadataStore, Sessions, validatePreferences, validateSessionBookmarks, validateSessionContexts } from './sessions.ts';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 
@@ -84,29 +84,31 @@ export function controlCommand(value: unknown): CanvasCommand {
     case 'abort': case 'get_available_models': case 'get_available_thinking_levels': return { type: c.type };
     case 'set_model': return { type: 'set_model', provider: text(c.provider, 'provider'), modelId: text(c.modelId, 'modelId') };
     case 'set_thinking_level':
-      if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'].includes(String(c.level))) throw new Error('Invalid thinking level.');
+      if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(c.level))) throw new Error('Invalid thinking level.');
       return { type: 'set_thinking_level', level: c.level as Extract<CanvasCommand, { type: 'set_thinking_level' }>['level'] };
     default: throw new Error('Unsupported browser command.');
   }
 }
 
-export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean; customTools?: ToolDefinition[] } = {}) {
+export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean; codex?: CodexRpc; codexCommand?: string } = {}) {
   const cwd = expandPath(options.cwd ?? process.cwd());
   const dataDir = options.dataDir ? expandPath(options.dataDir, cwd) : resolve(cwd, '.canvas');
   const metadata = new MetadataStore(resolve(dataDir, 'ui.json'));
   await metadata.load();
-  const sessions = new Sessions(cwd, metadata);
+  const codex = options.codex ?? new CodexAppServer({ cwd, ...(options.codexCommand ? { command: options.codexCommand } : {}) });
+  const sessions = new Sessions(cwd, metadata, codex);
   const clients = new Set<ServerResponse>();
   const publish = (event: string, value: unknown) => {
     if (event === 'sessions-changed') { sessions.invalidate(); queueMicrotask(() => sessions.discoverInBackground()); }
     const record = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`;
     for (const res of clients) {
-      // A suspended tab must not hold up Pi or buffer unbounded transcript data.
+      // A suspended tab must not hold up Codex or buffer unbounded transcript data.
       if (res.writableLength > 4 * 1024 * 1024) { clients.delete(res); res.destroy(); }
       else res.write(record);
     }
   };
-  const agent = new Agent(sessions, publish, { customTools: options.customTools });
+  const agent = new Agent(sessions, codex, publish, { attachmentsDir: resolve(dataDir, 'attachments') });
+  await codex.start();
   sessions.watch(items => publish('sessions', items));
   sessions.discoverInBackground();
   const token = randomBytes(32).toString('hex');
@@ -154,13 +156,13 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         const input = await body(req, path === '/api/command' ? PROMPT_REQUEST_BYTES : undefined);
         switch (path) {
           case '/api/new': return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory') }));
-          case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'session path') }));
+          case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'conversation id') }));
           case '/api/history': return json(res, 200, agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
           case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id')));
           case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement')));
-          case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'session path'), input.completed as number));
-          case '/api/rename': await agent.rename(text(input.path, 'session path'), text(input.name, 'name')); return json(res, 200, {});
+          case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'conversation id'), input.completed as number));
+          case '/api/rename': await agent.rename(text(input.path, 'conversation id'), text(input.name, 'name')); return json(res, 200, {});
           case '/api/ui': {
             const preferences = validatePreferences(input);
             const next = await metadata.update(m => ({ ...m, ...preferences }));
@@ -168,7 +170,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             return json(res, 200, next);
           }
           case '/api/context': {
-            const path = text(input.path, 'session path');
+            const path = text(input.path, 'conversation id');
             await sessions.requireKnown(path);
             const contexts = validateSessionContexts({ [path]: input.contexts })[path];
             const next = await metadata.update(m => ({ ...m, sessionContexts: { ...m.sessionContexts, [path]: contexts } }));
@@ -176,7 +178,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             return json(res, 200, next);
           }
           case '/api/bookmarks': {
-            const path = text(input.path, 'session path');
+            const path = text(input.path, 'conversation id');
             await sessions.requireKnown(path);
             const bookmarks = validateSessionBookmarks({ [path]: input.bookmarks })[path];
             const next = await metadata.update(m => ({ ...m, sessionBookmarks: { ...m.sessionBookmarks, [path]: bookmarks } }));
@@ -215,6 +217,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       const closed = new Promise<void>((done, fail) => server.close(error => error ? fail(error) : done()));
       for (const client of clients) client.end();
       await agent.stop();
+      await codex.close();
       await metadata.flush();
       await vite?.close();
       server.closeIdleConnections();
@@ -227,7 +230,7 @@ if (isMainModule(import.meta.url)) {
   const app = await createCanvasServer({
     dev: process.argv.includes('--dev'), port: launchPort(), dataDir: process.env.CANVAS_DATA_DIR,
   });
-  console.log(`\nCanvas · Pi ${VERSION}\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Pi.\n`);
+  console.log(`\nCanvas · Codex\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Codex.\n`);
   let stopping = false;
   const stop = () => {
     if (stopping) return;

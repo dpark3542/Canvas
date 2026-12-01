@@ -29,7 +29,7 @@ function closingDelimiter(value: string, from: number, delimiter: string) {
   }
   return -1;
 }
-// Pi responses commonly use LaTeX's `\\(...\\)` and `\\[...\\]` delimiters,
+// Agent responses commonly use LaTeX's `\\(...\\)` and `\\[...\\]` delimiters,
 // while remark-math intentionally only recognizes dollar delimiters. Normalize
 // complete delimiters before Markdown consumes their backslash escapes, leaving
 // inline/fenced code untouched.
@@ -162,7 +162,7 @@ function activityBlock(step: ActivityStep, messages: Message[]) {
   return message?.role === 'assistant' ? message.content[step.block] : undefined;
 }
 
-// Pi packs summary parts into one thinking block with blank lines between them.
+// Codex can pack summary parts into one thinking block with blank lines between them.
 // Each part is an activity row, so it gets its own icon and participates in the
 // same grid gap as tools.
 function reasoningParts(text: string) {
@@ -250,7 +250,7 @@ const MessageView = memo(function MessageView({ message, position, messages, off
   onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void;
 }) {
   const key = messageKey(message, position);
-  const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Pi' : message.role;
+  const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Codex' : message.role;
   const assistant = message.role === 'assistant' ? message : undefined;
   const streaming = busy && assistant?.stopReason === 'pending';
   const stepKeys = new Set(turn.steps.map(step => step.key));
@@ -276,7 +276,7 @@ const MessageView = memo(function MessageView({ message, position, messages, off
     {message.edited && <div className="edited-label">Edited by you · branched copy</div>}
     {message.role === 'assistant' ? <>
       {message.content.map(assistantBlock)}
-      {(message.stopReason === 'error' || message.stopReason === 'aborted') && <p className="message-status">{message.errorMessage || (message.stopReason === 'aborted' ? 'Interrupted' : 'Pi could not complete this response.')}</p>}
+      {(message.stopReason === 'error' || message.stopReason === 'aborted') && <p className="message-status">{message.errorMessage || (message.stopReason === 'aborted' ? 'Interrupted' : 'Codex could not complete this response.')}</p>}
     </> : message.role === 'bashExecution' ? <div data-annotation-source={`${key}|shell`}><Disclosure className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{message.command}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <pre className="tool-output">{message.output}</pre>}</Disclosure></div>
       : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <div data-annotation-source={`${key}|summary`}><Disclosure className="thinking" summary={message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}>{() => <Markdown text={message.summary} bookmark={bookmarkFor('summary')} />}</Disclosure></div>
       : 'content' in message ? <div data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
@@ -287,8 +287,8 @@ const MessageView = memo(function MessageView({ message, position, messages, off
 }, (previous, next) => previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.turn === next.turn && previous.groups === next.groups && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.current === next.current && previous.runStartedAt === next.runStartedAt && previous.runEndedAt === next.runEndedAt && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
 
 function QueuedMessage({ text, kind, onDequeue }: { text: string; kind: 'steer' | 'followUp'; onDequeue: () => void }) {
-  return <button type="button" className="message user queued-message" aria-label={`Restore queued ${kind === 'steer' ? 'steering' : 'follow-up'} message`} title="Return queued messages to the composer" onClick={onDequeue}>
-    <span>{text}</span><span className="queued-message-hint">Queued · click to edit</span>
+  return <button type="button" className="message user queued-message" aria-label={`Restore pending ${kind === 'steer' ? 'steering' : 'follow-up'} message`} title="Return pending follow-ups to the composer" onClick={onDequeue}>
+    <span>{text}</span><span className="queued-message-hint">Follow-up · click to edit</span>
   </button>;
 }
 

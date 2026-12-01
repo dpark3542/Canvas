@@ -29,7 +29,7 @@ export function TextDialog({ title, label, initial, submitLabel = 'Save', onSubm
       void onSubmit(value.trim()).then(onClose, e => setError(e.message)).finally(() => setBusy(false));
     }}>
       <label>{label}<input autoFocus required value={value} onChange={event => setValue(event.target.value)} disabled={busy} /></label>
-      {title === 'New chat' && <p className="dialog-help">Pi uses this folder for tools, configuration and project instructions. Existing Pi trust decisions apply.</p>}
+      {title === 'New chat' && <p className="dialog-help">Codex uses this folder for tools, configuration and project instructions. Existing Codex approval and sandbox settings apply.</p>}
       {error && <p className="dialog-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary" disabled={busy || !value.trim()}>{busy ? 'Please wait…' : submitLabel}</button></div>
     </form>
