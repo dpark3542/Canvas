@@ -1,6 +1,6 @@
 import { useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
 import type { Transcript } from '../shared.ts';
-import { toolArguments, toolDuration, toolPresentation, toolState } from './activity.ts';
+import { executionDuration, toolArguments, toolDuration, toolPresentation, toolState } from './activity.ts';
 import { Icon } from './Icon.tsx';
 
 export function ToolOutput({ content }: { content: unknown }) {
@@ -33,7 +33,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const actual = toolArguments(args, execution);
   const state = toolState(execution, busy);
   const presentation = toolPresentation(name, actual, state);
-  const duration = toolDuration(execution?.durationMs);
+  const duration = toolDuration(executionDuration(execution));
   const children = Object.entries(tools).filter(([childId, child]) => child.parentToolCallId === id && childId !== id && !ancestors.includes(childId));
   const autoOpen = activeId === id || !!activeId?.startsWith(id + '/');
   const compactLive = busy && autoOpen && !showAll && !ancestors.length;

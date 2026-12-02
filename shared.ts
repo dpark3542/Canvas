@@ -33,9 +33,9 @@ export type CanvasAgentEvent =
   | { type: 'message_start'; message: Message }
   | { type: 'message_end'; message: Message }
   | { type: 'message_update'; usage?: unknown; assistantMessageEvent: AssistantMessageEvent }
-  | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown; parentToolCallId?: string }
+  | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown; parentToolCallId?: string; startedAtMs?: number }
   | { type: 'tool_execution_update'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; partialResult: Pick<ToolResult, 'content' | 'details'> }
-  | { type: 'tool_execution_end'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; result: Pick<ToolResult, 'content' | 'details'>; isError: boolean; durationMs?: number }
+  | { type: 'tool_execution_end'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; result: Pick<ToolResult, 'content' | 'details'>; isError: boolean; durationMs?: number; completedAtMs?: number }
   | { type: 'session_info_changed'; name: string }
   | { type: 'thinking_level_changed'; level: ThinkingLevel };
 
@@ -74,7 +74,7 @@ export type Metadata = Preferences & {
 };
 export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };
-  isError?: boolean; durationMs?: number; parentToolCallId?: string; record?: NestedToolCall;
+  isError?: boolean; durationMs?: number; startedAtMs?: number; completedAtMs?: number; parentToolCallId?: string; record?: NestedToolCall;
 };
 export type QueuedMessages = { steering: string[]; followUp: string[] };
 export type Transcript = {
@@ -225,11 +225,13 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
         ...old, toolName: event.toolName, args: 'args' in event && event.args !== undefined ? event.args : old?.args ?? {},
         running: event.type !== 'tool_execution_end', parentToolCallId: event.parentToolCallId,
       };
+      if (event.type === 'tool_execution_start' && event.startedAtMs !== undefined) tool.startedAtMs = event.startedAtMs;
       if (event.type === 'tool_execution_update') tool.result = event.partialResult;
       if (event.type === 'tool_execution_end') {
         tool.result = event.result;
         tool.isError = event.isError;
         tool.durationMs = event.durationMs;
+        if (event.completedAtMs !== undefined) tool.completedAtMs = event.completedAtMs;
       }
       return { ...value, tools: { ...value.tools, [event.toolCallId]: tool } };
     }

@@ -212,8 +212,9 @@ export class FakeCodex implements CodexRpc {
     this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: now, item: copy(item) });
   }
   private tool(thread: Thread, turn: Turn) {
-    const item: Item = { type: 'commandExecution', id: this.id('command'), command: 'read hello.txt', cwd: thread.cwd, status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null };
-    turn.items.push(item); const now = this.now();
+    const now = this.now();
+    const item: Item = { type: 'commandExecution', id: this.id('command'), command: 'read hello.txt', cwd: thread.cwd, status: 'inProgress', commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null, startedAtMs: now };
+    turn.items.push(item);
     this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: now, item: copy(item) });
     this.emit('item/commandExecution/outputDelta', { threadId: thread.id, turnId: turn.id, itemId: item.id, delta: 'fixture tool output\n' });
     item.status = 'completed'; item.aggregatedOutput = 'fixture tool output\n'; item.exitCode = 0; item.durationMs = 2; item.completedAtMs = this.now();

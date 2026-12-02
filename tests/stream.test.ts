@@ -74,14 +74,16 @@ test('native nested-call records restore status/arguments without inventing miss
 test('parallel tool events correlate by call id; final results win over partial output', () => {
   let transcript = emptyTranscript();
   const apply = (event: CanvasAgentEvent) => { transcript = reduceTranscript(transcript, event); };
-  apply({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'read', args: { path: 'a' } });
-  apply({ type: 'tool_execution_start', toolCallId: 'b', toolName: 'read', args: { path: 'b' } });
+  apply({ type: 'tool_execution_start', toolCallId: 'a', toolName: 'read', args: { path: 'a' }, startedAtMs: 1_000 });
+  apply({ type: 'tool_execution_start', toolCallId: 'b', toolName: 'read', args: { path: 'b' }, startedAtMs: 2_000 });
   apply({ type: 'tool_execution_update', toolCallId: 'a', toolName: 'read', args: { path: 'a' }, partialResult: { content: [{ type: 'text', text: 'partial' }], details: {} } });
-  apply({ type: 'tool_execution_end', toolCallId: 'b', toolName: 'read', result: { content: [{ type: 'text', text: 'B' }], details: {} }, isError: false, durationMs: 10 });
+  apply({ type: 'tool_execution_end', toolCallId: 'b', toolName: 'read', result: { content: [{ type: 'text', text: 'B' }], details: {} }, isError: false, durationMs: 10, completedAtMs: 5_000 });
   assert(transcript.tools.a.running); assert(!transcript.tools.b.running);
-  apply({ type: 'tool_execution_end', toolCallId: 'a', toolName: 'read', result: { content: [{ type: 'text', text: 'A' }], details: {} }, isError: true, durationMs: 20 });
+  apply({ type: 'tool_execution_end', toolCallId: 'a', toolName: 'read', result: { content: [{ type: 'text', text: 'A' }], details: {} }, isError: true, durationMs: 20, completedAtMs: 6_000 });
   assert.equal(transcript.tools.a.result?.content[0].type, 'text');
   assert.deepEqual(transcript.tools.a.result?.content, [{ type: 'text', text: 'A' }]);
   assert(transcript.tools.a.isError);
   assert.equal(transcript.tools.b.durationMs, 10);
+  assert.equal(transcript.tools.a.startedAtMs, 1_000);
+  assert.equal(transcript.tools.a.completedAtMs, 6_000);
 });

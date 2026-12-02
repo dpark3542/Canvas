@@ -391,7 +391,12 @@ export class Agent {
         assistant.blocks.set(item.id, index);
         assistant.message.content.push({ type: 'toolCall', id: item.id, name: tool.name, arguments: tool.args });
         run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
-        tools[item.id] = { toolName: tool.name, args: tool.args, running: false, result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs };
+        const startedAtMs = entry.startedAtMs ?? number(item.startedAtMs);
+        const completedAtMs = entry.completedAtMs ?? number(item.completedAtMs);
+        tools[item.id] = {
+          toolName: tool.name, args: tool.args, running: false, result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
+          ...(startedAtMs !== undefined ? { startedAtMs } : {}), ...(completedAtMs !== undefined ? { completedAtMs } : {}),
+        };
         continue;
       }
       if (item.type === 'agentMessage') {
@@ -865,7 +870,8 @@ export class Agent {
   private itemStarted(run: Run, params: Native) {
     const item = nativeItem(params.item), turnId = this.turnId(params);
     if (!item || !turnId) return;
-    run.itemTurns.set(item.id, turnId); run.itemTimes.set(item.id, number(params.startedAtMs) ?? itemTime(item));
+    const startedAtMs = number(params.startedAtMs) ?? number(item.startedAtMs);
+    run.itemTurns.set(item.id, turnId); run.itemTimes.set(item.id, startedAtMs ?? itemTime(item));
     if (run.seenItems.has(item.id)) return;
     run.seenItems.add(item.id);
     if (item.type === 'userMessage') {
@@ -908,13 +914,13 @@ export class Agent {
     run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
     this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: index, id: item.id, toolName: tool.name } });
     this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', contentIndex: index, toolCall: call } });
-    this.dispatch(run, { type: 'tool_execution_start', toolCallId: item.id, toolName: tool.name, args: tool.args });
+    this.dispatch(run, { type: 'tool_execution_start', toolCallId: item.id, toolName: tool.name, args: tool.args, ...(startedAtMs !== undefined ? { startedAtMs } : {}) });
   }
   private itemCompleted(run: Run, params: Native) {
     const item = nativeItem(params.item), turnId = this.turnId(params);
     if (!item || !turnId) return;
     run.itemTurns.set(item.id, turnId);
-    if (!run.seenItems.has(item.id)) this.itemStarted(run, { ...params, item, startedAtMs: params.completedAtMs });
+    if (!run.seenItems.has(item.id)) this.itemStarted(run, { ...params, item });
     if (item.type === 'contextCompaction') {
       this.dispatch(run, { type: 'compaction_end' });
       return;
@@ -938,9 +944,11 @@ export class Agent {
     const tool = this.toolShape(item);
     if (!tool) return;
     const remembered = run.toolsByItem.get(item.id) ?? { name: tool.name, args: tool.args, turnId };
+    const completedAtMs = number(params.completedAtMs) ?? number(item.completedAtMs);
     this.dispatch(run, {
       type: 'tool_execution_end', toolCallId: item.id, toolName: remembered.name, args: remembered.args,
       result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
+      ...(completedAtMs !== undefined ? { completedAtMs } : {}),
     });
   }
   private agentDelta(run: Run, params: Native) {

@@ -6,7 +6,7 @@ import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Block, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type Transcript } from '../shared.ts';
 import { Disclosure, ToolBlock, ToolOutput } from './ToolActivity.tsx';
-import { toolArguments, toolPresentation, toolState } from './activity.ts';
+import { activityDuration, toolArguments, toolPresentation, toolState } from './activity.ts';
 import { Annotations } from './Annotations.tsx';
 import type { Annotation } from './annotations.ts';
 import { conversationTurns, messageKey, type ActivityGroup, type ActivityStep, type Turn } from './turns.ts';
@@ -142,12 +142,13 @@ function elapsed(milliseconds: number | undefined) {
 }
 function groupDuration(group: ActivityGroup, messages: Message[], tools: Transcript['tools'], current: boolean, startedAt: number | undefined, endedAt: number | undefined, now: number) {
   if (group.active && startedAt) return elapsed(now - startedAt);
-  const toolTimes = group.steps.flatMap(step => {
+  const executions = group.steps.flatMap(step => {
     const message = messages[step.message];
     const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
-    return block?.type === 'toolCall' && tools[block.id]?.durationMs !== undefined ? [tools[block.id].durationMs!] : [];
+    return block?.type === 'toolCall' ? [tools[block.id]] : [];
   });
-  if (toolTimes.length) return elapsed(Math.max(...toolTimes));
+  const duration = activityDuration(executions);
+  if (duration !== undefined) return elapsed(duration);
   if (current && startedAt && endedAt) return elapsed(endedAt - startedAt);
   return undefined;
 }

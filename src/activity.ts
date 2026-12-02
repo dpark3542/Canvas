@@ -45,6 +45,30 @@ export function toolDuration(durationMs: number | undefined) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 
+/** Prefer the native item lifecycle over its optional execution-only duration. */
+export function executionDuration(execution: ToolExecution | undefined): number | undefined {
+  const started = execution?.startedAtMs, completed = execution?.completedAtMs;
+  if (typeof started === 'number' && Number.isFinite(started) && typeof completed === 'number' && Number.isFinite(completed) && completed >= started) return completed - started;
+  return execution?.durationMs;
+}
+
+/** Wall-clock span for a batch: parallel calls do not get added together. */
+export function activityDuration(executions: Iterable<ToolExecution | undefined>): number | undefined {
+  let earliest = Infinity, latest = -Infinity, fallback: number | undefined, count = 0;
+  for (const execution of executions) {
+    count++;
+    const started = execution?.startedAtMs, completed = execution?.completedAtMs;
+    if (typeof started === 'number' && Number.isFinite(started)) earliest = Math.min(earliest, started);
+    if (typeof completed === 'number' && Number.isFinite(completed)) latest = Math.max(latest, completed);
+    const duration = executionDuration(execution);
+    if (duration !== undefined && Number.isFinite(duration) && duration >= 0) fallback = duration;
+  }
+  if (earliest !== Infinity && latest !== -Infinity && latest >= earliest) return latest - earliest;
+  // A maximum/sum of several individual durations is not a reliable elapsed
+  // time: the calls may have been parallel or separated by model work.
+  return count === 1 ? fallback : undefined;
+}
+
 export type ActivityPart = { index: number } & ({ type: 'block'; block: Block } | { type: 'exploration'; blocks: Block[] });
 export function activityParts(content: Assistant['content']): ActivityPart[] {
   const parts: ActivityPart[] = [];

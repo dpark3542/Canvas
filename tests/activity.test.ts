@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Block, ToolExecution } from '../shared.ts';
-import { activityParts, explorationSummary, toolArguments, toolDuration, toolKind, toolPresentation, toolPreview, toolState } from '../src/activity.ts';
+import { activityDuration, activityParts, executionDuration, explorationSummary, toolArguments, toolDuration, toolKind, toolPresentation, toolPreview, toolState } from '../src/activity.ts';
 
 const result = { content: [{ type: 'text' as const, text: 'output' }], details: {} };
 const call = (id: string, name = 'read'): Extract<Block, { type: 'toolCall' }> => ({ type: 'toolCall', id, name, arguments: { path: id } });
@@ -79,4 +79,13 @@ test('durations do not invent measurements for legacy history or invalid values'
   assert.equal(toolDuration(undefined), ''); assert.equal(toolDuration(NaN), ''); assert.equal(toolDuration(-1), '');
   assert.equal(toolDuration(0), '<1s'); assert.equal(toolDuration(999), '<1s');
   assert.equal(toolDuration(1000), '1s'); assert.equal(toolDuration(84_123), '1m 24s');
+});
+
+test('activity duration uses the native wall-clock span instead of the longest individual tool', () => {
+  const first: ToolExecution = { toolName: 'read', args: {}, running: false, durationMs: 50, startedAtMs: 1_000, completedAtMs: 1_400 };
+  const second: ToolExecution = { toolName: 'bash', args: {}, running: false, durationMs: 100, startedAtMs: 4_000, completedAtMs: 9_000 };
+  assert.equal(executionDuration(first), 400);
+  assert.equal(activityDuration([first, second]), 8_000);
+  assert.equal(activityDuration([{ toolName: 'read', args: {}, running: false, durationMs: 50 }]), 50);
+  assert.equal(activityDuration([{ toolName: 'read', args: {}, running: false, durationMs: 50 }, { toolName: 'read', args: {}, running: false, durationMs: 100 }]), undefined);
 });
