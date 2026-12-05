@@ -33,7 +33,7 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .sidebar-hidden .sidebar-slot { pointer-events: none; }
 .sidebar-hidden .sidebar-backdrop { display: none; }
 .sidebar-header, .new-session, .sidebar-footer { flex-shrink: 0; }
-.sidebar-backdrop { display: none; }
+.sidebar-backdrop, .details-backdrop { display: none; }
 .sidebar-header { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 14px; }
 .sidebar-header strong { font-size: 19px; letter-spacing: -.6px; font-weight: 600; }
 .new-session { text-align: left; padding: 10px; font-size: 14px; display: flex; align-items: center; gap: 10px; }
@@ -301,7 +301,7 @@ dialog textarea { resize: vertical; line-height: 1.6; }
 /* Animate state changes, not streamed tokens or history insertion. */
 .activity-shimmer { color: transparent; background: linear-gradient(100deg, var(--activity-text) 25%, var(--text) 45%, var(--activity-text) 65%); background-size: 250% 100%; background-clip: text; -webkit-background-clip: text; animation: activity-shimmer 2s linear infinite; }
 :is(.thinking, .activity-group, .tool-block, .tool-details)[open] > :not(summary), dialog[open], .menu-panel { animation: surface-reveal var(--motion-pane) var(--motion-ease); }
-dialog[open]::backdrop, .sidebar-backdrop { animation: backdrop-reveal var(--motion-pane) var(--motion-ease); }
+dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdrop-reveal var(--motion-pane) var(--motion-ease); }
 @keyframes activity-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @keyframes surface-reveal { from { opacity: 0; } to { opacity: 1; } }
 @keyframes work-log-reveal { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
@@ -323,13 +323,13 @@ dialog[open]::backdrop, .sidebar-backdrop { animation: backdrop-reveal var(--mot
 }
 @media (max-width: 760px) {
   .app, .app.sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
-  .sidebar-resize, .right-pane-toggle { display: none; }
-  .right-pane { display: none; }
+  .sidebar-resize { display: none; }
+  .right-pane { position: fixed; inset: 0 0 0 auto; width: min(320px, 88vw); z-index: 20; box-shadow: -6px 0 40px #0001; }
   .sidebar-slot { position: fixed; inset: 0 auto 0 0; width: min(280px, 85vw); z-index: 20; overflow: visible; }
-  .sidebar { position: relative; width: 100%; z-index: 20; box-shadow: 6px 0 40px #0001; }
-  .sidebar-hidden .sidebar { transform: translateX(-100%); }
-  .sidebar-backdrop { display: block; position: fixed; inset: 0; background: #0003; border-radius: 0; z-index: 19; }
-  .sidebar-backdrop:hover { background: #0003; }
+  .sidebar { position: relative; width: 100%; z-index: 20; box-shadow: 6px 0 40px #0001; transition-property: transform; }
+  .sidebar-hidden .sidebar { transform: translateX(-100%); transition-property: transform, visibility; }
+  .sidebar-backdrop, .details-backdrop { display: block; position: fixed; inset: 0; background: #0003; border-radius: 0; z-index: 19; }
+  .sidebar-backdrop:hover, .details-backdrop:hover { background: #0003; }
   main { border-left: 0; border-radius: 0; }
   .session-header { padding: 10px 16px; }
   .conversation { padding: 12px 18px 24px; }

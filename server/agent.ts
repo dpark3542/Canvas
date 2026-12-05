@@ -12,6 +12,7 @@ import { historyPage } from './history.ts';
 import { expandPath, Sessions } from './sessions.ts';
 import type { CodexNotification, CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
+import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages } from './input.ts';
 
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
 // Canvas only reads fields it displays and leaves unknown fields owned by Codex.
@@ -46,6 +47,7 @@ type Run = {
   toolsByItem: Map<string, { name: string; args: unknown; turnId: string }>;
   localUsers: Map<string, LocalUser>;
   queued: QueuedSubmission[];
+  restoring: Set<string>;
   queueVersion: number;
   awaitingQueuedTurn: boolean;
   queueWaitTimer?: ReturnType<typeof setTimeout>;
@@ -293,7 +295,7 @@ export class Agent {
     return {
       thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), disposed: false, hydrating: true, deferred: [],
       modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), assistants: new Map(), itemTurns: new Map(),
-      itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], queueVersion: 0,
+      itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], restoring: new Set(), queueVersion: 0,
       awaitingQueuedTurn: false, preventQueueStart: false, settling: false,
     };
   }
@@ -706,14 +708,56 @@ export class Agent {
       if (!cursor) break;
     }
     if (run.disposed || version !== run.queueVersion) return run.queued;
-    run.queued = submissions;
-    const followUp = submissions.map(submission => this.inputText(array(submission.input)));
-    this.dispatch(run, { type: 'queue_update', steering: [], followUp });
-    this.refreshState(run);
+    this.publishQueue(run, submissions);
     return submissions;
   }
-  private inputText(input: unknown[]) {
-    return this.displayInputs(input).map(block => block.type === 'text' ? block.text : '[Image attachment]').join('\n').trim();
+  private publishQueue(run: Run, submissions: QueuedSubmission[]) {
+    run.queued = submissions;
+    const followUp = submissions.map(({ id, input }) => ({
+      id,
+      text: array(input).map(raw => {
+        const item = record(raw);
+        return item?.type === 'text' && typeof item.text === 'string' ? item.text : '[Attachment]';
+      }).join('\n').trim(),
+    }));
+    this.dispatch(run, { type: 'queue_update', steering: [], followUp });
+    this.refreshState(run);
+  }
+  private async queuedDraft(submission: QueuedSubmission): Promise<{ message: string; images: PromptImage[] }> {
+    const unavailable = () => new Conflict('This follow-up contains an attachment or input Canvas cannot restore. It is still queued.');
+    const messages: string[] = [], images: PromptImage[] = [];
+    let total = 0;
+    for (const raw of array(submission.input)) {
+      const item = record(raw);
+      if (item?.type === 'text' && typeof item.text === 'string') { messages.push(item.text); continue; }
+      if (images.length >= 6) throw unavailable();
+      if (item?.type === 'localImage' && typeof item.path === 'string' && isInside(this.attachmentsDir, item.path)) {
+        // Never open arbitrary paths from a Codex thread. Resolve the actual
+        // path as well as the requested name to reject escaping symlinks.
+        const image = await (async () => {
+          const root = await realpath(this.attachmentsDir);
+          const full = await realpath(item.path as string);
+          if (!isInside(root, full)) return;
+          const info = await stat(full);
+          if (!info.isFile() || info.size > IMAGE_BYTES || total + info.size > IMAGE_TOTAL_BYTES) return;
+          return this.readStoredImage(full);
+        })().catch(() => undefined);
+        if (!image) throw unavailable();
+        images.push(image);
+        total += Buffer.from(image.data, 'base64').length;
+      } else if (item?.type === 'image' && typeof item.url === 'string') {
+        // Inline pixels are safe to restore without network access.
+        const match = item.url.match(/^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
+        if (!match || match[2].length > Math.ceil(IMAGE_BYTES / 3) * 4) throw unavailable();
+        images.push({ type: 'image', mimeType: match[1], data: match[2] });
+        total += Buffer.from(match[2], 'base64').length;
+      } else throw unavailable();
+      if (total > IMAGE_TOTAL_BYTES) throw unavailable();
+    }
+    const message = messages.join('\n');
+    if (Buffer.byteLength(message) > 1024 * 1024 || (!message.trim() && !images.length)) throw unavailable();
+    try { return { message, images: promptImages(images) ?? [] }; }
+    catch { throw unavailable(); }
   }
   private async clearQueue(run: Run): Promise<QueuedSubmission[]> {
     this.clearQueuedTurnWait(run);
@@ -729,18 +773,43 @@ export class Agent {
       } catch { return undefined; }
     }))).filter((submission): submission is QueuedSubmission => !!submission);
     run.queueVersion++;
-    run.queued = [];
-    this.dispatch(run, { type: 'queue_update', steering: [], followUp: [] });
-    this.refreshState(run);
+    this.publishQueue(run, []);
     return removed;
   }
-  async dequeue(sessionId: string) {
+  async dequeue(sessionId: string, submissionId: string) {
     if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
     const run = this.active;
     if (!run || run.thread.id !== sessionId) throw new Conflict('The active conversation changed in another tab. Please try again.');
-    const removed = await this.clearQueue(run);
-    const message = removed.map(submission => this.inputText(array(submission.input))).filter(Boolean).join('\n\n');
-    return { message };
+    if (run.restoring.has(submissionId)) throw new Conflict('Canvas is already restoring this follow-up.');
+    run.restoring.add(submissionId);
+    try {
+      const submission = (await this.refreshQueue(run)).find(entry => entry.id === submissionId);
+      if (!submission) throw new Conflict('This follow-up has already started or been removed.');
+      const draft = await this.queuedDraft(submission);
+      if (this.changing || this.active !== run) throw new Conflict('The active conversation changed in another tab. Please try again.');
+      const activeTurnId = run.activeTurnId;
+      try {
+        await this.codex.request('thread/queue/delete', { threadId: run.thread.id, queuedSubmissionId: submissionId });
+      } catch {
+        throw new Conflict('Could not remove this follow-up from the queue. It may have already started.');
+      }
+      // Send the recovered draft even if fetching a new queue snapshot fails.
+      if (!run.disposed) {
+        run.queueVersion++;
+        this.publishQueue(run, run.queued.filter(entry => entry.id !== submissionId));
+        const remaining = await this.refreshQueue(run).catch(() => undefined);
+        // A running turn can now finish normally if the final pending item
+        // was restored. Never clear the hand-off flag once the original turn
+        // has ended: Codex could already be starting a different submission.
+        if (remaining?.length === 0 && activeTurnId && run.activeTurnId === activeTurnId && run.activeTurns.has(activeTurnId)) {
+          run.awaitingQueuedTurn = false;
+          this.clearQueuedTurnWait(run);
+        }
+      }
+      return draft;
+    } finally {
+      run.restoring.delete(submissionId);
+    }
   }
 
   async rewrite(sessionId: string, revision: string, position: number, replacement: string) {

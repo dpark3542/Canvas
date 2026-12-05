@@ -7,14 +7,17 @@ import type { Assistant, Message } from '../shared.ts';
 import { testPng as png } from './image.ts';
 const assistant: Assistant = { role: 'assistant', content: [], timestamp: 2, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
 
-test('annotations-only prompts are real native text; empty prompts without annotations stay invalid', () => {
+test('annotations-only and image-only prompts are accepted; empty prompts stay invalid', () => {
   const note = { quote: 'A quoted <script> & a sentence.', comment: 'Please explain this.', source: 'Codex message · 5' };
   const command = promptInput({ message: '', annotations: [note] });
   assert.equal(command.type, 'prompt');
   assert(command.message.includes(note.comment)); assert(command.message.includes(JSON.stringify(note.quote)));
   assert.equal(promptInput({ message: 'hello' }).message, 'hello');
   assert(promptInput({ message: 'More context', annotations: [note] }).message.startsWith('More context\n\n'));
-  assert.throws(() => promptInput({ message: '', images: [{ type: 'image', data: png, mimeType: 'image/png' }] }), /Missing message/);
+  const image = { type: 'image', data: png, mimeType: 'image/png' };
+  assert.deepEqual(promptInput({ message: '', images: [image] }), { type: 'prompt', message: '', images: [image] });
+  assert.equal(promptInput({ message: '  ', images: [image] }).message, '');
+  assert.throws(() => promptInput({ message: '', images: [] }), /Missing message/);
   assert.throws(() => promptInput({ message: '', annotations: [] }), /Missing message/);
   assert.throws(() => promptInput({ message: '', annotations: [{ ...note, comment: ' ' }] }), /annotation/);
   assert.throws(() => promptInput({ message: 'hi', annotations: Array(33).fill(note) }), /32/);

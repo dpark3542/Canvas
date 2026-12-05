@@ -18,10 +18,10 @@ function positionMenu(menu: HTMLDetailsElement) {
   panel.style.top = `${Math.max(8, Math.min(summary.bottom + 4, window.innerHeight - panel.offsetHeight - 8))}px`;
 }
 
-export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onFolder, onSave }: {
+export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onFolder, onSave, onClose }: {
   metadata: Metadata; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
-  onFolder: (folder?: Folder, parentId?: string) => void; onSave: (value: Preferences) => void;
+  onFolder: (folder?: Folder, parentId?: string) => void; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
   const [dragged, setDragged] = useState<string>();
@@ -118,9 +118,9 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
     </section>;
   }
   return <>
-    <button className="sidebar-backdrop" aria-label="Close sidebar" onClick={() => onSave({ ...metadata, sidebarCollapsed: true })} />
+    <button className="sidebar-backdrop" aria-label="Close sidebar" tabIndex={-1} onClick={onClose} />
     <aside className="sidebar" ref={sidebar}>
-      <div className="sidebar-header"><strong>Canvas</strong><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={() => onSave({ ...metadata, sidebarCollapsed: true })}><Icon name="panel" /></button></div>
+      <div className="sidebar-header"><strong>Canvas</strong><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button></div>
       <button className="new-session" onClick={onNew} disabled={pending}><Icon name="edit" />New chat</button>
       <button className="new-session new-folder" onClick={() => onFolder()}><Icon name="folder" />New folder</button>
       <nav aria-label="Sessions">

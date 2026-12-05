@@ -5,11 +5,12 @@ import { readImages, type Draft } from './drafts.ts';
 import { Icon } from './Icon.tsx';
 import { matches, shortcuts } from './shortcuts.ts';
 
-export function Composer({ draft, update, busy, pending, connected, hasMessages, state, models, levels, onSend, onStop, onCommand, onAnnotation, onError }: {
+export function Composer({ draft, update, busy, pending, connected, hasMessages, state, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading }: {
   draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; connected: boolean; hasMessages: boolean;
   state: SessionState | null; models: Model[]; levels: string[];
   onSend: () => void; onStop: () => void; onCommand: (command: { type: 'set_model'; provider: string; modelId: string } | { type: 'set_thinking_level'; level: NonNullable<SessionState>['thinkingLevel'] }) => void;
   onAnnotation: (note: Annotation) => void; onError: (error: unknown) => void;
+  restoring: boolean; onAttachmentReading: (reading: boolean) => void;
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
@@ -25,16 +26,17 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   const currentModel = state?.model;
   const choices = currentModel && !models.some(m => m.id === currentModel.id && m.provider === currentModel.provider) ? [currentModel, ...models] : models;
   const imageUnsupported = !!(draft.images.length && currentModel?.input && !currentModel.input.includes('image'));
-  const canSend = !!(draft.text.trim() || draft.annotations.length) && !reading && !imageUnsupported && connected;
+  const hasContent = !!(draft.text.trim() || draft.annotations.length || draft.images.length);
+  const canSend = hasContent && !reading && !restoring && !imageUnsupported && connected;
   async function attach(items: File[]) {
-    if (!items.length || reading) return;
-    setReading(true);
+    if (!items.length || reading || restoring) return;
+    setReading(true); onAttachmentReading(true);
     try {
       const images = await readImages(items, draft.images);
       // update belongs to this session's draft even if navigation unmounted us.
       update(old => ({ ...old, images: [...old.images, ...images] }));
     } catch (error) { if (mounted.current) onError(error); }
-    finally { if (mounted.current) setReading(false); }
+    finally { onAttachmentReading(false); if (mounted.current) setReading(false); }
   }
   return <>
     {draft.annotations.length > 0 && <div className="annotation-list" aria-label="Pending annotations">{draft.annotations.map((note, index) => <div className="annotation-card" key={note.id}>
@@ -43,7 +45,8 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
     </div>)}</div>}
     {draft.images.length > 0 && <div className="attachment-list" aria-label="Image attachments">{draft.images.map(image => <div className="attachment" key={image.id}><img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} /><button type="button" aria-label={`Remove image ${image.name}`} onClick={() => update(old => ({ ...old, images: old.images.filter(i => i.id !== image.id) }))}><Icon name="close" size={13} /></button></div>)}</div>}
     <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend && !pending) onSend(); }}>
-      <textarea ref={textarea} aria-label="Prompt" aria-description={`${busy ? 'Enter to steer the running response.' : 'Enter to send.'} Shift+Enter for a new line. Paste an image to attach it. ${shortcuts.expand.label} expands selection; ${shortcuts.shrink.label} shrinks it.`} placeholder={draft.annotations.length ? 'Add a message, or send just your annotations' : busy ? 'Send a message to steer Codex' : hasMessages ? 'Ask for follow-up changes' : 'Ask Codex anything'} value={draft.text} onChange={event => update(old => ({ ...old, text: event.target.value }))} onPaste={event => {
+      <textarea ref={textarea} readOnly={restoring} aria-label="Prompt" aria-description={`${busy ? 'Enter to steer the running response.' : 'Enter to send.'} Shift+Enter for a new line. Paste an image to attach it. ${shortcuts.expand.label} expands selection; ${shortcuts.shrink.label} shrinks it.`} placeholder={draft.annotations.length ? 'Add a message, or send just your annotations' : busy ? 'Send a message to steer Codex' : hasMessages ? 'Ask for follow-up changes' : 'Ask Codex anything'} value={draft.text} onChange={event => update(old => ({ ...old, text: event.target.value }))} onPaste={event => {
+        if (restoring) return;
         const images = [...event.clipboardData.items].filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter((file): file is File => !!file);
         if (!images.length) return;
         event.preventDefault();
@@ -52,7 +55,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
         void attach(images);
       }} onKeyDown={event => { if (matches(event.nativeEvent, 'send')) { event.preventDefault(); if (!event.repeat && canSend && !pending) onSend(); } }} />
       <div className="composer-toolbar">
-        <button type="button" className="icon-button attach-button" aria-label="Attach images" title="Add photos" disabled={reading} onClick={() => files.current?.click()}><Icon name="plus" size={22} /></button>
+        <button type="button" className="icon-button attach-button" aria-label="Attach images" title="Add photos" disabled={reading || restoring} onClick={() => files.current?.click()}><Icon name="plus" size={22} /></button>
         <input ref={files} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={event => { void attach([...event.currentTarget.files ?? []]); event.currentTarget.value = ''; }} />
         {reading && <span className="attachment-status" role="status">Reading images…</span>}
         <div className="model-controls">
@@ -60,7 +63,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
           {currentModel ? <span className="select-control"><select aria-label="Model" title="Codex model" disabled={pending || busy || !connected} value={JSON.stringify([currentModel.provider, currentModel.id])} onChange={event => { const [provider, modelId] = JSON.parse(event.target.value); onCommand({ type: 'set_model', provider, modelId }); }}>{[...new Set(choices.map(m => m.provider))].map(provider => <optgroup label={provider} key={provider}>{choices.filter(m => m.provider === provider).map(m => <option key={m.id} value={JSON.stringify([m.provider, m.id])}>{m.name || m.id}</option>)}</optgroup>)}</select><Icon name="chevron" size={12} /></span> : <span className="model-default">Codex defaults</span>}
           {levels.length > 1 && <span className="select-control"><select aria-label="Thinking level" title="Thinking level" disabled={pending || busy || !connected} value={state?.thinkingLevel} onChange={event => onCommand({ type: 'set_thinking_level', level: event.target.value as SessionState['thinkingLevel'] })}>{levels.map(level => <option key={level} value={level}>{level === 'xhigh' ? 'Extra high' : level[0].toUpperCase() + level.slice(1)}</option>)}</select><Icon name="chevron" size={12} /></span>}
         </div>
-        {busy && !!(draft.text.trim() || draft.annotations.length) && <button className="send" type="submit" aria-label="Steer response" title="Send to steer Codex · Enter" disabled={!canSend || pending}><Icon name="arrow" size={21} /></button>}
+        {busy && hasContent && <button className="send" type="submit" aria-label="Steer response" title="Send to steer Codex · Enter" disabled={!canSend || pending}><Icon name="arrow" size={21} /></button>}
         {busy || pending ? <button className="send" type="button" aria-label="Interrupt generation" title={`Stop and clear pending follow-ups · ${shortcuts.interrupt.label}`} onClick={onStop} disabled={!state || !connected}><Icon name="stop" size={19} /></button> : <button className="send" type="submit" aria-label="Send prompt" title={imageUnsupported ? 'This model does not accept images' : `Send · ${shortcuts.send.label}`} disabled={!canSend || pending}><Icon name="arrow" size={21} /></button>}
       </div>
       {imageUnsupported && <p className="attachment-warning" role="alert">This model does not accept images. Choose an image-capable model or remove the attachments.</p>}

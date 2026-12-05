@@ -287,17 +287,17 @@ const MessageView = memo(function MessageView({ message, position, messages, off
   </article>;
 }, (previous, next) => previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.turn === next.turn && previous.groups === next.groups && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.current === next.current && previous.runStartedAt === next.runStartedAt && previous.runEndedAt === next.runEndedAt && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
 
-function QueuedMessage({ text, kind, onDequeue }: { text: string; kind: 'steer' | 'followUp'; onDequeue: () => void }) {
-  return <button type="button" className="message user queued-message" aria-label={`Restore pending ${kind === 'steer' ? 'steering' : 'follow-up'} message`} title="Return pending follow-ups to the composer" onClick={onDequeue}>
-    <span>{text}</span><span className="queued-message-hint">Follow-up · click to edit</span>
+function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?: string; onDequeue: () => void }) {
+  return <button type="button" className="message user queued-message" aria-label="Restore pending follow-up message" title={disabled ?? 'Return this follow-up to the composer'} disabled={!!disabled} onClick={onDequeue}>
+    <span>{text}</span><span className="queued-message-hint">{disabled ?? 'Follow-up · click to edit'}</span>
   </button>;
 }
 
-export function Conversation({ transcript, cwd, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue }: {
+export function Conversation({ transcript, cwd, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
   transcript: Transcript; cwd: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
   annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
-  canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: () => void; onDequeue: () => void;
+  canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: () => void; onDequeue: (submissionId: string) => void; dequeueDisabled?: string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
@@ -445,7 +445,6 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
   }
   const liveText = transcript.busy && transcript.messages.some(message => message.role === 'assistant' && message.stopReason === 'pending' && message.content.some(block => block?.type === 'text' && block.text));
   const hasLiveActivity = !!current?.groups.some(group => group.active);
-  const queued = [...transcript.queued.steering.map(text => ({ text, kind: 'steer' as const })), ...transcript.queued.followUp.map(text => ({ text, kind: 'followUp' as const }))];
   const liveDuration = transcript.runStartedAt ? elapsed(now - transcript.runStartedAt) : undefined;
   return <div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
@@ -470,7 +469,8 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
         return <MessageView key={messageKey(message, offset + index)} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} turn={turn} groups={plan.groupsByMessage.get(index) ?? noGroups} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} current={isCurrent} runStartedAt={transcript.runStartedAt} runEndedAt={transcript.runEndedAt} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} />;
       })}
       {transcript.busy && !hasLiveActivity && !liveText && <div className="work-log work-log-live live-status" role="status"><div className="work-log-toggle"><span>Working{liveDuration ? ` for ${liveDuration}` : ''}…</span></div><div className="live-work-preview"><span className="activity-shimmer">{transcript.activity || 'Working'}</span></div></div>}
-      {queued.map((message, index) => <QueuedMessage key={`${message.kind}:${index}:${message.text}`} {...message} onDequeue={onDequeue} />)}
+      {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
+      {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
     <Annotations root={scroller} annotations={annotations} focus={annotationFocus} onAdd={onAddAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
   </div>;

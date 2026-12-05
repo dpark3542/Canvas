@@ -46,7 +46,7 @@ test('Codex adapter preserves images, annotations, steering, follow-ups, rewrite
   const followUp = await app.agent.command(id, { type: 'prompt', message: 'Continue afterward.', streamingBehavior: 'followUp' });
   assert.deepEqual(followUp, { disposition: 'followUp' });
   await wait(() => app.agent.view.state!.pendingMessageCount === 1);
-  const restored = await app.agent.dequeue(id);
+  const restored = await app.agent.dequeue(id, app.agent.view.transcript.queued.followUp[0].id);
   assert.match(restored.message, /Continue afterward/);
   fixture.releaseThoughts();
   await wait(() => !app.agent.view.transcript.busy);

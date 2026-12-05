@@ -159,7 +159,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'conversation id') }));
           case '/api/history': return json(res, 200, agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
-          case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id')));
+          case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id'), text(input.submissionId, 'submission id')));
           case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement')));
           case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'conversation id'), input.completed as number));
           case '/api/rename': await agent.rename(text(input.path, 'conversation id'), text(input.name, 'name')); return json(res, 200, {});

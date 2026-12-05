@@ -26,8 +26,9 @@ test('model controls and steered live prompt remain usable with Codex', async ({
   await expect(page.getByRole('button', { name: 'Send prompt' })).toBeEnabled();
   await page.getByRole('button', { name: 'Send prompt' }).click();
   await expect.poll(() => app.agent.view.transcript.busy).toBe(true);
-  await expect(page.getByRole('button', { name: 'Steer response' })).toBeVisible();
-  await page.getByRole('textbox', { name: 'Prompt' }).fill('Use this new direction.');
+  await expect(prompt).toHaveValue('');
+  await prompt.fill('Use this new direction.');
+  await expect(page.getByRole('button', { name: 'Steer response' })).toBeEnabled();
   await page.getByRole('button', { name: 'Steer response' }).click();
   fixture.releaseThoughts();
   await expect(page.getByLabel('Conversation', { exact: true }).getByText('Use this new direction.')).toBeVisible();

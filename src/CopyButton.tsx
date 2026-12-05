@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon.tsx';
 
-async function copyText(text: string) {
+export async function copyText(text: string) {
   if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
   const input = document.createElement('textarea');
   input.value = text; input.setAttribute('readonly', ''); input.style.cssText = 'position:fixed;opacity:0';

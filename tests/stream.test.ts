@@ -34,8 +34,8 @@ test('streaming text, thinking and tool arguments are replaced by authoritative 
 });
 test('native queue updates retain pending follow-up text until Codex clears it', () => {
   let transcript = emptyTranscript();
-  transcript = reduceTranscript(transcript, { type: 'queue_update', steering: ['Steer here'], followUp: ['Then continue'] });
-  assert.deepEqual(transcript.queued, { steering: ['Steer here'], followUp: ['Then continue'] });
+  transcript = reduceTranscript(transcript, { type: 'queue_update', steering: ['Steer here'], followUp: [{ id: 'queued-1', text: 'Then continue' }] });
+  assert.deepEqual(transcript.queued, { steering: ['Steer here'], followUp: [{ id: 'queued-1', text: 'Then continue' }] });
   transcript = reduceTranscript(transcript, { type: 'queue_update', steering: [], followUp: [] });
   assert.deepEqual(transcript.queued, { steering: [], followUp: [] });
 });

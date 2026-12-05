@@ -29,7 +29,7 @@ export type CanvasAgentEvent =
   | { type: 'compaction_start' }
   | { type: 'compaction_end'; errorMessage?: string }
   | { type: 'auto_retry_start'; attempt: number; maxAttempts: number; delayMs?: number; errorMessage?: string }
-  | { type: 'queue_update'; steering: string[]; followUp: string[] }
+  | { type: 'queue_update'; steering: string[]; followUp: QueuedFollowUp[] }
   | { type: 'message_start'; message: Message }
   | { type: 'message_end'; message: Message }
   | { type: 'message_update'; usage?: unknown; assistantMessageEvent: AssistantMessageEvent }
@@ -76,7 +76,8 @@ export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };
   isError?: boolean; durationMs?: number; startedAtMs?: number; completedAtMs?: number; parentToolCallId?: string; record?: NestedToolCall;
 };
-export type QueuedMessages = { steering: string[]; followUp: string[] };
+export type QueuedFollowUp = { id: string; text: string };
+export type QueuedMessages = { steering: string[]; followUp: QueuedFollowUp[] };
 export type Transcript = {
   messages: Message[]; tools: Record<string, ToolExecution>; argumentText: Record<string, string>; queued: QueuedMessages;
   busy: boolean; activity: string; runStartedAt?: number; runEndedAt?: number;
