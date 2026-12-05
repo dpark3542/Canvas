@@ -384,6 +384,12 @@ export class Agent {
         assistant.message.content.push({ type: 'thinking', thinking });
         continue;
       }
+      if (item.type === 'agentMessage') {
+        const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
+        assistant.textBlocks.set(item.id, assistant.message.content.length);
+        assistant.message.content.push({ type: 'text', text: text(item.text) ?? '' });
+        continue;
+      }
       const tool = this.toolShape(item);
       if (tool) {
         const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
@@ -398,11 +404,6 @@ export class Agent {
           ...(startedAtMs !== undefined ? { startedAtMs } : {}), ...(completedAtMs !== undefined ? { completedAtMs } : {}),
         };
         continue;
-      }
-      if (item.type === 'agentMessage') {
-        const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
-        assistant.textBlocks.set(item.id, assistant.message.content.length);
-        assistant.message.content.push({ type: 'text', text: text(item.text) ?? '' });
       }
     }
     for (const [turnId, assistant] of run.assistants) {

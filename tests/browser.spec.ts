@@ -39,3 +39,49 @@ test('Canvas renders a Codex conversation, tool activity, rename and interruptio
   await page.getByRole('button', { name: 'Interrupt generation' }).click();
   await expect(page.getByText('Interrupted')).toBeVisible();
 });
+
+test('a turn finished in the background stays unread until its conversation is reopened', async ({ page }) => {
+  await connect(page);
+  const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+  const send = page.getByRole('button', { name: 'Send prompt' });
+  const conversation = page.getByLabel('Conversation', { exact: true });
+  const row = (name: string) => page.locator('.session-row').filter({ hasText: name });
+  async function createNamedChat(name: string) {
+    await createChat(page);
+    await page.getByRole('button', { name: 'Rename current session' }).click();
+    await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(row(name)).toHaveAttribute('aria-current', 'page');
+  }
+
+  await createNamedChat('Background turn');
+  await createNamedChat('Foreground turn');
+
+  await row('Background turn').click();
+  await expect(row('Background turn')).toHaveAttribute('aria-current', 'page');
+  await prompt.fill('slow background response');
+  await send.click();
+  await expect(conversation.getByText('streaming', { exact: true })).toBeVisible();
+  await expect(row('Background turn').getByRole('img', { name: 'Working' })).toBeVisible();
+
+  await row('Foreground turn').click();
+  await expect(row('Foreground turn')).toHaveAttribute('aria-current', 'page');
+  await expect(row('Background turn').getByRole('img', { name: 'Working' })).toBeVisible();
+  await prompt.fill('foreground response');
+  await send.click();
+  const foregroundReply = 'Fixture reply: foreground response';
+  await expect(conversation.getByText(foregroundReply, { exact: true })).toBeVisible();
+
+  fixture.releaseThoughts();
+  await expect(row('Background turn').getByRole('img', { name: 'Finished · unread' })).toBeVisible();
+  await expect(row('Foreground turn').getByRole('img', { name: 'Finished · read' })).toBeVisible();
+  await expect(conversation.getByText('streaming finished.', { exact: true })).toHaveCount(0);
+  await expect(conversation.getByText(foregroundReply, { exact: true })).toBeVisible();
+
+  await row('Background turn').click();
+  await expect(row('Background turn')).toHaveAttribute('aria-current', 'page');
+  await expect(conversation.getByText('slow background response', { exact: true })).toBeVisible();
+  await expect(conversation.getByText('streaming finished.', { exact: true })).toBeVisible();
+  await expect(conversation.getByText(foregroundReply, { exact: true })).toHaveCount(0);
+  await expect(row('Background turn').getByRole('img', { name: 'Finished · read' })).toBeVisible();
+});
