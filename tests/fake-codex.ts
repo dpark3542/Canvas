@@ -1,3 +1,4 @@
+import type { GoalStatus, ThreadGoal } from '../goals.ts';
 import { randomUUID } from 'node:crypto';
 import type { CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexNoticeListener, CodexRpc } from '../server/codex.ts';
 
@@ -25,6 +26,7 @@ export class FakeCodex implements CodexRpc {
   private readonly notices = new Set<CodexNoticeListener>();
   private readonly disconnects = new Set<CodexDisconnectListener>();
   private readonly threads = new Map<string, Thread>();
+  private readonly goals = new Map<string, ThreadGoal>();
   private readonly held = new Map<string, Held>();
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
@@ -87,6 +89,27 @@ export class FakeCodex implements CodexRpc {
       }
       case 'thread/read': return { thread: this.publicThread(this.requireThread(params)) } as T;
       case 'thread/resume': return this.response(this.requireThread(params)) as T;
+      case 'thread/goal/get': return { goal: copy(this.goals.get(this.requireThread(params).id) ?? null) } as T;
+      case 'thread/goal/set': {
+        const threadId = this.requireThread(params).id, previous = this.goals.get(threadId);
+        if (params.origin !== 'user') throw new Error('Expected user goal authorization');
+        const objective = typeof params.objective === 'string' ? params.objective : previous?.objective;
+        if (!objective) throw new Error('No goal set on this thread');
+        const now = this.now() / 1000;
+        const goal: ThreadGoal = { threadId, objective, status: (params.status as GoalStatus | undefined) ?? previous?.status ?? 'active',
+          tokenBudget: previous?.tokenBudget ?? null, tokensUsed: previous?.tokensUsed ?? 0,
+          timeUsedSeconds: previous?.timeUsedSeconds ?? 0, createdAt: previous?.createdAt ?? now, updatedAt: now };
+        this.goals.set(threadId, goal);
+        this.emit('thread/goal/updated', { threadId, goal: copy(goal), turnId: null });
+        return { goal: copy(goal) } as T;
+      }
+      case 'thread/goal/clear': {
+        const threadId = this.requireThread(params).id;
+        if (params.origin !== 'user') throw new Error('Expected user goal authorization');
+        const cleared = this.goals.delete(threadId);
+        if (cleared) this.emit('thread/goal/cleared', { threadId });
+        return { cleared } as T;
+      }
       case 'thread/settings/update': {
         const thread = this.requireThread(params);
         if (typeof params.model === 'string') thread.model = params.model;

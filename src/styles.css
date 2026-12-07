@@ -343,3 +343,17 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
   .session-row { padding-right: 32px; }
   .session-age { display: none; }
 }
+
+/* Native Codex goal status, kept adjacent to the composer. */
+.goal-card{display:flex;align-items:center;gap:10px;padding:9px 10px 9px 12px;margin-bottom:8px;border:1px solid var(--border);border-radius:14px;background:var(--surface);min-width:0}
+.goal-card-icon{display:grid;place-items:center;flex:none;color:var(--muted)}
+.goal-card[data-status=active] .goal-card-icon,.goal-card[data-status=complete] .goal-card-icon{color:var(--text)}
+.goal-card-body{flex:1;min-width:0}
+.goal-card-objective{font-size:13px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.goal-card-status{margin-top:2px;font-size:11px;color:var(--muted)}
+.goal-menu{position:relative;flex:none}
+.goal-menu summary{cursor:pointer;list-style:none}
+.goal-menu summary::-webkit-details-marker{display:none}
+.goal-menu-items{position:absolute;right:0;bottom:calc(100% + 4px);z-index:4;display:grid;min-width:132px;padding:4px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 5px 18px #0002}
+.goal-menu-items button{padding:7px 9px;border:0;background:none;border-radius:6px;text-align:left;white-space:nowrap}
+.goal-menu-items button:not(:disabled):hover,.goal-menu-items button:focus-visible{background:var(--hover)}

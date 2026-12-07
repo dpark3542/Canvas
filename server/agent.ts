@@ -6,6 +6,7 @@ import {
   type Assistant, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
   type Model, type CanvasAgentEvent, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type Transcript, type UserMessage,
 } from '../shared.ts';
+import type { GoalAction, ThreadGoal } from '../goals.ts';
 import { UNSORTED } from '../folders.ts';
 import { inferredContexts, mergeContexts } from '../contexts.ts';
 import { historyPage } from './history.ts';
@@ -49,6 +50,7 @@ type Run = {
   queued: QueuedSubmission[];
   restoring: Set<string>;
   queueVersion: number;
+  goalVersion: number;
   awaitingQueuedTurn: boolean;
   queueWaitTimer?: ReturnType<typeof setTimeout>;
   preventQueueStart: boolean;
@@ -145,7 +147,7 @@ export class Agent {
   }
   private runningSessions() {
     const active = this.active?.view.transcript.busy ? [this.active.thread.id] : [];
-    return [...new Set([...active, ...this.background.keys()])];
+    return [...new Set([...active, ...[...this.background.values()].filter(run => run.view.transcript.busy).map(run => run.thread.id)])];
   }
   private publishRuns() { this.publish('runs', this.runningSessions()); }
   history(sessionId: string, cursor: string): HistoryPage {
@@ -261,8 +263,7 @@ export class Agent {
         void this.usage.refresh();
         this.publish('sessions-changed', null);
       } else if (this.background.get(run.thread.id) === run) {
-        this.background.delete(run.thread.id);
-        this.runs.delete(run.thread.id);
+        if (run.view.goal?.status !== 'active') void this.disposeRun(run);
         this.publishRuns();
         this.publish('sessions-changed', null);
       }
@@ -295,7 +296,7 @@ export class Agent {
     return {
       thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), disposed: false, hydrating: true, deferred: [],
       modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), assistants: new Map(), itemTurns: new Map(),
-      itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], restoring: new Set(), queueVersion: 0,
+      itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], restoring: new Set(), queueVersion: 0, goalVersion: 0,
       awaitingQueuedTurn: false, preventQueueStart: false, settling: false,
     };
   }
@@ -319,7 +320,12 @@ export class Agent {
     if (active || isActiveStatus(record(run.thread.status)?.type)) {
       run.view.transcript = { ...run.view.transcript, busy: true, activity: 'Working', runStartedAt: Date.now() };
     }
-    await this.refreshQueue(run).catch(() => {});
+    await Promise.all([
+      this.refreshQueue(run).catch(() => {}),
+      this.codex.request<{ goal: ThreadGoal | null }>('thread/goal/get', { threadId: run.thread.id })
+        .then(value => { run.view.goal = value.goal?.threadId === run.thread.id ? value.goal : null; })
+        .catch(() => { /* Older Codex builds may not support goals. */ }),
+    ]);
     run.view.state = this.stateForBrowser(run);
     run.hydrating = false;
     const deferred = run.deferred.splice(0);
@@ -523,7 +529,8 @@ export class Agent {
   private async retireActive() {
     const run = this.active;
     this.active = undefined;
-    if (run) await this.disposeRun(run);
+    if (run?.view.goal?.status === 'active') this.background.set(run.thread.id, run);
+    else if (run) await this.disposeRun(run);
   }
   private finishChange() {
     this.changing = false; this.holdingTranscript = false;
@@ -646,6 +653,35 @@ export class Agent {
     this.publish('metadata', next);
   }
 
+  private applyGoal(run: Run, goal: ThreadGoal | null) {
+    if (run.disposed || (goal && goal.threadId !== run.thread.id)) return;
+    run.goalVersion++;
+    run.view.goal = goal;
+    if (run === this.active && !this.holdingTranscript) this.publish('goal', { threadId: run.thread.id, goal });
+    if (goal?.status !== 'active' && this.background.get(run.thread.id) === run && !run.view.transcript.busy) {
+      void this.disposeRun(run);
+      this.publishRuns();
+    }
+  }
+
+  private async changeGoal(run: Run, change: GoalAction) {
+    const threadId = run.thread.id;
+    const version = run.goalVersion;
+    const common = { threadId, origin: 'user' };
+    if (change.action === 'clear') {
+      const result = await this.codex.request<{ cleared: boolean }>('thread/goal/clear', common);
+      if (run.goalVersion === version && result.cleared) this.applyGoal(run, null);
+      return;
+    }
+    // A resumed native Goal can start the next turn itself.
+    if (change.action === 'resume' || (change.action === 'set' && !run.view.goal)) run.preventQueueStart = false;
+    const params = change.action === 'set'
+      ? { ...common, objective: change.objective }
+      : { ...common, status: change.action === 'pause' ? 'paused' : 'active' };
+    const result = await this.codex.request<{ goal: ThreadGoal }>('thread/goal/set', params);
+    if (run.goalVersion === version && result.goal) this.applyGoal(run, result.goal);
+  }
+
   async command(sessionId: string, command: CanvasCommand) {
     if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
     const run = this.active;
@@ -659,6 +695,7 @@ export class Agent {
       return result;
     }
     switch (command.type) {
+      case 'goal': return this.changeGoal(run, command);
       case 'abort':
         // Do not let a just-completed turn start one more native follow-up while
         // the user is stopping the conversation.
@@ -877,6 +914,8 @@ export class Agent {
   private handleNotification(run: Run, notification: CodexNotification) {
     const params = notification.params;
     switch (notification.method) {
+      case 'thread/goal/updated': if (record(params.goal)) this.applyGoal(run, params.goal as ThreadGoal); break;
+      case 'thread/goal/cleared': this.applyGoal(run, null); break;
       case 'thread/name/updated': {
         const name = text(params.threadName) ?? '';
         run.name = name || undefined;

@@ -1,3 +1,4 @@
+import type { GoalAction, ThreadGoal } from './goals.ts';
 /** Browser-facing conversation types. They are intentionally Canvas-owned rather
  * than mirroring a particular agent SDK's wire format. */
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
@@ -86,13 +87,14 @@ export type HistoryPosition = { revision: string; offset: number; before?: strin
 export type HistoryPage = HistoryPosition & Pick<Transcript, 'messages' | 'tools'>;
 export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: string[]; error?: string;
-  runningSessions: string[];
+  runningSessions: string[]; goal?: ThreadGoal | null;
 };
 export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
   | { type: 'prompt'; message: string; images?: PromptImage[]; streamingBehavior?: 'steer' | 'followUp' }
   | { type: 'abort' }
+  | ({ type: 'goal' } & GoalAction)
   | { type: 'get_available_models' }
   | { type: 'get_available_thinking_levels' }
   | { type: 'set_model'; provider: string; modelId: string }

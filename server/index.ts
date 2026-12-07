@@ -4,6 +4,7 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CanvasCommand } from '../shared.ts';
+import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict } from './agent.ts';
 import { CodexAppServer, type CodexRpc } from './codex.ts';
 import { expandPath, MetadataStore, Sessions, validatePreferences, validateSessionBookmarks, validateSessionContexts } from './sessions.ts';
@@ -81,6 +82,13 @@ export function controlCommand(value: unknown): CanvasCommand {
   const c = value as Record<string, unknown>;
   switch (c.type) {
     case 'prompt': return promptInput(c);
+    case 'goal': {
+      if (c.action === 'pause' || c.action === 'resume' || c.action === 'clear') return { type: 'goal', action: c.action };
+      if (c.action !== 'set') throw new Error('Unsupported goal action.');
+      const objective = text(c.objective, 'goal objective').trim();
+      if (objective.length > goalObjectiveLimit) throw new Error(`Goal objective must be at most ${goalObjectiveLimit} characters.`);
+      return { type: 'goal', action: 'set', objective };
+    }
     case 'abort': case 'get_available_models': case 'get_available_thinking_levels': return { type: c.type };
     case 'set_model': return { type: 'set_model', provider: text(c.provider, 'provider'), modelId: text(c.modelId, 'modelId') };
     case 'set_thinking_level':

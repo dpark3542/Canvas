@@ -6,7 +6,9 @@ import { SidebarResize } from './SidebarResize.tsx';
 import { RightPane } from './RightPane.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
 import { Composer } from './Composer.tsx';
-import { getDraft, saveDraft, type Draft } from './drafts.ts';
+import { getDraft, loadDraft, saveDraft, type Draft } from './drafts.ts';
+import { GoalCard, GoalDialog } from './Goal.tsx';
+import { goalSlashCommand, type GoalAction, type ThreadGoal } from '../goals.ts';
 import { TextDialog, FolderDialog, RewriteDialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
 import { SelectionExpansion } from './selection.ts';
@@ -18,7 +20,7 @@ export async function api<T>(path: string, input?: unknown): Promise<T> {
   if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
   return value;
 }
-type Modal = { kind: 'new' } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder?: Folder; parentId?: string } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
+type Modal = { kind: 'new' } | { kind:'goal'; initial?:string; sessionId?:string } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder?: Folder; parentId?: string } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
 const blankView: Snapshot = { state: null, cwd: '', transcript: emptyTranscript(), history: { revision: 'empty', offset: 0 }, runningSessions: [] };
 const mobileLayout = '(max-width: 760px)';
 
@@ -112,6 +114,7 @@ export function App() {
       function listen<T>(name: string, receive: (data: T) => void) { events!.addEventListener(name, event => { if (!disposed) receive(JSON.parse((event as MessageEvent).data)); }); }
       listen<Snapshot>('snapshot', setView);
       listen<SessionItem[]>('sessions', setSessions);
+      listen<{ threadId: string; goal: ThreadGoal | null }>('goal', ({ threadId, goal }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal } : v));
       listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
       listen<SessionState>('state', state => setView(v => ({ ...v, state })));
       listen<CanvasAgentEvent>('agent', event => setView(v => {
@@ -198,10 +201,42 @@ export function App() {
     }
     perform(async () => { await api('/api/open', { path }); if (narrow) setMobileSidebarOpen(false); });
   }
+  async function changeGoal(change: GoalAction) {
+    const state = view.state ?? (change.action === 'set' && boot
+      ? (await api<Pick<Snapshot, 'state'>>('/api/new', { cwd: view.cwd || boot.cwd })).state : null);
+    if (!state) throw new Error('No goal in this conversation.');
+    try {
+      await api('/api/command', { sessionId: state.sessionId, command: { type:'goal', ...change } });
+    } catch (error) {
+      if (error instanceof Error && /goals feature is disabled/i.test(error.message)) throw new Error('Goals are disabled in Codex. Run codex features enable goals, then restart Canvas.');
+      throw error;
+    }
+  }
+  function showGoal() {
+    if (view.goal) {
+      const menu = document.querySelector<HTMLDetailsElement>('.goal-menu');
+      if (menu) { menu.open = true; menu.querySelector('summary')?.focus(); }
+    } else {
+      setModal({ kind:'goal', sessionId });
+    }
+  }
   function send() {
     if ((!draft.text.trim() && !draft.annotations.length && !draft.images.length) || pending || restoringRef.current || sending.current || !connected || !boot) return;
     if (draft.images.length && view.state?.model?.input && !view.state.model.input.includes('image')) return;
     const submitted = draft, originalKey = draftKey;
+    const goalCommand = !submitted.images.length && !submitted.annotations.length ? goalSlashCommand(submitted.text) : undefined;
+    if (goalCommand) {
+      const consume = () => {
+        setDrafts(old => {
+          const current = getDraft(old, originalKey);
+          return current.text === submitted.text ? { ...old, [originalKey]: { ...current, text:'' } } : old;
+        });
+        try { if (loadDraft(originalKey).text === submitted.text) localStorage.removeItem(`canvas.draft.${originalKey}`); } catch { /* optional draft cache */ }
+      };
+      if (goalCommand.action === 'show') { consume(); showGoal(); }
+      else perform(async () => { await changeGoal(goalCommand); consume(); });
+      return;
+    }
     sending.current = true;
     perform(async () => {
       let destination = originalKey;
@@ -290,11 +325,13 @@ export function App() {
       <Conversation key={`${sessionId}:${view.history.revision}:${view.history.offset}`} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={() => setNotice('The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !view.transcript.busy && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />
       <div className="composer-area">
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
+        {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
         <Composer key={draftKey} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} models={models} levels={levels} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>
     </main>
     {drawer === 'details' && <button className="details-backdrop" aria-label="Dismiss conversation details" tabIndex={-1} onClick={() => setRightPaneOpen(false)} />}
     {metadata && rightPaneOpen && <RightPane contexts={sessionContexts} bookmarks={sessionBookmarks} onRemoveContext={removeContext} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={() => setRightPaneOpen(false)} />}
+    {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
     {modal?.kind === 'new' && <TextDialog title="New chat" label="Working directory" initial={view.cwd || boot?.cwd || ''} submitLabel="Create chat" onClose={() => setModal(undefined)} onSubmit={cwd => transact(async () => { await api('/api/new', { cwd }); if (narrow) setMobileSidebarOpen(false); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
     {modal?.kind === 'folder' && metadata && <FolderDialog groups={metadata.groups} folder={modal.folder} parentId={modal.parentId} onClose={() => setModal(undefined)} onSubmit={async (name, parentId) => {

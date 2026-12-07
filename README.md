@@ -37,6 +37,12 @@ npm run dev
 
 Codex sandbox policy remains Codex-owned. Canvas automatically accepts native command, file-change, and permission approval callbacks for the current turn; other app-server requests that require user input remain rejected.
 
+## Goals
+
+Type `/goal <objective>` in the composer to set a native Codex goal, or type `/goal` to open goal controls. The goal card above the composer shows Codex's current status; its menu can edit, pause, resume, or clear the goal. `/goal pause`, `/goal resume`, and `/goal clear` work from the composer too.
+
+Goals belong to the Codex thread, not to Canvas UI storage. Codex owns continuation, sandboxing, and approvals. If your Codex build has Goals disabled, run `codex features enable goals` and restart Canvas.
+
 ## Storage
 
 - Codex conversations: Codex's native storage (`~/.codex` by default).
