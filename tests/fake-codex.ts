@@ -251,6 +251,15 @@ export class FakeCodex implements CodexRpc {
       this.finish(thread, turn, 'failed');
       return;
     }
+    if (prompt === 'work-header-boundaries') {
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['First work item.'], content: [] });
+      this.emitAgent(thread, turn, '  ');
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Second work item.'], content: [] });
+      this.emitAgent(thread, turn, '');
+      this.held.set(thread.id, { thread, turn });
+      if (this.releaseRequested.delete(thread.id)) this.release();
+      return;
+    }
     if (prompt === 'codex-tool-activity' || prompt === 'codex-tool-activity-live') {
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Checking the project.'], content: [] });
       for (const [action, command] of [['read', 'cat README.md'], ['search', 'rg Setup README.md']]) {

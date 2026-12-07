@@ -3,12 +3,12 @@ import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
-async function withFixture(page: Page, action: () => Promise<void>) {
+async function withFixture(page: Page, action: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>) {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
   try {
     await page.goto(`${app.url}/#${app.token}`);
-    await action();
+    await action(fixture);
   } finally {
     await page.close();
     await app.close();
@@ -86,5 +86,31 @@ test('skips empty thinking entries and keeps a real summary when completion omit
     await page.getByTitle('Show activity').click();
     await expect(reasoning).toHaveCount(1);
     await expect(reasoning).toHaveText('A retained summary.');
+  });
+});
+
+
+test('one work header survives blank streamed prose and settling with the same row gaps', async ({ page }) => {
+  await page.setViewportSize({ width: 430, height: 820 });
+  await withFixture(page, async fixture => {
+    await submit(page, 'work-header-boundaries');
+    const logs = page.locator('.work-log');
+    await expect(logs).toHaveCount(1);
+    const live = logs.locator('.live-work-preview');
+    await expect(live).toHaveText('Second work item.');
+    await expectUniformRows(logs.locator(':scope > *'), 2);
+    await logs.getByRole('button', { name: /^Working/ }).click();
+    const details = logs.locator('.work-log-details');
+    await expect(details.getByRole('group', { name: 'Reasoning' })).toHaveText(['First work item.', 'Second work item.']);
+    await expectUniformRows(details.locator(':scope > *'), 2);
+    await expect.poll(() => logs.evaluate(log => {
+      const header = log.querySelector('.work-log-toggle')!.getBoundingClientRect();
+      const list = log.querySelector('.work-log-details')!.getBoundingClientRect();
+      return Math.round(list.top - header.bottom);
+    })).toBe(6);
+    fixture.releaseThoughts();
+    await expect(logs).toHaveCount(1);
+    await expect(logs.getByRole('button', { name: /^Worked/ })).toBeVisible();
+    await expectUniformRows(details.locator(':scope > *'), 2);
   });
 });

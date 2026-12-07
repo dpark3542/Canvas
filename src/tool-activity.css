@@ -1,5 +1,5 @@
 /* The transcript keeps tool summaries quiet; the expanded panel carries the output. */
-.tool-block.codex-tool-row > summary { gap: 6px; min-height: 25px; }
+.tool-block.codex-tool-row > summary { gap: 6px; }
 .codex-tool-row .tool-hint.command-hint { font: inherit; }
 .tool-body.codex-shell-card,
 .tool-body.codex-generic-tool-card {

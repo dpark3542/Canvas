@@ -20,6 +20,10 @@ Canvas-owned metadata remains `.canvas/ui.json`: folders, folder assignments, dr
 
 The loopback HTTP server uses a launch-token-to-HttpOnly-cookie handshake and same-origin mutation checks. A single SSE stream sends snapshots, state, transcript events, sessions, metadata, usage, notices, and running-thread updates. The browser reducer in `shared.ts` stays transport-neutral so live Codex notifications and hydrated history render identically.
 
+## Activity presentation
+
+`src/turns.ts` projects both live and historical messages into renderable entries. Empty text and reasoning are not boundaries. Consecutive work is a single entry with one lifecycle state; only the trailing group can be Working. Waiting, retry, and compaction are modeled here too, not rendered as independent status headers. Use `ActivityStack` for work rows and nested disclosures so they share the same row spacing.
+
 ## Tools and safety
 
 Codex built-in command, file-change, MCP, dynamic-tool, web-search, image-view, and collaboration items are projected into Canvas activity blocks. Canvas does not reinterpret commands or translate shells. Canvas auto-approves Codex command/file/permission callbacks; Codex remains authoritative for sandbox enforcement.

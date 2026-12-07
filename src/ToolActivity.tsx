@@ -14,17 +14,22 @@ export function ToolOutput({ content }: { content: unknown }) {
   });
 }
 
+// The work log and all its sublists share one vertical rhythm.
+export function ActivityStack({ as: Stack = 'div', inset = false, className, ...props }: ComponentPropsWithoutRef<'div'> & { as?: 'div' | 'section'; inset?: boolean }) {
+  return <Stack {...props} className={['activity-stack', inset && 'activity-inset', className].filter(Boolean).join(' ')} />;
+}
+
 type DisclosureProps = Omit<ComponentPropsWithoutRef<'details'>, 'children' | 'open' | 'onToggle'> & {
-  summary: ReactNode; children: () => ReactNode; initialOpen?: boolean; autoOpen?: boolean; keepMounted?: boolean; suspended?: boolean; onInspect?: () => void;
+  summary: ReactNode; summaryClassName?: string; children: () => ReactNode; initialOpen?: boolean; autoOpen?: boolean; keepMounted?: boolean; suspended?: boolean; onInspect?: () => void;
 };
-export function Disclosure({ summary, children, initialOpen = false, autoOpen, keepMounted = false, suspended = false, onInspect, ...props }: DisclosureProps) {
+export function Disclosure({ summary, summaryClassName, children, initialOpen = false, autoOpen, keepMounted = false, suspended = false, onInspect, ...props }: DisclosureProps) {
   const [manual, setManual] = useState<boolean>();
   const open = manual ?? autoOpen ?? initialOpen;
   return <details {...props} open={open} data-markdown-block onToggle={event => {
     if (event.currentTarget.open === open) return;
     setManual(event.currentTarget.open);
     if (event.currentTarget.open) onInspect?.();
-  }}><summary>{summary}</summary>{!suspended && (open || keepMounted) && children()}</details>;
+  }}><summary className={summaryClassName}>{summary}</summary>{!suspended && (open || keepMounted) && children()}</details>;
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {
@@ -98,7 +103,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const command = presentation.kind === 'command' ? presentation.target : '';
   const missingArguments = execution?.record && execution.record.arguments === undefined && actual === undefined;
   return <div className="tool-activity" hidden={!visible} data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><span className="tool-symbol"><Icon name={livePresentation.icon} size={16} /></span><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}</div> : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><span className="tool-symbol"><Icon name={livePresentation.icon} size={16} /></span><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}</div> : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
       summary={<>
         <span className="tool-symbol"><Icon name={presentation.icon} size={16} /></span>
         <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
@@ -119,7 +124,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
         {!execution?.result && execution?.record && <div className="tool-history-note"><p>Codex retained only this nested call’s metadata, not its full output.</p>{execution.record.error && <pre data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|error` : undefined}>{execution.record.error}</pre>}</div>}
         {execution?.result?.details !== undefined && <Disclosure className="tool-details" summary={<><span>Result details</span><span className="disclosure-chevron"><Icon name="chevron" size={11} /></span></>} onInspect={onInspect}>{() => <pre>{JSON.stringify(execution.result!.details, null, 2)}</pre>}</Disclosure>}
       </div>}
-        {children.length > 0 && <div className="nested-tools">{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} activeId={activeId} visible={showAll || activeId === childId || !!activeId?.startsWith(childId + '/')} showAll={showAll} onInspect={onInspect} />)}</div>}
+        {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} activeId={activeId} visible={showAll || activeId === childId || !!activeId?.startsWith(childId + '/')} showAll={showAll} onInspect={onInspect} />)}</ActivityStack>}
       </>}
     </Disclosure>}
   </div>;

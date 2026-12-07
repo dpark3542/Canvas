@@ -135,35 +135,41 @@ main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overf
 .workspace-label { display: flex; align-items: center; gap: 7px; padding: 7px 10px; font-size: 13px; border-radius: 14px; background: var(--sidebar); color: var(--muted); max-width: 90%; overflow-wrap: anywhere; }
 .message { position: relative; margin: 20px 0 36px; line-height: 1.65; font-size: 16px; overflow-wrap: anywhere; }
 .message.work-summary-only { margin-bottom: 20px; }
-.work-log { --activity-row-gap: 6px; --activity-row-height: 28px; margin: 14px 0 18px; color: var(--activity-text); font-size: 16px; line-height: 1.65; }
-.work-log-toggle { display: flex; align-items: center; gap: 7px; padding: 2px 0; min-height: 28px; margin: 0; color: inherit; font: inherit; line-height: inherit; text-align: left; }
-.work-log-toggle:hover { background: none; color: var(--text); }
-.work-log-live > .work-log-toggle { color: var(--activity-text); }
+.work-log {
+  --activity-row-gap: 6px; --activity-row-height: 28px;
+  margin: 14px 0 18px; color: var(--activity-text); font-size: 16px; line-height: 1.65;
+}
+/* All work rows, including previews and nested disclosures, use the same
+   stack. Details bodies use an inset gap after their native summary. */
+.work-log .activity-stack, .work-log.activity-stack { display: grid; gap: var(--activity-row-gap); min-width: 0; }
+.work-log .activity-stack > *, .work-log.activity-stack > * { margin-block: 0; }
+.work-log .activity-row { min-height: var(--activity-row-height); padding-block: 0; }
+.work-log :is(.activity-item, .tool-cluster, .tool-activity) { margin: 0; }
+.work-log :is(.activity-inset, .tool-block > .tool-body) { margin-block: var(--activity-row-gap) 0; }
+.work-log :is(summary, .command-hint) { line-height: inherit; }
+.work-log .command-hint { font: inherit; }
+.work-log-toggle {
+  display: flex; align-items: center; justify-self: start; gap: 7px;
+  padding-inline: 0; margin: 0; color: inherit; font: inherit; text-align: left;
+}
+button.work-log-toggle:hover { background: none; color: var(--text); }
 .work-log-toggle[aria-expanded="true"] .disclosure-chevron { transform: rotate(90deg); }
-.work-log-details { display: grid; gap: var(--activity-row-gap); margin: var(--activity-row-gap) 0 0; animation: work-log-reveal var(--motion-pane) var(--motion-ease); }
-.work-log-details :is(.activity-item, .tool-cluster, .tool-activity) { margin: 0; }
-.work-log-details :is(.tool-cluster, .tool-block) > summary { min-height: var(--activity-row-height); padding: 0; line-height: inherit; }
-.work-log-details .reasoning-item { min-height: var(--activity-row-height); align-content: center; }
-.work-log-details .tool-cluster > summary > svg { flex: none; color: var(--muted); }
-.work-log-details :is(.activity-children, .nested-tools) { display: grid; gap: var(--activity-row-gap); margin-top: var(--activity-row-gap); }
-.work-log-details .activity-children { padding-block: 0; }
-.work-log-details .tool-block > .tool-body { margin-block: var(--activity-row-gap) 0; }
-.work-log .command-hint, .live-work-preview .command-hint { font-family: inherit; font-size: inherit; }
-.live-work-preview { display: flex; align-items: center; min-height: 34px; height: 34px; padding: 2px 0; overflow: hidden; }
+.work-log .tool-cluster > summary > svg { flex: none; color: var(--muted); }
+.work-log .reasoning-item { align-content: center; }
+.live-work-preview { display: flex; align-items: center; min-width: 0; }
 .live-action { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--activity-text); }
 .live-action > :not(.tool-symbol):not(.reasoning-icon) { flex-shrink: 0; }
 .live-action .tool-hint { flex: 1 1 auto; }
-.live-work-preview.reasoning-preview { display: block; height: auto; overflow: visible; }
+.live-work-preview.reasoning-preview { display: grid; }
 .reasoning-item { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; margin: 0; color: var(--activity-text); font-size: inherit; line-height: inherit; }
 .reasoning-icon { display: flex; padding-top: 5px; color: var(--muted); }
 .live-reasoning .reasoning-icon { color: var(--activity-text); }
 .reasoning-item .markdown { min-width: 0; padding: 0; font-size: inherit; overflow-wrap: anywhere; }
 .reasoning-item .markdown p { margin: 0; }
 .reasoning-item .markdown [data-streamdown="strong"] { font-weight: 600; }
-.live-tool { display: flex; gap: 8px; padding: 2px 0; color: var(--activity-text); font-size: inherit; line-height: inherit; min-width: 0; }
+.live-tool { display: flex; gap: 8px; color: var(--activity-text); font-size: inherit; line-height: inherit; min-width: 0; }
 .answer-block + .answer-block { margin-top: 15px; }
 .work-log + .answer-block { margin-top: 16px; }
-.live-status { padding: 0; }
 .queued-message { display: block; margin-left: auto; margin-bottom: 18px; max-width: 85%; text-align: left; border: 0; cursor: pointer; background: var(--bubble); color: var(--text); }
 .queued-message:hover { background: color-mix(in srgb, var(--bubble), var(--text) 8%); }
 .queued-message > span:first-child { display: block; white-space: pre-wrap; }
@@ -227,8 +233,7 @@ summary:hover > .disclosure-chevron { opacity: 1; }
 .thinking .markdown { padding: 10px 0 0 16px; font-size: inherit; }
 .activity-count { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-error { color: var(--error); flex-shrink: 0; font-size: 11px; }
-.activity-children { border-left: 1px solid var(--border); margin: 5px 0 0 6px; padding: 1px 0 1px 16px; }
-.activity-children > .thinking { margin: 6px 0; }
+.activity-children { border-left: 1px solid var(--border); margin-inline-start: 6px; padding-inline-start: 16px; }
 .tool-activity { min-width: 0; margin: 5px 0; }
 .tool-block { font-size: inherit; color: var(--activity-text); min-width: 0; }
 .work-log .tool-block { font-size: inherit; line-height: inherit; }
@@ -322,7 +327,6 @@ dialog textarea { resize: vertical; line-height: 1.6; }
 dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdrop-reveal var(--motion-pane) var(--motion-ease); }
 @keyframes activity-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @keyframes surface-reveal { from { opacity: 0; } to { opacity: 1; } }
-@keyframes work-log-reveal { from { opacity: 0; transform: translateY(-3px); } to { opacity: 1; transform: translateY(0); } }
 @keyframes backdrop-reveal { from { opacity: 0; } to { opacity: 1; } }
 @media (max-height: 620px) {
   .new-chat { padding-bottom: 0; }

@@ -4,13 +4,13 @@ import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
-import { messageText, visibleMessages, type Block, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type Transcript } from '../shared.ts';
-import { Disclosure, ToolBlock, ToolOutput } from './ToolActivity.tsx';
+import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type Transcript } from '../shared.ts';
+import { ActivityStack, Disclosure, ToolBlock, ToolOutput } from './ToolActivity.tsx';
 import { activityDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { Annotations } from './Annotations.tsx';
 import type { Annotation } from './annotations.ts';
-import { conversationTurns, messageKey, type ActivityGroup, type ActivityStep, type Turn } from './turns.ts';
+import { assistantStatus, conversationTurns, messageKey, rendersToolResult, type ActivityGroup, type ActivityStep, type AssistantEntry } from './turns.ts';
 import { Icon } from './Icon.tsx';
 import { CopyButton } from './CopyButton.tsx';
 
@@ -149,7 +149,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
 export type RewriteRequest = { position: number; text: string };
 const noAnnotations: Annotation[] = [];
 const noBookmarks: Bookmark[] = [];
-const noGroups: ActivityGroup[] = [];
+const noEntries: AssistantEntry[] = [];
 
 function elapsed(milliseconds: number | undefined) {
   if (milliseconds === undefined || !Number.isFinite(milliseconds) || milliseconds < 0) return undefined;
@@ -158,7 +158,7 @@ function elapsed(milliseconds: number | undefined) {
   return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
 }
 function groupDuration(group: ActivityGroup, messages: Message[], tools: Transcript['tools'], current: boolean, startedAt: number | undefined, endedAt: number | undefined, now: number) {
-  if (group.active && startedAt) return elapsed(now - startedAt);
+  if (group.state.kind === 'working' && startedAt) return elapsed(now - startedAt);
   const executions = group.steps.flatMap(step => {
     const message = messages[step.message];
     const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
@@ -219,14 +219,14 @@ function ActivityLine({ step, messages, offset, tools, argumentText, busy, activ
   if (!parts.length) return null;
   return parts.map((text, index) => {
     const latest = isActive && index === parts.length - 1;
-    return <div key={`${step.key}:${index}`} className={`activity-item reasoning-item${latest ? ' live-reasoning' : ''}`} data-activity-key={step.key} data-reasoning-part={index} role="group" aria-label="Reasoning">
+    return <div key={`${step.key}:${index}`} className={`activity-item activity-row reasoning-item${latest ? ' live-reasoning' : ''}`} data-activity-key={step.key} data-reasoning-part={index} role="group" aria-label="Reasoning">
       <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span>
       <Markdown text={text} streaming={latest && busy} />
     </div>;
   });
 }
-function LiveActivityPreview({ group, messages, tools, busy }: Omit<ActivityProps, 'step' | 'active' | 'showAll' | 'offset' | 'argumentText' | 'onInspect'> & { group: ActivityGroup }) {
-  const step = group.steps.find(value => value.key === group.active) ?? group.steps.at(-1)!;
+function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'step' | 'messages' | 'tools'>) {
+  const busy = true;
   const message = messages[step.message];
   const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
   if (!block || block.type === 'text') return null;
@@ -236,13 +236,13 @@ function LiveActivityPreview({ group, messages, tools, busy }: Omit<ActivityProp
     const execution = tools[id] ?? tools[block.id];
     const state = toolState(execution, busy);
     const presentation = toolPresentation(execution?.toolName ?? block.name, toolArguments(block.arguments, execution), state);
-    return <div className="live-work-preview" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-state={state}>
+    return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-state={state}>
       <span className="tool-symbol"><Icon name={presentation.icon} size={16} /></span><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
       {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{presentation.hint}</span>}
     </div></div>;
   }
-  return <div className="live-work-preview reasoning-preview" data-activity-key={step.key} aria-live="polite"><div className="reasoning-item live-reasoning">
-    <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span><Markdown text={block.thinking.trim() ? block.thinking : 'Thinking…'} streaming={busy} />
+  return <div className="live-work-preview activity-row reasoning-preview" data-activity-key={step.key} aria-live="polite"><div className="reasoning-item live-reasoning">
+    <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span><Markdown text={block.thinking} streaming={busy} />
   </div></div>;
 }
 type ActivityCluster = { family: string; integration?: string; steps: ActivityStep[]; calls: ToolCall[] };
@@ -263,36 +263,39 @@ function groupActivity(steps: ActivityStep[], messages: Message[], tools: Transc
   return clusters;
 }
 
-function WorkLog({ group, messages, offset, tools, argumentText, busy, duration, expanded, pins, onToggle, onInspect }: {
-  group: ActivityGroup; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; busy: boolean;
+function WorkLog({ group, messages, offset, tools, argumentText, duration, expanded, pins, onToggle, onInspect }: {
+  group: ActivityGroup; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText'];
   duration?: string; expanded: boolean; pins: Set<string>; onToggle: (control: HTMLElement) => void; onInspect: (key: string) => void;
 }) {
   const disclosed = expanded || group.steps.some(step => pins.has(step.key));
-  const live = busy && !!group.active;
+  const live = group.state.kind === 'working';
+  const latest = group.state.kind === 'working' ? group.state.latest : undefined;
+  const note = group.state.kind === 'working' ? group.state.note : undefined;
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
-  const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={busy} active={group.active} showAll onInspect={onInspect} />;
-  return <section className={`work-log${live ? ' work-log-live' : ''}`} data-work-id={group.id}>
-    <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
+  const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
+  return <ActivityStack as="section" className="work-log" data-work-id={group.id} data-work-state={group.state.kind}>
+    {group.steps.length ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
-    </button>
-    {live && !disclosed && <LiveActivityPreview group={group} messages={messages} tools={tools} busy={busy} />}
-    {disclosed && <div className="work-log-details">{groupActivity(group.steps, messages, tools).map(cluster => {
+    </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
+    {note && !disclosed && <div className="activity-row live-work-preview" role="status">{note}</div>}
+    {!note && latest && !disclosed && <LiveActivityPreview step={latest} messages={messages} tools={tools} />}
+    {disclosed && <ActivityStack className="work-log-details">{groupActivity(group.steps, messages, tools).map(cluster => {
       if (!cluster.integration && cluster.family !== 'exploration') return row(cluster.steps[0]);
-      const exploration = cluster.family === 'exploration' ? explorationSummary(cluster.calls, tools, busy) : undefined;
-      const working = cluster.calls.some(call => ['running', 'pending'].includes(toolState(tools[call.id], busy)));
-      const failed = cluster.calls.filter(call => toolState(tools[call.id], busy) === 'error').length;
+      const exploration = cluster.family === 'exploration' ? explorationSummary(cluster.calls, tools, live) : undefined;
+      const working = cluster.calls.some(call => ['running', 'pending'].includes(toolState(tools[call.id], live)));
+      const failed = cluster.calls.filter(call => toolState(tools[call.id], live) === 'error').length;
       const label = cluster.integration ? `${working ? 'Using' : 'Used'} ${integrationLabel(cluster.integration)}` : exploration!.label;
       const hint = cluster.integration ? `${cluster.calls.length} action${cluster.calls.length === 1 ? '' : 's'}` : undefined;
-      return <Disclosure key={cluster.steps[0].key} className="activity-group tool-cluster" keepMounted autoOpen={cluster.steps.some(step => pins.has(step.key))}
+      return <Disclosure key={cluster.steps[0].key} className="activity-group tool-cluster" summaryClassName="activity-row" keepMounted autoOpen={cluster.steps.some(step => pins.has(step.key))}
         summary={<><Icon name={cluster.integration ? 'tool' : 'search'} size={15} /><span>{label}</span>{hint && <span className="activity-count" title={hint}>{hint}</span>}{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
-        {() => <div className="activity-children">{cluster.steps.map(row)}</div>}
+        {() => <ActivityStack className="activity-children" inset>{cluster.steps.map(row)}</ActivityStack>}
       </Disclosure>;
-    })}</div>}
-  </section>;
+    })}{note && <div className="activity-row live-work-preview" role="status">{note}</div>}</ActivityStack>}
+  </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ message, position, messages, offset, tools, argumentText, turn, groups, expanded, pins, busy, current, runStartedAt, runEndedAt, now, canRewrite, bookmark, onExpand, onInspect, onRewrite }: {
-  message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; turn: Turn; groups: ActivityGroup[]; expanded: Set<string>; pins: Set<string>;
+const MessageView = memo(function MessageView({ message, position, messages, offset, tools, argumentText, entries, expanded, pins, busy, current, runStartedAt, runEndedAt, now, canRewrite, bookmark, onExpand, onInspect, onRewrite }: {
+  message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; expanded: Set<string>; pins: Set<string>;
   busy: boolean; current: boolean; runStartedAt?: number; runEndedAt?: number; now: number; canRewrite: boolean; bookmark?: BookmarkControl;
   onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void;
 }) {
@@ -302,25 +305,12 @@ const MessageView = memo(function MessageView({ message, position, messages, off
   const sentNotes = message.role === 'user' ? message.annotations : undefined;
   const capabilities = message.role === 'user' ? message.capabilities : undefined;
   const streaming = busy && assistant?.stopReason === 'pending';
-  const stepKeys = new Set(turn.steps.map(step => step.key));
-  const starts = new Map(groups.map(group => [group.start, group]));
-  const messageIndex = position - offset;
-  const grouped = new Set(groups.flatMap(group => group.steps.map(step => `${step.message}:${step.block}`)));
-  const finalText = message.role === 'assistant' ? message.content.filter((block, index) => block?.type === 'text' && !stepKeys.has(`${key}|${index}`)).map(block => block.type === 'text' ? block.text : '').join('\n\n') : '';
-  const summaryOnly = message.role === 'assistant' && groups.length > 0 && !message.content.some(block => block?.type === 'text') && !message.errorMessage;
-  const continuationOnly = message.role === 'assistant' && !groups.length && message.content.some(block => block && block.type !== 'text') && !message.content.some(block => block?.type === 'text') && message.stopReason !== 'error' && message.stopReason !== 'aborted' && !message.errorMessage;
+  const status = assistant ? assistantStatus(assistant) : undefined;
+  const finalText = assistant ? entries.flatMap(entry => entry.kind === 'prose' ? [entry.text] : []).join('\n\n') : '';
+  const summaryOnly = !!assistant && !finalText && !status;
   const bookmarkSource = `message:${message.role}:${message.timestamp}`;
   function bookmarkFor(source: string): BookmarkControl | undefined { return bookmark ? { ...bookmark, source: `${bookmarkSource}|${source}` } : undefined; }
-  function assistantBlock(block: Block, index: number) {
-    if (!assistant) return null;
-    const group = starts.get(index);
-    if (group) return <WorkLog key={group.id} group={group} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={busy} duration={groupDuration(group, messages, tools, current, runStartedAt, runEndedAt, now)} expanded={expanded.has(group.id)} pins={pins} onToggle={anchor => onExpand(group, anchor)} onInspect={onInspect} />;
-    if (grouped.has(`${messageIndex}:${index}`)) return null;
-    if (!block) return null;
-    if (block.type === 'text') return <div key={index} className="answer-block" data-annotation-source={`${key}|${index}`}><Markdown text={block.text} streaming={streaming} bookmark={bookmarkFor(`assistant:${index}`)} /></div>;
-    return null;
-  }
-  if (continuationOnly) return null;
+  if ((assistant && !entries.length && !status) || (message.role === 'toolResult' && !rendersToolResult(message))) return null;
   return <article data-message data-message-key={key} data-position={position} className={`message ${message.role}${summaryOnly ? ' work-summary-only' : ''}${sentNotes?.length ? ' has-annotations' : ''}`} aria-label={`${label} message`}>
     {message.edited && <div className="edited-label">Edited by you · branched copy</div>}
     {!!sentNotes?.length && <ul className="sent-annotations" role="list" aria-label="Sent annotations">
@@ -330,8 +320,10 @@ const MessageView = memo(function MessageView({ message, position, messages, off
       </li>)}
     </ul>}
     {message.role === 'assistant' ? <>
-      {message.content.map(assistantBlock)}
-      {(message.stopReason === 'error' || message.stopReason === 'aborted') && <p className="message-status">{message.errorMessage || (message.stopReason === 'aborted' ? 'Interrupted' : 'Codex could not complete this response.')}</p>}
+      {entries.map(entry => entry.kind === 'work'
+        ? <WorkLog key={entry.group.id} group={entry.group} messages={messages} offset={offset} tools={tools} argumentText={argumentText} duration={groupDuration(entry.group, messages, tools, current, runStartedAt, runEndedAt, now)} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
+        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} bookmark={bookmarkFor(`assistant:${entry.block}`)} /></div>)}
+      {status && <p className="message-status">{status}</p>}
     </> : message.role === 'bashExecution' ? <div data-annotation-source={`${key}|shell`}><Disclosure className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{message.command}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <pre className="tool-output">{message.output}</pre>}</Disclosure></div>
       : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <div data-annotation-source={`${key}|summary`}><Disclosure className="thinking" summary={message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}>{() => <Markdown text={message.summary} bookmark={bookmarkFor('summary')} />}</Disclosure></div>
       : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
@@ -339,7 +331,7 @@ const MessageView = memo(function MessageView({ message, position, messages, off
     {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Rewrite in a new branch" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={15} /></button></div>}
     {finalText && <div className="message-actions assistant-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
   </article>;
-}, (previous, next) => previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.turn === next.turn && previous.groups === next.groups && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.current === next.current && previous.runStartedAt === next.runStartedAt && previous.runEndedAt === next.runEndedAt && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
+}, (previous, next) => previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.current === next.current && previous.runStartedAt === next.runStartedAt && previous.runEndedAt === next.runEndedAt && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
 
 function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?: string; onDequeue: () => void }) {
   return <button type="button" className="message user queued-message" aria-label="Restore pending follow-up message" title={disabled ?? 'Return this follow-up to the composer'} disabled={!!disabled} onClick={onDequeue}>
@@ -377,7 +369,7 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
   const offset = pages[0]?.offset ?? history.offset;
   const visible = useMemo(() => visibleMessages([...pages.flatMap(page => page.messages), ...transcript.messages]), [pages, transcript.messages]);
   const tools = useMemo(() => Object.fromEntries([...pages.flatMap(page => Object.entries(page.tools)), ...Object.entries(transcript.tools)]), [pages, transcript.tools]);
-  const plan = useMemo(() => conversationTurns(visible, offset, tools, transcript.busy, membership.current), [visible, offset, tools, transcript.busy]);
+  const plan = useMemo(() => conversationTurns(visible, offset, { busy: transcript.busy, activity: transcript.activity }, membership.current), [visible, offset, transcript.busy, transcript.activity]);
   const bookmarkControl = useMemo<BookmarkControl | undefined>(() => onToggleBookmark ? { source: '', marked: new Set(bookmarks.map(bookmark => bookmark.id)), onToggle: onToggleBookmark } : undefined, [bookmarks, onToggleBookmark]);
   useLayoutEffect(() => { membership.current = plan.membership; }, [plan]);
   const current = plan.turns.at(-1);
@@ -467,14 +459,14 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
   function prepare(note: Annotation) {
     const key = note.sourceKey.split('|')[0];
     const article = inner.current?.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(key)}"]`);
-    if (!article) {
+    if (!article && !visible.some((message, index) => messageKey(message, offset + index) === key)) {
       if (before && !loading && !error) { earlierArmed.current = true; void loadEarlier(); }
       return !before && !loading;
     }
     sticking.current = false; anchor.current = undefined; reading.current(false);
     inspect(note.sourceKey);
     const toolId = note.sourceKey.split('|tool:')[1]?.split('|')[0];
-    for (const details of (toolId ? inner.current! : article).querySelectorAll<HTMLDetailsElement>('details')) {
+    for (const details of (toolId || !article ? inner.current! : article).querySelectorAll<HTMLDetailsElement>('details')) {
       const id = details.dataset.toolId;
       const exactSource = details.closest('[data-annotation-source]')?.getAttribute('data-annotation-source') === note.sourceKey;
       if ((toolId && id && (id === toolId || toolId.startsWith(id + '/'))) || exactSource) {
@@ -502,9 +494,6 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
       return next;
     });
   }
-  const liveText = transcript.busy && transcript.messages.some(message => message.role === 'assistant' && message.stopReason === 'pending' && message.content.some(block => block?.type === 'text' && block.text));
-  const hasLiveActivity = !!current?.groups.some(group => group.active);
-  const liveDuration = transcript.runStartedAt ? elapsed(now - transcript.runStartedAt) : undefined;
   return <div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
     // A delayed scroll event from our prepend/resize correction must not replace
@@ -525,9 +514,9 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
       {visible.map((message, index) => {
         const turn = plan.byMessage.get(index)!;
         const isCurrent = turn === current;
-        return <MessageView key={messageKey(message, offset + index)} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} turn={turn} groups={plan.groupsByMessage.get(index) ?? noGroups} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} current={isCurrent} runStartedAt={transcript.runStartedAt} runEndedAt={transcript.runEndedAt} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} />;
+        return <MessageView key={messageKey(message, offset + index)} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} current={isCurrent} runStartedAt={transcript.runStartedAt} runEndedAt={transcript.runEndedAt} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} />;
       })}
-      {transcript.busy && !hasLiveActivity && !liveText && <div className="work-log work-log-live live-status" role="status"><div className="work-log-toggle"><span>Working{liveDuration ? ` for ${liveDuration}` : ''}…</span></div><div className="live-work-preview"><span className="activity-shimmer">{transcript.activity || 'Working'}</span></div></div>}
+      {plan.waiting && <WorkLog key={plan.waiting.id} group={plan.waiting} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} duration={groupDuration(plan.waiting, visible, tools, true, transcript.runStartedAt, transcript.runEndedAt, now)} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
       {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
