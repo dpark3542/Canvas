@@ -259,7 +259,7 @@ const MessageView = memo(function MessageView({ message, position, messages, off
   const grouped = new Set(groups.flatMap(group => group.steps.map(step => `${step.message}:${step.block}`)));
   const finalText = message.role === 'assistant' ? message.content.filter((block, index) => block?.type === 'text' && !stepKeys.has(`${key}|${index}`)).map(block => block.type === 'text' ? block.text : '').join('\n\n') : '';
   const summaryOnly = message.role === 'assistant' && groups.length > 0 && !message.content.some(block => block?.type === 'text') && !message.errorMessage;
-  const continuationOnly = message.role === 'assistant' && !groups.length && message.content.some(block => block && block.type !== 'text') && !message.content.some(block => block?.type === 'text') && !message.errorMessage;
+  const continuationOnly = message.role === 'assistant' && !groups.length && message.content.some(block => block && block.type !== 'text') && !message.content.some(block => block?.type === 'text') && message.stopReason !== 'error' && message.stopReason !== 'aborted' && !message.errorMessage;
   const bookmarkSource = `message:${message.role}:${message.timestamp}`;
   function bookmarkFor(source: string): BookmarkControl | undefined { return bookmark ? { ...bookmark, source: `${bookmarkSource}|${source}` } : undefined; }
   function assistantBlock(block: Block, index: number) {

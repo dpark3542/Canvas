@@ -203,6 +203,11 @@ export class Sessions {
   }
 
   invalidate() { this.discoveryVersion++; }
+  forget(path: string) {
+    this.invalidate();
+    this.known.delete(path);
+    this.publish(this.items.filter(item => item.path !== path));
+  }
   cached(): SessionItem[] { return [...this.items]; }
   watch(listener: (items: SessionItem[]) => void) {
     this.listeners.add(listener);

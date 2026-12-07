@@ -211,6 +211,11 @@ export class FakeCodex implements CodexRpc {
     this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
     this.emitUser(thread, turn, input, clientId);
     const prompt = inputText(input);
+    if (prompt === 'fail-before-reply') {
+      turn.error = { message: 'Fixture Codex could not connect to the model.', codexErrorInfo: null, additionalDetails: null };
+      this.finish(thread, turn, 'failed');
+      return;
+    }
     if (prompt === 'thinking-wrap') {
       const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
       turn.items.push(reasoning);

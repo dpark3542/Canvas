@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
-import { UNSORTED, dropFolder, folderAncestors, folderChildren, relocateFolder, removeFolder } from '../folders.ts';
+import { UNSORTED, dropFolder, folderAncestors, folderChildren, relocateFolder } from '../folders.ts';
 import { Icon } from './Icon.tsx';
 import { shortcuts } from './shortcuts.ts';
 
@@ -18,9 +18,10 @@ function positionMenu(menu: HTMLDetailsElement) {
   panel.style.top = `${Math.max(8, Math.min(summary.bottom + 4, window.innerHeight - panel.offsetHeight - 8))}px`;
 }
 
-export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onFolder, onSave, onClose }: {
+export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onDeleteChat, onFolder, onDeleteFolder, onSave, onClose }: {
   metadata: Metadata; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
+  onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
   onFolder: (folder?: Folder) => void; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
@@ -79,6 +80,7 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
         <summary aria-label={`Options for ${title}`} title="Session options"><Icon name="more" size={16} /></summary>
         <div className="menu-panel">
           <button onClick={event => { closeMenu(event.currentTarget); onRename(session); }}>Rename</button>
+          <button className="danger" disabled={pending || working.has(session.path)} title="This may also delete spawned subagent chats" onClick={event => { closeMenu(event.currentTarget); onDeleteChat(session); }}>Delete chat permanently</button>
         </div>
       </details>
     </div>;
@@ -111,7 +113,7 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
         </button>
         <details className="row-menu folder-menu" onToggle={event => positionMenu(event.currentTarget)}><summary aria-label={`Options for folder ${folder.name}`}><Icon name="more" size={16} /></summary><div className="menu-panel">
           <button onClick={event => { closeMenu(event.currentTarget); onFolder(folder); }}>Rename</button>
-          {folder.id !== UNSORTED && <button onClick={event => { closeMenu(event.currentTarget); onSave({ ...metadata, groups: removeFolder(metadata.groups, folder.id), sessionGroups: Object.fromEntries(Object.entries(metadata.sessionGroups).map(([path, id]) => [path, id === folder.id ? UNSORTED : id])) }); }}>Remove</button>}
+          {folder.id !== UNSORTED && <button disabled={pending} onClick={event => { closeMenu(event.currentTarget); onDeleteFolder(folder); }}>Delete folder</button>}
         </div></details>
       </div>
       {!folder.collapsed && <div className="folder-sessions">{sessions.filter(s => (metadata.sessionGroups[s.path] ?? UNSORTED) === folder.id).map(row)}{folderChildren(metadata.groups, folder.id).map(child => folderView(child, depth + 1))}</div>}

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { emptyTranscript, reduceTranscript, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
-import { folderAncestors, relocateFolder } from '../folders.ts';
+import { folderAncestors, relocateFolder, removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
 import { RightPane } from './RightPane.tsx';
@@ -188,6 +188,11 @@ export function App() {
     const previous = metadata!; setMetadata({ ...previous, ...next });
     try { await api('/api/ui', next); } catch (error) { setMetadata(previous); report(error); }
   }
+  function deleteFolder(folder: Folder) {
+    if (!metadata) return;
+    const id = folder.id;
+    perform(() => api('/api/ui', { ...metadata, groups: removeFolder(metadata.groups, id), sessionGroups: Object.fromEntries(Object.entries(metadata.sessionGroups).map(([path, group]) => [path, group === id ? UNSORTED : group])) }));
+  }
   function toggleSidebar() {
     if (!metadata) return;
     if (narrow) { setRightPaneOpen(false); setMobileSidebarOpen(open => !open); }
@@ -311,7 +316,7 @@ export function App() {
   const width = sidebarWidth ?? metadata?.sidebarWidth ?? 284;
   return <div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
-      {metadata && <Sidebar metadata={metadata} sessions={allSessions} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebar} />}
+      {metadata && <Sidebar metadata={metadata} sessions={allSessions} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onDeleteChat={session => perform(() => api('/api/delete-chat', { path: session.path }))} onDeleteFolder={deleteFolder} onFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebar} />}
     </div>
     {metadata && !sidebarHidden && !narrow && <SidebarResize width={width} onResize={setSidebarWidth} onCommit={value => { void savePreferences({ ...metadata, sidebarWidth: value }).finally(() => setSidebarWidth(undefined)); }} />}
     <main className={hasMessages ? undefined : 'new-chat'} inert={!!drawer}>

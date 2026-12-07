@@ -170,6 +170,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id'), text(input.submissionId, 'submission id')));
           case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement')));
           case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'conversation id'), input.completed as number));
+          case '/api/delete-chat': await agent.deleteChat(text(input.path, 'conversation id')); return json(res, 200, {});
           case '/api/rename': await agent.rename(text(input.path, 'conversation id'), text(input.name, 'name')); return json(res, 200, {});
           case '/api/ui': {
             const preferences = validatePreferences(input);

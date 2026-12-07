@@ -109,6 +109,7 @@ export class Agent {
   private readonly runs = new Map<string, Run>();
   private readonly background = new Map<string, Run>();
   private changing = false;
+  private deleting?: string;
   private holdingTranscript = false;
   private readonly submitting = new WeakSet<Run>();
   private readonly sessions: Sessions;
@@ -900,6 +901,34 @@ export class Agent {
     this.publish('sessions-changed', null);
   }
 
+  async deleteChat(path: string) {
+    if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
+    this.changing = true;
+    this.deleting = path;
+    try {
+      await this.sessions.requireKnown(path);
+      const run = this.runs.get(path);
+      if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active')) {
+        throw new Conflict('Stop the chat, clear queued prompts, and pause any active goal before deleting it.');
+      }
+      await this.codex.request('thread/delete', { threadId: path });
+      if (run) {
+        if (run === this.active) {
+          this.active = undefined;
+          this.view = this.blank(run.cwd);
+          this.historyRevision = randomUUID();
+          this.usage.setActive(false);
+        }
+        await this.disposeRun(run);
+      }
+      this.sessions.forget(path);
+      this.publish('sessions-changed', null);
+    } finally {
+      this.deleting = undefined;
+      this.finishChange();
+    }
+  }
+
   private notification(notification: CodexNotification) {
     const threadId = text(notification.params.threadId);
     if (!threadId) return;
@@ -962,7 +991,7 @@ export class Agent {
       case 'item/fileChange/patchUpdated': this.fileChangePatch(run, params); break;
       case 'turn/completed': this.turnCompleted(run, params); break;
       case 'thread/deleted':
-        if (run === this.active) this.error('This Codex conversation was deleted.');
+        if (run === this.active && this.deleting !== run.thread.id) this.error('This Codex conversation was deleted.');
         break;
     }
   }
@@ -1110,9 +1139,12 @@ export class Agent {
     if (!turn) return;
     run.activeTurns.delete(turn.id);
     if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
-    const assistant = run.assistants.get(turn.id);
+    const stopReason = statusStop(turn.status);
+    // A turn can fail before Codex starts any assistant item. Keep its
+    // error visible in the transcript rather than silently returning to idle.
+    const assistant = run.assistants.get(turn.id) ?? (stopReason === 'error' ? this.assistant(run, turn.id) : undefined);
     if (assistant) {
-      assistant.message.stopReason = statusStop(turn.status);
+      assistant.message.stopReason = stopReason;
       const error = this.turnError(turn);
       if (error) assistant.message.errorMessage = error;
       this.dispatch(run, { type: 'message_end', message: assistant.message });
