@@ -2,7 +2,7 @@ import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
-  annotatedPrompt, emptyTranscript, reduceTranscript, visibleMessages,
+  annotatedPrompt, emptyTranscript, messageText, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
   type Model, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
@@ -13,6 +13,8 @@ import { historyPage } from './history.ts';
 import { expandPath, Sessions } from './sessions.ts';
 import type { CodexNotification, CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
+import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
+import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
 import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
 
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
@@ -432,11 +434,11 @@ export class Agent {
         if (match) blocks.push({ type: 'image', mimeType: match[1], data: match[2] });
         else blocks.push({ type: 'text', text: '[Image attachment]' });
       } else if (type === 'localImage') blocks.push({ type: 'text', text: `[Image attachment: ${String(input?.path ?? 'local file')}]` });
-      else if (type) blocks.push({ type: 'text', text: `[${type} attachment]` });
+      else if (type && type !== 'skill' && type !== 'mention') blocks.push({ type: 'text', text: `[${type} attachment]` });
     }
     return blocks;
   }
-  private projectUser(display: DisplayBlock[], timestamp: number, entryId: string): UserMessage {
+  private projectUser(display: DisplayBlock[], timestamp: number, entryId: string, inputs: unknown[]): UserMessage {
     const annotations: PromptAnnotation[] = [];
     const blocks = display.flatMap(block => {
       if (block.type !== 'text') return [block] as DisplayBlock[];
@@ -445,7 +447,10 @@ export class Agent {
       return parsed.message ? [{ type: 'text' as const, text: parsed.message }] : [];
     });
     const content = !blocks.length ? '' : blocks.length === 1 && blocks[0].type === 'text' ? blocks[0].text : blocks;
-    return { role: 'user', content, timestamp, entryId, ...(annotations.length ? { annotations } : {}) };
+    const firstText = record(inputs.find(value => record(value)?.type === 'text'));
+    const firstBlock = blocks.find(block => block.type === 'text');
+    const capabilities = firstText && firstBlock ? restoreCapabilities(firstText, firstBlock.text) : [];
+    return { role: 'user', content, timestamp, entryId, ...(annotations.length ? { annotations } : {}), ...(capabilities.length ? { capabilities } : {}) };
   }
   private async userFromItem(run: Run, item: NativeItem, timestamp: number): Promise<UserMessage> {
     const clientId = text(item.clientId);
@@ -467,7 +472,7 @@ export class Agent {
       const placeholder = display.findIndex(block => block.type === 'text' && block.text === `[Image attachment: ${input.path}]`);
       if (placeholder >= 0) display[placeholder] = image;
     }
-    return this.projectUser(display, timestamp, item.id);
+    return this.projectUser(display, timestamp, item.id, inputs);
   }
   private async readStoredImage(path: string): Promise<ImageBlock | undefined> {
     const extension = extname(path).toLowerCase();
@@ -600,16 +605,17 @@ export class Agent {
     }
     return { input, display };
   }
-  private async userInput(command: Extract<CanvasCommand, { type: 'prompt' }>): Promise<{ input: Native[]; message: UserMessage }> {
-    const images = await this.persistImages(command.images);
+  private async userInput(cwd: string, command: Extract<CanvasCommand, { type: 'prompt' }>): Promise<{ input: Native[]; message: UserMessage }> {
     const input: Native[] = [];
     const { message, annotations } = command.annotations?.length ? command : splitAnnotatedPrompt(command.message);
+    const picks = await resolveCapabilities(this.codex, cwd, message, command.capabilities);
+    const images = await this.persistImages(command.images);
     const wire = annotatedPrompt(message, annotations ?? []);
-    if (wire) input.push({ type: 'text', text: wire, text_elements: [] });
-    input.push(...images.input);
+    if (wire) input.push({ type: 'text', text: wire, text_elements: picks.elements });
+    input.push(...images.input, ...picks.inputs);
     const display: DisplayBlock[] = [ ...(message ? [{ type: 'text' as const, text: message }] : []), ...images.display ];
     const content: UserMessage['content'] = images.display.length ? display : message;
-    return { input, message: { role: 'user', content, timestamp: Date.now(), ...(annotations?.length ? { annotations } : {}) } };
+    return { input, message: { role: 'user', content, timestamp: Date.now(), ...(picks.tags.length ? { capabilities: picks.tags } : {}), ...(annotations?.length ? { annotations } : {}) } };
   }
   private showLocalUser(run: Run, clientId: string, turnId?: string) {
     const local = run.localUsers.get(clientId);
@@ -622,7 +628,7 @@ export class Agent {
   private async submit(run: Run, command: Extract<CanvasCommand, { type: 'prompt' }>, edited = false) {
     this.submitting.add(run);
     try {
-      const value = await this.userInput(command);
+      const value = await this.userInput(run.cwd, command);
       const clientUserMessageId = randomUUID();
       run.localUsers.set(clientUserMessageId, { message: value.message, edited, displayed: false });
       const busy = run.view.transcript.busy;
@@ -775,19 +781,24 @@ export class Agent {
       id,
       text: array(input).map(raw => {
         const item = record(raw);
-        return item?.type === 'text' && typeof item.text === 'string' ? item.text : '[Attachment]';
+        return item?.type === 'text' && typeof item.text === 'string' ? item.text : item?.type === 'skill' || item?.type === 'mention' ? '' : '[Attachment]';
       }).join('\n').trim(),
     }));
     this.dispatch(run, { type: 'queue_update', steering: [], followUp });
     this.refreshState(run);
   }
-  private async queuedDraft(submission: QueuedSubmission): Promise<{ message: string; images: PromptImage[] }> {
+  private async queuedDraft(submission: QueuedSubmission): Promise<{ message: string; images: PromptImage[]; capabilities?: CapabilityTag[] }> {
     const unavailable = () => new Conflict('This follow-up contains an attachment or input Canvas cannot restore. It is still queued.');
-    const messages: string[] = [], images: PromptImage[] = [];
+    const messages: string[] = [], images: PromptImage[] = [], capabilities: CapabilityTag[] = [];
     let total = 0;
     for (const raw of array(submission.input)) {
       const item = record(raw);
-      if (item?.type === 'text' && typeof item.text === 'string') { messages.push(item.text); continue; }
+      if (item?.type === 'text' && typeof item.text === 'string') {
+        const offset = messages.length ? messages.join('\n').length + 1 : 0;
+        capabilities.push(...restoreCapabilities(item, item.text).map(tag => ({ ...tag, start: tag.start + offset })));
+        messages.push(item.text); continue;
+      }
+      if (item && capabilities.some(tag => tag.name === item.name && (tag.kind === 'skill' ? item.type === 'skill' && tag.id === item.path : item.type === 'mention' && 'plugin://' + tag.id === item.path))) continue;
       if (images.length >= 6) throw unavailable();
       if (item?.type === 'localImage' && typeof item.path === 'string' && isInside(this.attachmentsDir, item.path)) {
         // Never open arbitrary paths from a Codex thread. Resolve the actual
@@ -814,7 +825,7 @@ export class Agent {
     }
     const message = messages.join('\n');
     if (Buffer.byteLength(message) > 1024 * 1024 || (!message.trim() && !images.length)) throw unavailable();
-    try { return { message, images: promptImages(images) ?? [] }; }
+    try { return { message, images: promptImages(images) ?? [], ...(capabilities.length ? { capabilities } : {}) }; }
     catch { throw unavailable(); }
   }
   private async clearQueue(run: Run): Promise<QueuedSubmission[]> {
@@ -898,7 +909,7 @@ export class Agent {
       this.holdingTranscript = false;
       this.publish('snapshot', this.snapshot());
       const images = typeof expected.content === 'string' ? [] : expected.content.filter((block): block is ImageBlock => block.type === 'image').map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data }));
-      await this.submit(branch, { type: 'prompt', message: replacement, ...(expected.annotations?.length ? { annotations: expected.annotations } : {}), ...(images.length ? { images } : {}) }, true);
+      await this.submit(branch, { type: 'prompt', message: replacement, capabilities: moveCapabilities(expected.capabilities, messageText(expected), replacement), ...(expected.annotations?.length ? { annotations: expected.annotations } : {}), ...(images.length ? { images } : {}) }, true);
       await this.recordContexts(branch, replacement);
       const next = await this.sessions.metadata.update(metadata => ({ ...metadata, sessionGroups: { ...metadata.sessionGroups, [branch.thread.id]: metadata.sessionGroups[sourcePath] ?? UNSORTED } }));
       this.publish('metadata', next);
@@ -1071,8 +1082,8 @@ export class Agent {
         if (local.displayed) this.dispatch(run, { type: 'message_end', message });
         else { this.sealAssistant(run, turnId); local.displayed = true; this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message }); }
       } else {
-        const display = this.displayInputs(array(item.content));
-        const message = this.projectUser(display, run.itemTimes.get(item.id) ?? Date.now(), item.id);
+        const inputs = array(item.content), display = this.displayInputs(inputs);
+        const message = this.projectUser(display, run.itemTimes.get(item.id) ?? Date.now(), item.id, inputs);
         this.sealAssistant(run, turnId);
         this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message });
       }

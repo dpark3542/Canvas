@@ -87,6 +87,14 @@ export class FakeCodex implements CodexRpc {
         const data = [...this.threads.values()].filter(thread => !filter || filter.has(thread.cwd)).sort((a, b) => b.recencyAt - a.recencyAt).map(thread => this.publicThread(thread));
         return { data, nextCursor: null, backwardsCursor: null } as T;
       }
+      case 'skills/list': return { data: [{ cwd: (params.cwds as string[])[0], skills: [
+        { name: 'imagegen', path: (params.cwds as string[])[0] + '/.agents/skills/imagegen/SKILL.md', enabled: true, interface: { displayName: 'Image Gen' } },
+        { name: 'imagegen-off', path: (params.cwds as string[])[0] + '/.agents/skills/off/SKILL.md', enabled: false },
+      ], errors: [] }] } as T;
+      case 'plugin/list': return { marketplaces: [{ name: 'fixture', plugins: [
+        { name: 'fixture-docs', id: 'fixture-docs@fixture', enabled: true, installed: true, interface: { displayName: 'Fixture Docs' } },
+        { name: 'fixture-off', id: 'fixture-off@fixture', enabled: true, installed: false },
+      ] }] } as T;
       case 'thread/read': return { thread: this.publicThread(this.requireThread(params)) } as T;
       case 'thread/resume': return this.response(this.requireThread(params)) as T;
       case 'thread/goal/get': return { goal: copy(this.goals.get(this.requireThread(params).id) ?? null) } as T;
@@ -225,12 +233,20 @@ export class FakeCodex implements CodexRpc {
     this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
     this.emitUser(thread, turn, input, clientId);
     const prompt = inputText(input);
+    if (prompt.includes('test inline capabilities')) {
+      const skill = input.find(item => (item as Item).type === 'skill') as Item | undefined;
+      const plugin = input.find(item => (item as Item).type === 'mention') as Item | undefined;
+      this.answer(thread, turn, skill?.name === 'imagegen' && skill.path === thread.cwd + '/.agents/skills/imagegen/SKILL.md'
+        && plugin?.name === 'fixture-docs' && plugin.path === 'plugin://fixture-docs@fixture' ? 'Native skill and plugin inputs received.' : 'Missing native inputs.');
+      return;
+    }
     if (prompt === 'fail-before-reply') {
       turn.error = { message: 'Fixture Codex could not connect to the model.', codexErrorInfo: null, additionalDetails: null };
       this.finish(thread, turn, 'failed');
       return;
     }
-    if (prompt === 'codex-tool-activity') {
+    if (prompt === 'codex-tool-activity' || prompt === 'codex-tool-activity-live') {
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Checking the project.'], content: [] });
       for (const [action, command] of [['read', 'cat README.md'], ['search', 'rg Setup README.md']]) {
         this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [{ type: action }], aggregatedOutput: 'Fixture exploration result', exitCode: 0 });
       }
@@ -238,7 +254,7 @@ export class FakeCodex implements CodexRpc {
       for (const tool of ['search', 'fetch']) {
         this.fixtureTool(thread, turn, { type: 'mcpToolCall', server: 'openai_developer_docs', tool, arguments: { query: 'sandbox' }, result: { content: [{ type: 'text', text: 'Fixture documentation' }] }, error: null });
       }
-      this.answer(thread, turn, 'All fixture tools completed.');
+      if (prompt === 'codex-tool-activity') this.answer(thread, turn, 'All fixture tools completed.');
       return;
     }
     if (prompt === 'missing-thinking') {

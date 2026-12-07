@@ -8,6 +8,7 @@ import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict } from './agent.ts';
 import { CodexAppServer, type CodexRpc } from './codex.ts';
 import { expandPath, MetadataStore, Sessions, validatePreferences, validateSessionBookmarks, validateSessionContexts } from './sessions.ts';
+import { listCapabilities } from './capabilities.ts';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
@@ -158,6 +159,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           sessions.discoverInBackground();
           return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd });
         }
+        if (path === '/api/capabilities' && req.method === 'GET') return json(res, 200, await listCapabilities(codex, agent.view.cwd || cwd));
         if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }
         if (path === '/api/events' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });

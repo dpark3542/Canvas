@@ -1,26 +1,76 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { Model, SessionState } from '../shared.ts';
 import type { Annotation } from './annotations.ts';
 import { readImages, type Draft } from './drafts.ts';
+import { capabilityToken, moveCapabilities, type Capability } from '../capabilities.ts';
+import './capability.css';
 import { Icon } from './Icon.tsx';
 import { matches, shortcuts } from './shortcuts.ts';
 
-export function Composer({ draft, update, busy, pending, connected, hasMessages, state, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading }: {
+export function Composer({ draft, update, busy, pending, connected, hasMessages, state, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities }: {
   draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; connected: boolean; hasMessages: boolean;
   state: SessionState | null; models: Model[]; levels: string[];
   onSend: () => void; onStop: () => void; onCommand: (command: { type: 'set_model'; provider: string; modelId: string } | { type: 'set_thinking_level'; level: NonNullable<SessionState>['thinkingLevel'] }) => void;
   onAnnotation: (note: Annotation) => void; onError: (error: unknown) => void;
-  restoring: boolean; onAttachmentReading: (reading: boolean) => void;
+  loadCapabilities: () => Promise<Capability[]>; restoring: boolean; onAttachmentReading: (reading: boolean) => void;
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
   const [reading, setReading] = useState(false);
+  const menuId = useId();
+  const [query, setQuery] = useState<{ start: number; end: number; name: string }>();
+  const [catalog, setCatalog] = useState<Capability[]>();
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [selected, setSelected] = useState(0);
+  const requested = useRef(false);
+  const caret = useRef<number | undefined>(undefined);
+  const options = query ? (catalog ?? []).filter(item => {
+    const name = query.name.toLowerCase();
+    return item.name.toLowerCase().includes(name) || item.label.toLowerCase().includes(name);
+  }).slice(0, 8) : [];
+  const highlighted = Math.min(selected, Math.max(0, options.length - 1));
+  function syncQuery(input: HTMLTextAreaElement) {
+    const { selectionStart: end, selectionEnd, value } = input;
+    const match = end === selectionEnd && value.slice(0, end).match(/(?:^|[\s([{])\$([\p{L}\p{N}_-]*)$/u);
+    if (!match || !connected || restoring || /[\p{L}\p{N}_-]/u.test(value[end] ?? '')) { setQuery(undefined); return; }
+    const start = end - match[1].length - 1;
+    if (draft.capabilities?.some(item => item.start === start && capabilityToken(item.name) === value.slice(start, end))) {
+      setQuery(undefined); return;
+    }
+    setQuery(previous => {
+      if (previous?.start === start && previous.end === end && previous.name === match[1]) return previous;
+      return { start, end, name: match[1] };
+    });
+    if (!requested.current) {
+      requested.current = true;
+      setLoadFailed(false);
+      void loadCapabilities().then(setCatalog, () => setLoadFailed(true));
+    }
+  }
+  useEffect(() => { setSelected(0); }, [query]);
+  useEffect(() => {
+    document.getElementById(`${menuId}-${highlighted}`)?.scrollIntoView({ block: 'nearest' });
+  }, [highlighted, options.length, menuId]);
+  function edit(value: string) {
+    update(old => ({ ...old, text: value, capabilities: moveCapabilities(old.capabilities, old.text, value) }));
+  }
+  function pick(item: Capability) {
+    if (!query || !textarea.current) return;
+    const { start, end } = query;
+    const token = capabilityToken(item.name), insertion = token + (draft.text[end] === ' ' ? '' : ' ');
+    const text = draft.text.slice(0, start) + insertion + draft.text.slice(end);
+    caret.current = start + token.length + 1;
+    setQuery(undefined);
+    update(old => ({ ...old, text, capabilities: [...moveCapabilities(old.capabilities, old.text, text), { start, id: item.id, name: item.name, kind: item.kind }] }));
+    textarea.current.focus();
+  }
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useLayoutEffect(() => {
     textarea.current!.style.height = 'auto';
     textarea.current!.style.height = `${Math.min(240, Math.max(60, textarea.current!.scrollHeight))}px`;
-  }, [draft.text]);
+    if (caret.current !== undefined) { textarea.current!.setSelectionRange(caret.current, caret.current); caret.current = undefined; }
+  }, [draft.text, draft.capabilities]);
   const previousNotes = useRef(draft.annotations.length);
   useEffect(() => { if (draft.annotations.length > previousNotes.current) textarea.current?.focus(); previousNotes.current = draft.annotations.length; }, [draft.annotations.length]);
   const currentModel = state?.model;
@@ -45,15 +95,37 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
     </div>)}</div>}
     {draft.images.length > 0 && <div className="attachment-list" aria-label="Image attachments">{draft.images.map(image => <div className="attachment" key={image.id}><img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} /><button type="button" aria-label={`Remove image ${image.name}`} onClick={() => update(old => ({ ...old, images: old.images.filter(i => i.id !== image.id) }))}><Icon name="close" size={13} /></button></div>)}</div>}
     <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend && !pending) onSend(); }}>
-      <textarea ref={textarea} readOnly={restoring} aria-label="Prompt" aria-description={`${busy ? 'Enter to steer the running response.' : 'Enter to send.'} Shift+Enter for a new line. Paste an image to attach it. ${shortcuts.expand.label} expands selection; ${shortcuts.shrink.label} shrinks it.`} placeholder={draft.annotations.length ? 'Add a message, or send just your annotations' : busy ? 'Send a message to steer Codex' : hasMessages ? 'Ask for follow-up changes' : 'Ask Codex anything'} value={draft.text} onChange={event => update(old => ({ ...old, text: event.target.value }))} onPaste={event => {
+      <textarea ref={textarea} readOnly={restoring} aria-label="Prompt" aria-autocomplete="list" aria-controls={query ? menuId : undefined} aria-activedescendant={query && options.length ? `${menuId}-${highlighted}` : undefined} aria-description={`${busy ? 'Enter to steer the running response.' : 'Enter to send.'} Shift+Enter for a new line. Paste an image to attach it. ${shortcuts.expand.label} expands selection; ${shortcuts.shrink.label} shrinks it.`} placeholder={draft.annotations.length ? 'Add a message, or send just your annotations' : busy ? 'Send a message to steer Codex' : hasMessages ? 'Ask for follow-up changes' : 'Ask Codex anything'} value={draft.text} onChange={event => { edit(event.currentTarget.value); syncQuery(event.currentTarget); }} onClick={event => syncQuery(event.currentTarget)} onBlur={() => setQuery(undefined)} onPaste={event => {
         if (restoring) return;
         const images = [...event.clipboardData.items].filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter((file): file is File => !!file);
         if (!images.length) return;
         event.preventDefault();
         const text = event.clipboardData.getData('text/plain');
-        if (text) { const start = event.currentTarget.selectionStart, end = event.currentTarget.selectionEnd; update(old => ({ ...old, text: old.text.slice(0, start) + text + old.text.slice(end) })); }
+        if (text) { const start = event.currentTarget.selectionStart, end = event.currentTarget.selectionEnd; edit(draft.text.slice(0, start) + text + draft.text.slice(end)); }
         void attach(images);
-      }} onKeyDown={event => { if (matches(event.nativeEvent, 'send')) { event.preventDefault(); if (!event.repeat && canSend && !pending) onSend(); } }} />
+      }} onKeyDown={event => {
+        if (query && !event.nativeEvent.isComposing) {
+          if (event.key === 'Escape') { event.preventDefault(); setQuery(undefined); return; }
+          if (options.length && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
+            event.preventDefault(); setSelected((highlighted + (event.key === 'ArrowDown' ? 1 : options.length - 1)) % options.length); return;
+          }
+          if (options.length && (matches(event.nativeEvent, 'send') || (event.key === 'Tab' && !event.shiftKey))) {
+            event.preventDefault(); if (!event.repeat) pick(options[highlighted]); return;
+          }
+        }
+        if (matches(event.nativeEvent, 'send')) { event.preventDefault(); if (!event.repeat && canSend && !pending) onSend(); }
+      }} onKeyUp={event => {
+        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) syncQuery(event.currentTarget);
+      }} />
+      {query && <div className="capability-picker">
+        {!options.length && <div className="capability-status" role="status">{loadFailed ? 'Could not load skills or plugins' : !catalog ? 'Loading skills and plugins…' : 'No matching skills or plugins'}</div>}
+        <div id={menuId} role="listbox" aria-label="Skills and plugins">{options.map((item, index) =>
+          <div key={item.kind + ':' + item.id} id={`${menuId}-${index}`} role="option" aria-selected={highlighted === index}
+            onPointerMove={() => setSelected(index)} onPointerDown={event => event.preventDefault()} onClick={() => pick(item)}>
+            <Icon name="tool" size={16} /><span><strong>{item.label}</strong><small>{item.label !== item.name ? `$${item.name} · ` : ''}{item.description || (item.kind === 'skill' ? 'Skill' : 'Plugin')}</small></span>
+            <span className="capability-kind">{item.kind}</span>
+          </div>)}</div>
+      </div>}
       <div className="composer-toolbar">
         <button type="button" className="icon-button attach-button" aria-label="Attach images" title="Add photos" disabled={reading || restoring} onClick={() => files.current?.click()}><Icon name="plus" size={22} /></button>
         <input ref={files} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden onChange={event => { void attach([...event.currentTarget.files ?? []]); event.currentTarget.value = ''; }} />

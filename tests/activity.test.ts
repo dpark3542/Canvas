@@ -53,10 +53,10 @@ test('exploration groups retain order and interleaved reasoning; text and comman
   assert.equal(activityParts(sparse).length, 2, 'Unknown streaming positions are not validated adjacency.');
 });
 
-test('exploration counts and errors reflect each call without hiding mixed outcomes', () => {
+test('exploration status reflects each call without hiding mixed outcomes', () => {
   const blocks = [call('a'), call('b'), call('c', 'grep'), call('d', 'ls'), call('e', 'ls')];
   const tools = Object.fromEntries(blocks.map(b => [b.id, { toolName: b.name, args: b.arguments, running: false, result }]));
-  assert.deepEqual(explorationSummary(blocks, tools, false), { label: 'Explored', hint: '2 files, 1 search, 2 directories', working: false, failed: 0, incomplete: false });
+  assert.deepEqual(explorationSummary(blocks, tools, false), { label: 'Explored', working: false, failed: 0, incomplete: false });
   tools.b.running = true;
   assert.equal(explorationSummary(blocks, tools, true).label, 'Exploring');
   assert.equal(explorationSummary(blocks, tools, false).label, 'Exploration not completed');

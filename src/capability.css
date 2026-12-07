@@ -1,0 +1,21 @@
+.composer { position: relative; }
+.capability-picker {
+  position: absolute; z-index: 10; bottom: calc(100% + 6px); left: 10px;
+  width: min(360px, calc(100% - 20px)); max-height: min(260px, 36dvh); overflow: auto;
+  border: 1px solid var(--border); border-radius: 12px; padding: 4px;
+  background: var(--surface); box-shadow: 0 4px 18px #0001; font-size: 13px;
+}
+.capability-picker [role="option"] { display: flex; align-items: center; gap: 8px; border-radius: 7px; padding: 6px 8px; cursor: pointer; }
+.capability-picker [role="option"][aria-selected="true"] { background: var(--hover); }
+.capability-picker [role="option"] > svg { flex: none; color: #8760b8; }
+.capability-picker [role="option"] > span:first-of-type { flex: 1; min-width: 0; }
+.capability-picker :is(strong, small) { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.capability-picker small, .capability-kind, .capability-status { color: var(--muted); }
+.capability-kind { font-size: 11px; text-transform: capitalize; }
+.capability-status { padding: 6px 8px; }
+.capability-chip {
+  display: inline-flex; align-items: center; gap: 3px; vertical-align: baseline;
+  border-radius: 5px; padding-inline: 5px; white-space: nowrap;
+  color: #ead7ff; background: #69439b55; font-size: .88em; font-weight: 500;
+}
+.capability-chip svg { align-self: center; flex: none; }

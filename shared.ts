@@ -1,3 +1,4 @@
+import type { CapabilitySelection, CapabilityTag } from './capabilities.ts';
 import type { GoalAction, ThreadGoal } from './goals.ts';
 /** Browser-facing conversation types. They are intentionally Canvas-owned rather
  * than mirroring a particular agent SDK's wire format. */
@@ -12,7 +13,7 @@ export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; argume
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
 
-export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; annotations?: PromptAnnotation[]; timestamp: number; entryId?: string; edited?: boolean };
+export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; annotations?: PromptAnnotation[]; capabilities?: CapabilityTag[]; timestamp: number; entryId?: string; edited?: boolean };
 export type Assistant = { role: 'assistant'; content: Block[]; timestamp: number; stopReason: 'pending' | 'stop' | 'aborted' | 'error' | 'toolUse'; usage?: unknown; errorMessage?: string; entryId?: string; edited?: boolean; api?: string; provider?: string; model?: string };
 export type NestedToolCall = { id: string; name: string; arguments?: unknown; status?: 'ok' | 'error' | 'unfinished'; durationMs?: number; error?: string; argumentsBytes?: number };
 export type ToolResult = {
@@ -94,7 +95,7 @@ export type Snapshot = {
 export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
-  | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; streamingBehavior?: 'steer' | 'followUp' }
+  | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; capabilities?: CapabilitySelection[]; streamingBehavior?: 'steer' | 'followUp' }
   | { type: 'abort' }
   | ({ type: 'goal' } & GoalAction)
   | { type: 'get_available_models' }

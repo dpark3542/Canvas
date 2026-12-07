@@ -1,3 +1,4 @@
+import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { emptyTranscript, reduceTranscript, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
 import { folderAncestors, relocateFolder, removeFolder, UNSORTED } from '../folders.ts';
@@ -256,9 +257,9 @@ export function App() {
           setDrafts(old => { const next = { ...old, [destination]: Object.hasOwn(old, originalKey) ? old[originalKey] : submitted }; delete next[originalKey]; return next; });
           try { localStorage.removeItem(`canvas.draft.${originalKey}`); } catch { /* optional draft cache */ }
         }
-        await api('/api/command', { sessionId: state.sessionId, command: { type: 'prompt', streamingBehavior: 'steer', message: submitted.text, images: submitted.images.map(({ type, data, mimeType }) => ({ type, data, mimeType })), annotations: submitted.annotations.map(({ quote, comment, source }) => ({ quote, comment, source })) } });
+        await api('/api/command', { sessionId: state.sessionId, command: { type: 'prompt', streamingBehavior: 'steer', message: submitted.text, images: submitted.images.map(({ type, data, mimeType }) => ({ type, data, mimeType })), capabilities: submitted.capabilities, annotations: submitted.annotations.map(({ quote, comment, source }) => ({ quote, comment, source })) } });
         const imageIds = new Set(submitted.images.map(image => image.id)), annotationIds = new Set(submitted.annotations.map(note => note.id));
-        setDrafts(old => { const current = Object.hasOwn(old, destination) ? old[destination] : submitted; return { ...old, [destination]: { text: current.text === submitted.text ? '' : current.text, images: current.images.filter(image => !imageIds.has(image.id)), annotations: current.annotations.filter(note => !annotationIds.has(note.id)) } }; });
+        setDrafts(old => { const current = Object.hasOwn(old, destination) ? old[destination] : submitted; return { ...old, [destination]: { text: current.text === submitted.text ? '' : current.text, capabilities: current.text === submitted.text ? undefined : current.capabilities, images: current.images.filter(image => !imageIds.has(image.id)), annotations: current.annotations.filter(note => !annotationIds.has(note.id)) } }; });
       } finally { sending.current = false; }
     });
   }
@@ -273,12 +274,12 @@ export function App() {
     setRestoring(true);
     perform(async () => {
       try {
-        const value = await api<{ message: string; images: PromptImage[] }>('/api/dequeue', { sessionId, submissionId });
+        const value = await api<{ message: string; images: PromptImage[]; capabilities?: CapabilitySelection[] }>('/api/dequeue', { sessionId, submissionId });
         const images = value.images.map((image, index) => ({
           ...image, id: crypto.randomUUID(), name: `Restored image ${index + 1}`,
         }));
         updateDraft(old => ({
-          ...old, text: [old.text, value.message].filter(Boolean).join('\n\n'), images: [...old.images, ...images],
+          ...old, text: [old.text, value.message].filter(Boolean).join('\n\n'), capabilities: value.capabilities, images: [...old.images, ...images],
         }));
       } finally {
         restoringRef.current = false;
@@ -338,7 +339,7 @@ export function App() {
           {toolApprovals.filter(approval => approval.threadId === sessionId).map(approval => <ToolApprovalCard key={approval.id} approval={approval} fileChange={approval.kind === 'file' ? view.transcript.tools[approval.itemId]?.args : undefined} disabled={!connected} onDecision={decision => api('/api/approval', { id: approval.id, threadId: approval.threadId, decision })} />)}
         </div>}
         {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
-        <Composer key={draftKey} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} models={models} levels={levels} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
+        <Composer key={draftKey} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} models={models} levels={levels} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>
     </main>
     {drawer === 'details' && <button className="details-backdrop" aria-label="Dismiss conversation details" tabIndex={-1} onClick={() => setRightPaneOpen(false)} />}

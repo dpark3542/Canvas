@@ -1,3 +1,4 @@
+import { capabilitySelections } from '../capabilities.ts';
 import { annotationHeader, type PromptAnnotation, type PromptImage } from '../shared.ts';
 
 export const PROMPT_REQUEST_BYTES = 24 * 1024 * 1024;
@@ -33,9 +34,10 @@ export function promptInput(value: Record<string, unknown>) {
   if (typeof value.message !== 'string') throw new Error('Missing message.');
   if (Buffer.byteLength(value.message) > 1024 * 1024) throw new Error('Message exceeds 1 MiB.');
   const images = promptImages(value.images);
+  const capabilities = capabilitySelections(value.capabilities, value.message);
   if (!value.message.trim() && !notes.length && !images?.length) throw new Error('Missing message.');
   const streamingBehavior = value.streamingBehavior === 'steer' ? 'steer' as const : value.streamingBehavior === 'followUp' ? 'followUp' as const : undefined;
-  return { type: 'prompt' as const, message: value.message.trim() ? value.message : '', ...(notes.length ? { annotations: notes } : {}), ...(images?.length ? { images } : {}), ...(streamingBehavior ? { streamingBehavior } : {}) };
+  return { type: 'prompt' as const, message: value.message.trim() ? value.message : '', ...(notes.length ? { annotations: notes } : {}), ...(images?.length ? { images } : {}), ...(capabilities.length ? { capabilities } : {}), ...(streamingBehavior ? { streamingBehavior } : {}) };
 }
 
 // Codex owns the persisted input. Decode only Canvas's dedicated trailing

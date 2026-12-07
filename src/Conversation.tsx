@@ -1,12 +1,13 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Streamdown } from 'streamdown';
+import { Streamdown, defaultComponents, type Components } from 'streamdown';
 import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Block, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type Transcript } from '../shared.ts';
 import { Disclosure, ToolBlock, ToolOutput } from './ToolActivity.tsx';
-import { activityDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, workToolSummary, type ToolCall } from './activity.ts';
+import { activityDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
+import { capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { Annotations } from './Annotations.tsx';
 import type { Annotation } from './annotations.ts';
 import { conversationTurns, messageKey, type ActivityGroup, type ActivityStep, type Turn } from './turns.ts';
@@ -82,8 +83,24 @@ function bookmarkLabel(node: HTMLElement, kind: Bookmark['kind']) {
   const firstLine = node.querySelector<HTMLElement>('[data-streamdown="code-block-body"]')?.textContent?.trim().split(/\n/, 1)[0]?.trim();
   return language || (firstLine ? `Code · ${firstLine.slice(0, 90)}` : 'Code block');
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark }: { text: string; streaming?: boolean; bookmark?: BookmarkControl }) {
-  const source = useMemo(() => normalizeMathDelimiters(text), [text]);
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[] }) {
+  const source = useMemo(() => {
+    let value = text;
+    if (capabilities) for (let index = capabilities.length - 1; index >= 0; index--) {
+      const tag = capabilities[index], token = capabilityToken(tag.name);
+      value = value.slice(0, tag.start) + `[\\$${tag.name}](#canvas-capability-${index})` + value.slice(tag.start + token.length);
+    }
+    return normalizeMathDelimiters(value);
+  }, [capabilities, text]);
+  const components = useMemo<Components | undefined>(() => capabilities?.length ? ({
+    a: ({ href, node, ...props }) => {
+      const match = href?.match(/^#canvas-capability-(\d+)$/);
+      const tag = match ? capabilities[Number(match[1])] : undefined;
+      if (tag) return <span className="capability-chip" title={capabilityToken(tag.name)}><Icon name="tool" size={12} />{tag.label}</span>;
+      const Link = defaultComponents.a ?? 'a';
+      return <Link {...props} href={href} />;
+    },
+  }) : undefined, [capabilities]);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!bookmark || !root.current) return;
@@ -127,7 +144,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={false} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" components={components} plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={false} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 const noAnnotations: Annotation[] = [];
@@ -253,24 +270,21 @@ function WorkLog({ group, messages, offset, tools, argumentText, busy, duration,
   const disclosed = expanded || group.steps.some(step => pins.has(step.key));
   const live = busy && !!group.active;
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
-  const clusters = groupActivity(group.steps, messages, tools);
-  const summary = workToolSummary(clusters.flatMap(cluster => cluster.calls), tools);
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={busy} active={group.active} showAll onInspect={onInspect} />;
   return <section className={`work-log${live ? ' work-log-live' : ''}`} data-work-id={group.id}>
     <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button>
-    {!live && !disclosed && summary && <div className="work-log-summary" title={summary}>{summary}</div>}
     {live && !disclosed && <LiveActivityPreview group={group} messages={messages} tools={tools} busy={busy} />}
-    {disclosed && <div className="work-log-details">{clusters.map(cluster => {
+    {disclosed && <div className="work-log-details">{groupActivity(group.steps, messages, tools).map(cluster => {
       if (!cluster.integration && cluster.family !== 'exploration') return row(cluster.steps[0]);
       const exploration = cluster.family === 'exploration' ? explorationSummary(cluster.calls, tools, busy) : undefined;
       const working = cluster.calls.some(call => ['running', 'pending'].includes(toolState(tools[call.id], busy)));
       const failed = cluster.calls.filter(call => toolState(tools[call.id], busy) === 'error').length;
       const label = cluster.integration ? `${working ? 'Using' : 'Used'} ${integrationLabel(cluster.integration)}` : exploration!.label;
-      const hint = cluster.integration ? `${cluster.calls.length} action${cluster.calls.length === 1 ? '' : 's'}` : exploration!.hint;
+      const hint = cluster.integration ? `${cluster.calls.length} action${cluster.calls.length === 1 ? '' : 's'}` : undefined;
       return <Disclosure key={cluster.steps[0].key} className="activity-group tool-cluster" keepMounted autoOpen={cluster.steps.some(step => pins.has(step.key))}
-        summary={<><Icon name={cluster.integration ? 'tool' : 'search'} size={15} /><span>{label}</span><span className="activity-count" title={hint}>{hint}</span>{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
+        summary={<><Icon name={cluster.integration ? 'tool' : 'search'} size={15} /><span>{label}</span>{hint && <span className="activity-count" title={hint}>{hint}</span>}{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
         {() => <div className="activity-children">{cluster.steps.map(row)}</div>}
       </Disclosure>;
     })}</div>}
@@ -286,6 +300,7 @@ const MessageView = memo(function MessageView({ message, position, messages, off
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Codex' : message.role;
   const assistant = message.role === 'assistant' ? message : undefined;
   const sentNotes = message.role === 'user' ? message.annotations : undefined;
+  const capabilities = message.role === 'user' ? message.capabilities : undefined;
   const streaming = busy && assistant?.stopReason === 'pending';
   const stepKeys = new Set(turn.steps.map(step => step.key));
   const starts = new Map(groups.map(group => [group.start, group]));
@@ -319,7 +334,7 @@ const MessageView = memo(function MessageView({ message, position, messages, off
       {(message.stopReason === 'error' || message.stopReason === 'aborted') && <p className="message-status">{message.errorMessage || (message.stopReason === 'aborted' ? 'Interrupted' : 'Codex could not complete this response.')}</p>}
     </> : message.role === 'bashExecution' ? <div data-annotation-source={`${key}|shell`}><Disclosure className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{message.command}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <pre className="tool-output">{message.output}</pre>}</Disclosure></div>
       : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <div data-annotation-source={`${key}|summary`}><Disclosure className="thinking" summary={message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}>{() => <Markdown text={message.summary} bookmark={bookmarkFor('summary')} />}</Disclosure></div>
-      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
+      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
     {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Rewrite in a new branch" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={15} /></button></div>}
     {finalText && <div className="message-actions assistant-actions" data-selection-ignore><CopyButton text={finalText} /></div>}

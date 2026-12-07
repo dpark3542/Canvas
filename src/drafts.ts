@@ -1,21 +1,22 @@
+import { capabilitySelections, type CapabilitySelection } from '../capabilities.ts';
 import type { PromptImage } from '../shared.ts';
 import type { Annotation } from './annotations.ts';
 export type DraftImage = PromptImage & { id: string; name: string };
-export type Draft = { text: string; images: DraftImage[]; annotations: Annotation[] };
+export type Draft = { text: string; images: DraftImage[]; annotations: Annotation[]; capabilities?: CapabilitySelection[] };
 export const emptyDraft = (): Draft => ({ text: '', images: [], annotations: [] });
 export function loadDraft(key: string): Draft {
   try {
     const value = JSON.parse(localStorage.getItem(`canvas.draft.${key}`) || 'null');
     if (!value || typeof value.text !== 'string' || value.text.length > 1024 * 1024 || !Array.isArray(value.annotations) || value.annotations.length > 32) return emptyDraft();
     const annotations: Annotation[] = value.annotations.filter((a: Annotation) => a && typeof a.id === 'string' && typeof a.sourceKey === 'string' && a.sourceKey.length < 1000 && typeof a.source === 'string' && a.source.length <= 300 && typeof a.quote === 'string' && a.quote.length > 0 && a.quote.length <= 16_000 && typeof a.comment === 'string' && a.comment.length <= 8000 && typeof a.prefix === 'string' && typeof a.suffix === 'string' && Number.isSafeInteger(a.start) && Number.isSafeInteger(a.end) && a.start >= 0 && a.end >= a.start);
-    return { text: value.text, annotations, images: [] };
+    return { text: value.text, annotations, images: [], capabilities: capabilitySelections(value.capabilities, value.text) };
   } catch { return emptyDraft(); }
 }
 export function getDraft(cache: Record<string, Draft>, key: string): Draft { return Object.hasOwn(cache, key) ? cache[key] : loadDraft(key); }
 export function saveDraft(key: string, draft: Draft) {
   try {
     if (!draft.text && !draft.annotations.length) localStorage.removeItem(`canvas.draft.${key}`);
-    else localStorage.setItem(`canvas.draft.${key}`, JSON.stringify({ text: draft.text, annotations: draft.annotations }));
+    else localStorage.setItem(`canvas.draft.${key}`, JSON.stringify({ text: draft.text, annotations: draft.annotations, capabilities: draft.capabilities }));
   } catch { /* A full/disabled browser store must not prevent sending. */ }
 }
 export async function readImages(files: File[], existing: DraftImage[]): Promise<DraftImage[]> {

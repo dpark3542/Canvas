@@ -109,36 +109,14 @@ export function integrationLabel(name: string) {
   return name.replace(/[_-]+/g, ' ').replace(/^./, first => first.toUpperCase());
 }
 
-export function workToolSummary(calls: ToolCall[], tools: Transcript['tools']) {
-  const explored = calls.filter(call => !!explorationKind(call, tools));
-  const exploration = explorationSummary(explored, tools, false).hint;
-  const count = (amount: number, verb: string, unit: string) => amount ? `${verb} ${amount} ${unit}${amount === 1 ? '' : 's'}` : '';
-  const commands = calls.filter(call => !explorationKind(call, tools) && toolPresentation(call.name, toolArguments(call.arguments, tools[call.id]), 'complete').kind === 'command').length;
-  const edits = calls.filter(call => toolKind(call.name) === 'edit' || toolKind(call.name) === 'write').reduce((total, call) => {
-    const args = toolArguments(call.arguments, tools[call.id]);
-    const changes = args && typeof args === 'object' && 'changes' in args ? args.changes : undefined;
-    return total + (Array.isArray(changes) && changes.length ? changes.length : 1);
-  }, 0);
-  const integrations = new Set(calls.flatMap(call => { const integration = integrationFor(call, tools); return integration ? [integration] : []; })).size;
-  const failed = calls.filter(call => toolState(tools[call.id], false) === 'error').length;
-  const other = calls.filter(call => !explorationKind(call, tools) && !integrationFor(call, tools) && toolPresentation(call.name, toolArguments(call.arguments, tools[call.id]), 'complete').kind === 'other').length;
-  return [exploration ? `Explored ${exploration}` : '', count(commands, 'Ran', 'command'), count(edits, 'Edited', 'file'), count(integrations, 'Used', 'integration'), count(other, 'Called', 'tool'), count(failed, '', 'failure').trim()].filter(Boolean).join(' · ');
-}
-
 export function explorationSummary(blocks: Block[], tools: Transcript['tools'], busy: boolean) {
   const calls = blocks.filter((b): b is ToolCall => b.type === 'toolCall');
   const states = calls.map(call => toolState(tools[call.id], busy));
   const working = states.some(s => s === 'running' || s === 'pending');
   const failed = states.filter(s => s === 'error').length;
   const incomplete = states.some(s => s === 'incomplete');
-  const count = (kind: Kind, noun: string) => {
-    const total = calls.filter(call => explorationKind(call, tools) === kind).length;
-    return total ? `${total} ${noun}${total === 1 ? '' : noun === 'search' ? 'es' : 's'}` : '';
-  };
-  const directories = calls.filter(call => explorationKind(call, tools) === 'list').length;
   return {
     label: working ? 'Exploring' : incomplete ? 'Exploration not completed' : 'Explored',
-    hint: [count('read', 'file'), count('search', 'search'), directories ? `${directories} ${directories === 1 ? 'directory' : 'directories'}` : ''].filter(Boolean).join(', '),
     working, failed, incomplete,
   };
 }
