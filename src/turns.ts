@@ -2,13 +2,19 @@ import type { Message, Transcript } from '../shared.ts';
 
 export const messageKey = (message: Message, position: number) => `${message.role}:${message.timestamp}:${position}`;
 export type ActivityStep = { key: string; message: number; block: number };
-type WorkState = { kind: 'worked' } | { kind: 'working'; latest?: ActivityStep; note?: string };
-export type ActivityGroup = { id: string; steps: ActivityStep[]; state: WorkState };
+type Working = { kind: 'working'; latest?: ActivityStep; note?: string };
+export type WorkState = { kind: 'worked' } | Working;
+export type ActivityGroup = { id: string; steps: ActivityStep[] };
+export type ConversationWork = { kind: 'idle' } | { kind: 'inline' | 'footer'; group: ActivityGroup; state: Working };
+const worked: WorkState = { kind: 'worked' };
+export function workState(group: ActivityGroup, work: ConversationWork): WorkState {
+  return work.kind !== 'idle' && work.group === group ? work.state : worked;
+}
 export type AssistantEntry =
   | { kind: 'work'; group: ActivityGroup }
   | { kind: 'prose'; block: number; text: string };
 export type Turn = { id: string; steps: ActivityStep[]; groups: ActivityGroup[] };
-type Tail = { kind: 'work'; group: ActivityGroup } | { kind: 'prose'; streaming: boolean };
+type Tail = Extract<AssistantEntry, { kind: 'work' }>;
 
 export function assistantStatus(message: Extract<Message, { role: 'assistant' }>) {
   if (message.stopReason === 'error') return message.errorMessage || 'Codex could not complete this response.';
@@ -55,15 +61,15 @@ export function conversationTurns(messages: Message[], offset: number, progress:
       if (value.type === 'text') {
         if (!value.text.trim()) continue;
         entries.push({ kind: 'prose', block, text: value.text });
-        tail = { kind: 'prose', streaming: message.stopReason === 'pending' };
+        tail = undefined;
         continue;
       }
       if (value.type === 'thinking' && !value.thinking.trim()) continue;
       const step = { key: `${key}|${block}`, message: index, block };
       const identity = `activity:${step.key}`;
       const known = previous.get(identity);
-      if (tail?.kind !== 'work') {
-        const group: ActivityGroup = { id: known ?? identity, steps: [], state: { kind: 'worked' } };
+      if (!tail) {
+        const group: ActivityGroup = { id: known ?? identity, steps: [] };
         tail = { kind: 'work', group };
         entries.push(tail);
         turn.groups.push(group);
@@ -83,16 +89,13 @@ export function conversationTurns(messages: Message[], offset: number, progress:
     for (const step of group.steps) membership.set(`activity:${step.key}`, group.id);
   }
 
-  let waiting: ActivityGroup | undefined;
-  if (progress.busy) {
-    const note = progress.activity.trim();
-    const state: WorkState = { kind: 'working', ...(note && note.toLowerCase() !== 'working' ? { note } : {}) };
-    if (tail?.kind === 'work') {
-      tail.group.state = { ...state, latest: tail.group.steps.at(-1) };
-    } else if (!(tail?.kind === 'prose' && tail.streaming)) {
-      waiting = { id: `waiting:${turn?.id ?? 'new'}`, steps: [], state };
-    }
-  }
+  // A busy transcript must have one live row. Either the trailing work
+  // group owns it, or the model places a footer, including during prose.
+  const note = progress.activity.trim();
+  const state: Working = { kind: 'working', ...(note && note.toLowerCase() !== 'working' ? { note } : {}) };
+  const work: ConversationWork = !progress.busy ? { kind: 'idle' } : tail
+    ? { kind: 'inline', group: tail.group, state: { ...state, latest: tail.group.steps.at(-1) } }
+    : { kind: 'footer', group: { id: `waiting:${turn?.id ?? 'new'}`, steps: [] }, state };
 
-  return { turns, byMessage, assistantEntries, membership, waiting };
+  return { turns, byMessage, assistantEntries, membership, work };
 }

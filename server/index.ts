@@ -107,7 +107,10 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const codex = options.codex ?? new CodexAppServer({ cwd, ...(options.codexCommand ? { command: options.codexCommand } : {}) });
   const sessions = new Sessions(cwd, metadata, codex);
   const clients = new Set<ServerResponse>();
-  const approvalsFor = (threadId?: string) => threadId ? codex.getApprovals?.(threadId) ?? [] : [];
+  const approvalsFor = (key?: string) => {
+    const native = agent.approvalThreadId(key);
+    return native ? (codex.getApprovals?.(native) ?? []).map(approval => ({ ...approval, threadId: key! })) : [];
+  };
   const publish = (event: string, value: unknown) => {
     if (event === 'sessions-changed') { sessions.invalidate(); queueMicrotask(() => sessions.discoverInBackground()); }
     const approvalRecord = event === 'snapshot' ? `event: approvals\ndata: ${JSON.stringify(approvalsFor((value as ReturnType<Agent['snapshot']>).state?.sessionId))}\n\n` : '';
@@ -184,7 +187,8 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/approval': {
             const threadId = text(input.threadId, 'conversation id'), id = text(input.id, 'approval id');
             if (input.decision !== 'allow' && input.decision !== 'deny') throw new Error('Invalid approval decision.');
-            if (!clients.size || agent.view.state?.sessionId !== threadId || !codex.answerApproval?.(threadId, id, input.decision)) {
+            const native = agent.approvalThreadId(threadId);
+            if (!clients.size || !native || !codex.answerApproval?.(native, id, input.decision)) {
               throw new Conflict('This tool approval is no longer available in the active chat.');
             }
             return json(res, 200, {});

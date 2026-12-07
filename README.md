@@ -31,7 +31,7 @@ npm run dev
 - Stream text, reasoning, built-in tool activity, output, errors, and cancellation through the Canvas transcript.
 - Select a Codex model and reasoning effort; attach PNG, JPEG, GIF, or WebP images (six max, 8 MiB each, 16 MiB total).
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.
-- User-message rewrite creates a Codex fork before that turn, preserving the source conversation and image attachments.
+- Editing a sent message replaces that turn and later replies in the same Canvas chat. The edited message keeps its images and uses the current model and thinking level. Earlier versions are retained in Codex, not shown as extra Canvas chats.
 - Canvas pages browser history, supports background runs while switching conversations, and retains folders, drafts, context annotations, bookmarks, unread receipts, and preferences.
 - Sidebar usage is shown only when the Codex home directory contains an `auth.json` file. Canvas checks only file metadata; Codex reads the credentials and reports usage via its app server.
 

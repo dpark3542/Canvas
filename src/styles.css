@@ -197,7 +197,6 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .message-actions button { display: inline-grid; place-items: center; width: 26px; height: 24px; padding: 3px; color: var(--muted); }
 .message:hover > .message-actions, .message:focus-within > .message-actions, .message > .assistant-actions { opacity: 1; }
 .message.user > .message-actions { left: auto; right: 0; bottom: -26px; }
-.edited-label { color: var(--activity-text); font-size: 12px; margin-bottom: 8px; }
 .message.user { margin: 24px 0 42px auto; max-width: 85%; background: var(--user-bubble); color: var(--user-text); border-radius: 22px; padding: 10px 17px; width: fit-content; }
 .message.user.has-annotations { display: grid; justify-items: end; gap: 7px; background: none; padding: 0; }
 .annotated-message-body { min-width: 0; max-width: 100%; background: var(--user-bubble); border-radius: 22px; padding: 10px 17px; }

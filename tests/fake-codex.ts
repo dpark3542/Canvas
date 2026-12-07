@@ -3,11 +3,11 @@ import { randomUUID } from 'node:crypto';
 import type { CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexNoticeListener, CodexRpc } from '../server/codex.ts';
 
 type Item = Record<string, unknown> & { id: string; type: string; startedAtMs?: number; completedAtMs?: number };
-type Turn = { id: string; items: Item[]; status: 'completed' | 'interrupted' | 'failed' | 'inProgress'; startedAt: number; completedAt?: number; error?: unknown };
+type Turn = { id: string; items: Item[]; status: 'completed' | 'interrupted' | 'failed' | 'inProgress'; startedAt: number; completedAt?: number; error?: unknown; model?: string; reasoningEffort?: string };
 type Queued = { id: string; input: unknown[]; clientUserMessageId: string };
 type Thread = {
   id: string; cwd: string; name: string | null; model: string; modelProvider: string; reasoningEffort: string;
-  createdAt: number; updatedAt: number; recencyAt: number; status: { type: 'idle' | 'active' }; turns: Turn[]; queue: Queued[]; forkedFromId: string | null;
+  createdAt: number; updatedAt: number; recencyAt: number; archived?: boolean; status: { type: 'idle' | 'active' }; turns: Turn[]; queue: Queued[]; forkedFromId: string | null;
 };
 type Held = { thread: Thread; turn: Turn; agent?: Item };
 
@@ -30,6 +30,7 @@ export class FakeCodex implements CodexRpc {
   private readonly held = new Map<string, Held>();
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
+  ignoreForkSettings = false;
   private sequence = 0;
   private started = false;
 
@@ -84,7 +85,7 @@ export class FakeCodex implements CodexRpc {
       case 'thread/list': {
         const cwd = params.cwd;
         const filter = Array.isArray(cwd) ? new Set(cwd.filter((value): value is string => typeof value === 'string')) : typeof cwd === 'string' ? new Set([cwd]) : undefined;
-        const data = [...this.threads.values()].filter(thread => !filter || filter.has(thread.cwd)).sort((a, b) => b.recencyAt - a.recencyAt).map(thread => this.publicThread(thread));
+        const data = [...this.threads.values()].filter(thread => !!thread.archived === (params.archived === true) && (!filter || filter.has(thread.cwd))).sort((a, b) => b.recencyAt - a.recencyAt).map(thread => this.publicThread(thread));
         return { data, nextCursor: null, backwardsCursor: null } as T;
       }
       case 'skills/list': return { data: [{ cwd: (params.cwds as string[])[0], skills: [
@@ -142,10 +143,23 @@ export class FakeCodex implements CodexRpc {
         if (before) turns = turns.slice(0, Math.max(0, turns.findIndex(turn => turn.id === before)));
         if (last) turns = turns.slice(0, Math.max(0, turns.findIndex(turn => turn.id === last) + 1));
         const now = this.now();
-        const thread: Thread = { ...copy(source), id: this.id('thread'), name: null, turns, queue: [], forkedFromId: source.id, createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' } };
+        const config = record(params.config);
+        const thread: Thread = {
+          ...copy(source), id: this.id('thread'), name: null, turns, queue: [], forkedFromId: source.id,
+          // Forking from an older turn doesn't inherit the source's live settings.
+          model: !this.ignoreForkSettings && typeof params.model === 'string' ? params.model : 'fixture',
+          modelProvider: !this.ignoreForkSettings && typeof params.modelProvider === 'string' ? params.modelProvider : 'openai',
+          reasoningEffort: !this.ignoreForkSettings && typeof config.model_reasoning_effort === 'string' ? config.model_reasoning_effort : 'medium',
+          createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' },
+        };
         this.threads.set(thread.id, thread);
-        this.emit('thread/started', { thread: this.publicThread(thread) });
+        const goal = this.goals.get(source.id);
+        if (goal && params.deferGoalContinuation === true) this.goals.set(thread.id, { ...copy(goal), threadId: thread.id });
+        this.emit('thread/started', { thread: this.publicThread(thread), threadId: thread.id });
         return this.response(thread) as T;
+      }
+      case 'thread/archive': {
+        const thread = this.requireThread(params); thread.archived = true; return {} as T;
       }
       case 'thread/delete': {
         const thread = this.requireThread(params); this.threads.delete(thread.id); this.emit('thread/deleted', { threadId: thread.id }); return {} as T;
@@ -182,7 +196,8 @@ export class FakeCodex implements CodexRpc {
       }
       case 'turn/start': {
         const thread = this.requireThread(params);
-        const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now() };
+        if (inputText(Array.isArray(params.input) ? params.input : []) === 'fixture-reject-edit') throw new Error('Fixture rejected the replacement.');
+        const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now(), model: thread.model, reasoningEffort: thread.reasoningEffort };
         thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
         const input = Array.isArray(params.input) ? copy(params.input) : [];
         const clientId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client');

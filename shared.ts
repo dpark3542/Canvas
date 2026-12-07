@@ -14,7 +14,7 @@ export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; argume
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
 
-export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; annotations?: PromptAnnotation[]; capabilities?: CapabilityTag[]; timestamp: number; entryId?: string; edited?: boolean };
+export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; annotations?: PromptAnnotation[]; capabilities?: CapabilityTag[]; timestamp: number; entryId?: string };
 export type Assistant = { role: 'assistant'; content: Block[]; timestamp: number; stopReason: 'pending' | 'stop' | 'aborted' | 'error' | 'toolUse'; usage?: unknown; errorMessage?: string; entryId?: string; edited?: boolean; api?: string; provider?: string; model?: string };
 export type NestedToolCall = { id: string; name: string; arguments?: unknown; status?: 'ok' | 'error' | 'unfinished'; durationMs?: number; error?: string; argumentsBytes?: number };
 export type ToolResult = {
@@ -76,6 +76,7 @@ export type Preferences = {
 export type Metadata = Preferences & {
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;
   sessionContexts: Record<string, ContextItem[]>; sessionBookmarks: Record<string, Bookmark[]>;
+  sessionVersions?: Record<string, string[]>;
 };
 export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };

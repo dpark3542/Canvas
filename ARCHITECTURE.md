@@ -14,7 +14,7 @@ Codex's current app-server implementation may expose full thread hydration throu
 
 Codex owns conversations and native storage. Canvas uses opaque Codex thread IDs as sidebar/session keys; it does not inspect or modify Codex rollout files. Rewriting a user message forks the thread before that turn, names the branch, and sends the replacement, leaving the source thread unchanged.
 
-Canvas-owned metadata remains `.canvas/ui.json`: folders, folder assignments, drafts, inferred context, bookmarks, UI preferences, and unread completion receipts. Image inputs are written privately under `.canvas/attachments` and passed to Codex as local-image inputs so Canvas-created images survive reopening and branch rewrites.
+Canvas-owned metadata remains `.canvas/ui.json`: folders, folder assignments, drafts, inferred context, bookmarks, UI preferences, and unread completion receipts. A message edit atomically swaps the native thread behind a stable Canvas chat key. Superseded threads are preserved and filtered from Canvas discovery; a failed edit leaves the current version in place. Image inputs are written privately under `.canvas/attachments` and passed to Codex as local-image inputs so Canvas-created images survive reopening and branch rewrites.
 
 ## Browser transport
 
@@ -22,7 +22,7 @@ The loopback HTTP server uses a launch-token-to-HttpOnly-cookie handshake and sa
 
 ## Activity presentation
 
-`src/turns.ts` projects both live and historical messages into renderable entries. Empty text and reasoning are not boundaries. Consecutive work is a single entry with one lifecycle state; only the trailing group can be Working. Waiting, retry, and compaction are modeled here too, not rendered as independent status headers. Use `ActivityStack` for standalone status rows, work rows, and nested disclosures so they share the same row spacing. Each work list uses only its own item timings; it never inherits elapsed time from the native turn.
+`src/turns.ts` projects both live and historical messages into renderable entries. Empty text and reasoning are not boundaries. Consecutive work is a single entry. A busy transcript has exactly one Working row: either the trailing work group or a footer, including while prose streams. Retry and compaction status belong to that row rather than creating their own Working headers. Use `ActivityStack` for standalone status rows, work rows, and nested disclosures so they share the same row spacing. Each work list uses only its own item timings; it never inherits elapsed time from the native turn.
 
 ## Tools and safety
 

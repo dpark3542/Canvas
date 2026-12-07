@@ -97,6 +97,21 @@ export function validateSessionBookmarks(value: unknown): Record<string, { id: s
   return result;
 }
 
+// Each edit has one stable Canvas key and an ordered set of native versions.
+function validateSessionVersions(value: unknown): Record<string, string[]> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid conversation versions.');
+  const seen = new Set<string>();
+  return Object.fromEntries(Object.entries(value).map(([key, versions]) => {
+    if (!Array.isArray(versions) || versions.length < 2 || versions[0] !== key) throw new Error('Invalid conversation version chain.');
+    for (const id of versions) {
+      if (typeof id !== 'string' || !id || id.length > 256 || seen.has(id)) throw new Error('Invalid conversation version id.');
+      seen.add(id);
+    }
+    return [key, [...versions]];
+  }));
+}
+
 export class MetadataStore {
   private value: Metadata = {
     version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionContexts: {}, sessionBookmarks: {},
@@ -113,7 +128,7 @@ export class MetadataStore {
       const activity = stored.sessionActivity ?? {};
       if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(value => !value || !Number.isSafeInteger(value.completed) || !Number.isSafeInteger(value.read) || value.read < 0 || value.completed < 0)) throw new Error('Invalid session activity.');
       this.value = { ...validatePreferences(stored), version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
-        sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks) };
+        sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
     }
@@ -124,7 +139,7 @@ export class MetadataStore {
     const operation = this.writes.then(async () => {
       const changed = change(this.get());
       const next = { ...changed, ...validatePreferences(changed),
-        sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks) };
+        sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;
       let replaced = false;
@@ -172,7 +187,7 @@ export function sessionFromThread(value: unknown): SessionItem | undefined {
   };
 }
 
-/** Codex-backed conversation discovery. `path` remains Canvas's stable sidebar key, and is the Codex thread id. */
+/** Codex-backed discovery: path is the stable Canvas key, id is the current native thread. */
 export class Sessions {
   cwd: string;
   metadata: MetadataStore;
@@ -181,6 +196,8 @@ export class Sessions {
   private items: SessionItem[] = [];
   private listing?: Promise<SessionItem[]>;
   private discoveryVersion = 0;
+  private replacing = false;
+  private abandoned = new Set<string>();
   private hasCompletedDiscovery = false;
   private listeners = new Set<(items: SessionItem[]) => void>();
 
@@ -203,6 +220,26 @@ export class Sessions {
   }
 
   invalidate() { this.discoveryVersion++; }
+  beginReplacement() { this.replacing = true; this.invalidate(); }
+  endReplacement() { this.replacing = false; this.invalidate(); }
+  hideAbandoned(id: string) { this.abandoned.add(id); this.invalidate(); }
+  versions(path: string, metadata = this.metadata.get()): string[] {
+    return metadata.sessionVersions && Object.hasOwn(metadata.sessionVersions, path) ? metadata.sessionVersions[path] : [path];
+  }
+  private revisionKeys(versions: Record<string, string[]>): ReadonlyMap<string, string | null> {
+    const keys = new Map<string, string | null>();
+    // Superseded versions remain recoverable in native Codex, not in Canvas.
+    for (const [key, chain] of Object.entries(versions)) {
+      for (const id of chain) keys.set(id, null);
+      keys.set(chain.at(-1)!, key);
+    }
+    return keys;
+  }
+  private project(item: SessionItem, keys: ReadonlyMap<string, string | null>): SessionItem | undefined {
+    const path = keys.get(item.id);
+    if (path === null || this.abandoned.has(item.id)) return;
+    return path === undefined ? item : { ...item, path, parentSessionPath: undefined };
+  }
   forget(path: string) {
     this.invalidate();
     this.known.delete(path);
@@ -223,6 +260,7 @@ export class Sessions {
   }
 
   list(): Promise<SessionItem[]> {
+    if (this.replacing) return Promise.resolve(this.cached());
     return this.listing ??= this.discoverLatest().finally(() => { this.listing = undefined; });
   }
   private async discoverLatest(): Promise<SessionItem[]> {
@@ -230,20 +268,23 @@ export class Sessions {
     do {
       version = this.discoveryVersion;
       items = await this.discover(value => {
-        if (version === this.discoveryVersion && !this.hasCompletedDiscovery) this.publish(value);
+        if (!this.replacing && version === this.discoveryVersion && !this.hasCompletedDiscovery) this.publish(value);
       });
+      if (this.replacing) return this.cached();
     } while (version !== this.discoveryVersion);
     this.publish(items, true);
     return items;
   }
   private async discover(onPage: (items: SessionItem[]) => void): Promise<SessionItem[]> {
     const unique = new Map<string, SessionItem>();
+    const keys = this.revisionKeys(this.metadata.get().sessionVersions ?? {});
     let cursor: string | null | undefined;
     let pages = 0;
     do {
       const response = await this.client().request<ThreadListResponse>('thread/list', { limit: 100, cursor: cursor ?? null, sortDirection: 'desc' });
       for (const raw of response.data ?? []) {
-        const item = sessionFromThread(raw);
+        const native = sessionFromThread(raw);
+        const item = native && this.project(native, keys);
         if (item) unique.set(item.path, item);
       }
       const items = [...unique.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
@@ -255,13 +296,19 @@ export class Sessions {
   }
 
   async requireKnown(path: string): Promise<SessionItem> {
-    let item = this.known.get(path) ?? (await this.list()).find(value => value.path === path);
+    const metadata = this.metadata.get();
+    const target = this.versions(path, metadata).at(-1)!;
+    const keys = this.revisionKeys(metadata.sessionVersions ?? {});
+    let item = this.known.get(path);
+    if (item?.id === target && this.project(item, keys)?.path === path) return item;
+    item = (await this.list()).find(value => value.path === path && value.id === target);
     if (item) return item;
     // A thread can be created by another connected Codex client between scans.
     // Resolve by opaque thread id only; no arbitrary local paths are accepted.
-    const response = await this.client().request<{ thread?: unknown }>('thread/read', { threadId: path, includeTurns: false }).catch(() => undefined);
-    item = sessionFromThread(response?.thread);
-    if (!item || item.path !== path) throw new Error('Conversation no longer exists or is not available to Codex.');
+    const response = await this.client().request<{ thread?: unknown }>('thread/read', { threadId: target, includeTurns: false }).catch(() => undefined);
+    const native = sessionFromThread(response?.thread);
+    item = native && this.project(native, keys);
+    if (!item || item.path !== path || item.id !== target) throw new Error('Conversation no longer exists or is not available to Codex.');
     this.known.set(item.path, item);
     return item;
   }

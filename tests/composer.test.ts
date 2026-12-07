@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { promptImages, promptInput, splitAnnotatedPrompt } from '../server/input.ts';
 import { locateQuote } from '../src/annotations.ts';
-import { conversationTurns, messageKey } from '../src/turns.ts';
+import { conversationTurns, messageKey, workState } from '../src/turns.ts';
 import { annotatedPrompt, annotationHeader, type Assistant, type Message } from '../shared.ts';
 import { testPng as png } from './image.ts';
 const assistant: Assistant = { role: 'assistant', content: [], timestamp: 2, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
@@ -69,13 +69,13 @@ test('Worked batches preserve prose boundaries, merge adjacent native activity, 
   assert.equal(initial.turns.length, 1); assert.equal(initial.turns[0].steps.length, 3);
   assert.equal(initial.turns[0].groups.length, 1, 'Adjacent assistant activity belongs to one Worked batch.');
   assert.equal(initial.assistantEntries.get(2), undefined, 'The batch remains anchored before its first action.');
-  assert.deepEqual(initial.turns[0].groups[0].state, { kind: 'working', latest: { key: `${messageKey(last, 2)}|0`, message: 2, block: 0 } });
+  assert.deepEqual(workState(initial.turns[0].groups[0], initial.work), { kind: 'working', latest: { key: `${messageKey(last, 2)}|0`, message: 2, block: 0 } });
   const streamingAnswer: Message = { ...last, content: [...last.content, { type: 'text', text: 'Answer' }] };
   const answering = conversationTurns([user, first, streamingAnswer], 0, work, initial.membership);
-  assert.equal(answering.turns[0].groups[0].state.kind, 'worked', 'Earlier reasoning closes when the answer begins.');
-  assert.equal(answering.waiting, undefined, 'Visible streaming prose needs no waiting header.');
+  assert.equal(workState(answering.turns[0].groups[0], answering.work).kind, 'worked', 'Earlier reasoning closes when the answer begins.');
+  assert.equal(answering.work.kind, 'footer', 'A running chat needs a Working row even during visible prose.');
   const ending = conversationTurns([user, first, { ...last, stopReason: 'stop' }], 0, idle, initial.membership);
-  assert.equal(ending.turns[0].groups[0].state.kind, 'worked');
+  assert.equal(workState(ending.turns[0].groups[0], ending.work).kind, 'worked');
   const recent = conversationTurns([first, last], 1, idle, new Map());
   const prepended = conversationTurns([user, first, last], 0, idle, recent.membership);
   assert.equal(prepended.turns[0].id, recent.turns[0].id, 'Loading the preceding prompt cannot reset disclosure state.');
@@ -85,7 +85,7 @@ test('Worked batches preserve prose boundaries, merge adjacent native activity, 
   const revealedBatch = conversationTurns([user, hiddenStart, visibleContinuation], 0, idle, partialBatch.membership);
   assert.equal(revealedBatch.turns[0].groups[0].id, partialBatch.turns[0].groups[0].id, 'Prepending a batch start preserves an open continuation disclosure.');
   const two = conversationTurns([user, first, { ...user, timestamp: 4 }, { ...last, timestamp: 5 }], 0, work, new Map());
-  assert.equal(two.turns.length, 2); assert.equal(two.turns[0].groups[0].state.kind, 'worked');
+  assert.equal(two.turns.length, 2); assert.equal(workState(two.turns[0].groups[0], two.work).kind, 'worked');
   const mixed: Message = { ...assistant, timestamp: 6, stopReason: 'toolUse', content: [{ type: 'text', text: 'Keep this agent message visible.' }, { type: 'thinking', thinking: 'Private work.' }, { type: 'toolCall', id: 'mixed', name: 'read', arguments: {} }] };
   assert.deepEqual(conversationTurns([user, mixed], 0, idle, new Map()).turns[0].steps.map(step => step.block), [1, 2], 'Assistant prose is not hidden inside Worked.');
   const interleaved: Message = { ...assistant, timestamp: 7, content: [
@@ -107,21 +107,23 @@ test('blank streaming blocks cannot split work or add a second working header', 
     { type: 'text', text: '\n' },
   ] };
   const plan = conversationTurns([user, first, split], 0, { busy: true, activity: 'Working' }, new Map());
-  assert.equal(plan.waiting, undefined);
+  assert.equal(plan.work.kind, 'inline');
   const group = plan.turns[0].groups[0];
   assert.deepEqual(plan.assistantEntries.get(1), [{ kind: 'work', group }]);
   assert.equal(plan.assistantEntries.has(2), false);
   assert.equal(group.steps.length, 3);
-  assert.deepEqual(group.state, { kind: 'working', latest: group.steps[2] });
+  assert.deepEqual(workState(group, plan.work), { kind: 'working', latest: group.steps[2] });
 
   const retry = conversationTurns([user, first, split], 0, { busy: true, activity: 'Retrying (1/3)' }, plan.membership);
-  assert.equal(retry.waiting, undefined, 'Runtime status is part of the same work group.');
+  assert.equal(retry.work.kind, 'inline', 'Runtime status is part of the same work group.');
   const updated = retry.turns[0].groups[0];
   assert.equal(updated.id, group.id);
-  assert.deepEqual(updated.state, { kind: 'working', latest: updated.steps[2], note: 'Retrying (1/3)' });
+  assert.deepEqual(workState(updated, retry.work), { kind: 'working', latest: updated.steps[2], note: 'Retrying (1/3)' });
 
   const waiting = conversationTurns([user], 0, { busy: true, activity: 'Working' }, plan.membership);
-  assert.deepEqual(waiting.waiting?.state, { kind: 'working' }, 'The waiting fallback does not repeat the header as its body.');
+  assert.equal(waiting.work.kind, 'footer');
+  assert.deepEqual(waiting.work.state, { kind: 'working' }, 'The waiting fallback does not repeat the header as its body.');
+  assert.equal(conversationTurns([], 0, { busy: true, activity: 'Working' }, new Map()).work.kind, 'footer', 'Working is visible even before the first transcript item.');
   assert.equal(waiting.turns[0].groups.length, 0);
 });
 
@@ -139,7 +141,7 @@ test('activity rendering rules hold across message boundaries and runtime states
       const plan = conversationTurns(msgs, 0, { busy, activity: 'Working' }, new Map());
       const ids = new Set<string>();
       const rows = [...plan.assistantEntries.values()].flat();
-      if (plan.waiting) rows.push({ kind: 'work', group: plan.waiting });
+      if (plan.work.kind === 'footer') rows.push({ kind: 'work', group: plan.work.group });
       let previous = '';
       let working = 0;
       for (const row of rows) {
@@ -147,11 +149,11 @@ test('activity rendering rules hold across message boundaries and runtime states
           assert.notEqual(previous, 'work');
           assert(!ids.has(row.group.id));
           ids.add(row.group.id);
-          if (row.group.state.kind === 'working') working++;
+          if (workState(row.group, plan.work).kind === 'working') working++;
         } else assert(row.text.trim());
         previous = row.kind;
       }
-      assert(working <= (busy ? 1 : 0));
+      assert.equal(working, busy ? 1 : 0, 'The rendered model has exactly one Working row iff busy.');
     }
   }
 });

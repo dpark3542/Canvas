@@ -62,6 +62,10 @@ test('a turn finished in the background stays unread until its conversation is r
   await prompt.fill('slow background response');
   await send.click();
   await expect(conversation.getByText('streaming', { exact: true })).toBeVisible();
+  const working = conversation.locator('[data-work-state="working"]');
+  await expect(working).toHaveCount(1);
+  await expect(working.locator('.work-log-toggle')).toHaveText(/^Working/);
+  await expect(working).toBeInViewport();
   const running = row('Background turn').getByRole('img', { name: 'Working' });
   await expect(running).toHaveCSS('color', 'rgb(154, 87, 0)');
 
@@ -83,6 +87,7 @@ test('a turn finished in the background stays unread until its conversation is r
   await expect(row('Background turn')).toHaveAttribute('aria-current', 'page');
   await expect(conversation.getByText('slow background response', { exact: true })).toBeVisible();
   await expect(conversation.getByText('streaming finished.', { exact: true })).toBeVisible();
+  await expect(working).toHaveCount(0);
   await expect(conversation.getByText(foregroundReply, { exact: true })).toHaveCount(0);
   await expect(row('Background turn').getByRole('img', { name: 'Finished · read' })).toBeVisible();
 });
