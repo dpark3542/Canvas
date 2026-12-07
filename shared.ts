@@ -1,6 +1,8 @@
 import type { GoalAction, ThreadGoal } from './goals.ts';
 /** Browser-facing conversation types. They are intentionally Canvas-owned rather
  * than mirroring a particular agent SDK's wire format. */
+export type ToolGroupInfo = { integration?: string; exploration?: 'read' | 'search' | 'list' };
+
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
 export type TextBlock = { type: 'text'; text: string };
@@ -34,7 +36,7 @@ export type CanvasAgentEvent =
   | { type: 'message_start'; message: Message }
   | { type: 'message_end'; message: Message }
   | { type: 'message_update'; assistantId?: string; usage?: unknown; assistantMessageEvent: AssistantMessageEvent }
-  | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown; parentToolCallId?: string; startedAtMs?: number }
+  | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown; parentToolCallId?: string; startedAtMs?: number; group?: ToolGroupInfo }
   | { type: 'tool_execution_update'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; partialResult: Pick<ToolResult, 'content' | 'details'> }
   | { type: 'tool_execution_end'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; result: Pick<ToolResult, 'content' | 'details'>; isError: boolean; durationMs?: number; completedAtMs?: number }
   | { type: 'session_info_changed'; name: string }
@@ -75,7 +77,7 @@ export type Metadata = Preferences & {
 };
 export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };
-  isError?: boolean; durationMs?: number; startedAtMs?: number; completedAtMs?: number; parentToolCallId?: string; record?: NestedToolCall;
+  isError?: boolean; durationMs?: number; startedAtMs?: number; completedAtMs?: number; parentToolCallId?: string; record?: NestedToolCall; group?: ToolGroupInfo;
 };
 export type QueuedFollowUp = { id: string; text: string };
 export type QueuedMessages = { steering: string[]; followUp: QueuedFollowUp[] };
@@ -231,6 +233,7 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
         ...old, toolName: event.toolName, args: 'args' in event && event.args !== undefined ? event.args : old?.args ?? {},
         running: event.type !== 'tool_execution_end', parentToolCallId: event.parentToolCallId,
       };
+      if (event.type === 'tool_execution_start' && event.group) tool.group = event.group;
       if (event.type === 'tool_execution_start' && event.startedAtMs !== undefined) tool.startedAtMs = event.startedAtMs;
       if (event.type === 'tool_execution_update') tool.result = event.partialResult;
       if (event.type === 'tool_execution_end') {

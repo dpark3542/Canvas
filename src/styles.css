@@ -139,6 +139,10 @@ main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overf
 .work-log-toggle { display: flex; align-items: center; gap: 7px; padding: 2px 0; min-height: 28px; margin: 0; color: inherit; font: inherit; line-height: inherit; text-align: left; }
 .work-log-toggle:hover { background: none; color: var(--text); }
 .work-log-live > .work-log-toggle { color: var(--activity-text); }
+.work-log-summary { color: var(--muted); font-size: 13px; line-height: 1.5; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.work-log .tool-cluster > summary { min-height: 26px; }
+.work-log .tool-cluster > summary > svg { flex: none; color: var(--muted); }
+.work-log .tool-cluster .activity-children { display: grid; gap: 4px; }
 .work-log-details { display: grid; gap: 12px; margin: 5px 0 0; animation: work-log-reveal var(--motion-pane) var(--motion-ease); }
 .work-log-details > .activity-item, .work-log-details > .activity-item > .tool-activity { margin: 0; }
 .work-log .tool-block > summary { min-height: 0; padding: 0; line-height: inherit; }

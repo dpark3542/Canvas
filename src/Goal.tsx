@@ -46,7 +46,7 @@ export function GoalDialog({ initial, onClose, onSubmit }: { initial?: string; o
       event.preventDefault(); setSaving(true); setError('');
       void onSubmit(objective.trim()).then(onClose, error => setError(error.message)).finally(() => setSaving(false));
     }}>
-      <label>Objective<textarea autoFocus required rows={5} maxLength={goalObjectiveLimit} value={objective} onChange={event => setObjective(event.target.value)} disabled={saving} placeholder="What should Codex accomplish?" /></label>
+      <label>Objective<textarea data-dialog-autofocus required rows={5} maxLength={goalObjectiveLimit} value={objective} onChange={event => setObjective(event.target.value)} disabled={saving} placeholder="What should Codex accomplish?" /></label>
       {error && <p className="dialog-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" disabled={saving} onClick={onClose}>Cancel</button><button className="primary" disabled={saving || !objective.trim()}>{initial === undefined ? 'Set goal' : 'Save'}</button></div>
     </form>

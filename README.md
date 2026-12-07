@@ -33,9 +33,9 @@ npm run dev
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.
 - User-message rewrite creates a Codex fork before that turn, preserving the source conversation and image attachments.
 - Canvas pages browser history, supports background runs while switching conversations, and retains folders, drafts, context annotations, bookmarks, unread receipts, and preferences.
-- Sidebar usage is a best-effort display from `account/rateLimits/read` on the authenticated app-server connection.
+- Sidebar usage is shown only when the Codex home directory contains an `auth.json` file. Canvas checks only file metadata; Codex reads the credentials and reports usage via its app server.
 
-Codex sandbox policy remains Codex-owned. Canvas automatically accepts native command, file-change, and permission approval callbacks for the current turn; other app-server requests that require user input remain rejected.
+Codex sandbox policy remains Codex-owned. When Codex asks for approval, Canvas shows an inline card with Deny and, when offered, Allow once for the current request. Requested permission grants are limited to the current turn. Canvas never enables session-wide approval and rejects unsupported requests.
 
 ## Goals
 

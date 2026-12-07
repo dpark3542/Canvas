@@ -230,6 +230,29 @@ export class FakeCodex implements CodexRpc {
       this.finish(thread, turn, 'failed');
       return;
     }
+    if (prompt === 'codex-tool-activity') {
+      for (const [action, command] of [['read', 'cat README.md'], ['search', 'rg Setup README.md']]) {
+        this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [{ type: action }], aggregatedOutput: 'Fixture exploration result', exitCode: 0 });
+      }
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'npm test', commandActions: [{ type: 'unknown' }], aggregatedOutput: 'Fixture shell output', exitCode: 0 });
+      for (const tool of ['search', 'fetch']) {
+        this.fixtureTool(thread, turn, { type: 'mcpToolCall', server: 'openai_developer_docs', tool, arguments: { query: 'sandbox' }, result: { content: [{ type: 'text', text: 'Fixture documentation' }] }, error: null });
+      }
+      this.answer(thread, turn, 'All fixture tools completed.');
+      return;
+    }
+    if (prompt === 'missing-thinking') {
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: [], content: [] });
+      const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
+      turn.items.push(reasoning);
+      this.emit('item/started', { threadId: thread.id, turnId: turn.id, item: copy(reasoning) });
+      this.emit('item/reasoning/summaryTextDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, summaryIndex: 0, delta: 'A real streamed summary.' });
+      this.emit('item/completed', { threadId: thread.id, turnId: turn.id, item: copy(reasoning) });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['A retained summary.'], content: [] });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: [' '], content: [] });
+      this.answer(thread, turn, 'Fixture answer after reasoning.');
+      return;
+    }
     if (prompt === 'thinking-wrap') {
       const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
       turn.items.push(reasoning);
@@ -261,6 +284,13 @@ export class FakeCodex implements CodexRpc {
     this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: now, item: copy(item) });
     item.completedAtMs = now;
     this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: now, item: copy(item) });
+  }
+  private fixtureTool(thread: Thread, turn: Turn, value: Record<string, unknown> & { type: string }) {
+    const item: Item = { ...value, id: this.id(value.type), status: 'inProgress', startedAtMs: this.now() };
+    turn.items.push(item);
+    this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: item.startedAtMs, item: copy(item) });
+    item.status = 'completed'; item.completedAtMs = this.now();
+    this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
   }
   private tool(thread: Thread, turn: Turn) {
     const now = this.now();

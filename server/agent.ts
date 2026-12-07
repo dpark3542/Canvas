@@ -4,7 +4,7 @@ import { extname, relative, resolve, sep } from 'node:path';
 import {
   annotatedPrompt, emptyTranscript, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
-  type Model, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type Transcript, type UserMessage,
+  type Model, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
 import { UNSORTED } from '../folders.ts';
@@ -59,7 +59,7 @@ type Run = {
   settling: boolean;
 };
 
-type ToolShape = { name: string; args: unknown; output: string; details: unknown; status?: string; durationMs?: number; isError: boolean };
+type ToolShape = { group?: ToolGroupInfo; name: string; args: unknown; output: string; details: unknown; status?: string; durationMs?: number; isError: boolean };
 
 function record(value: unknown): Native | undefined {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Native : undefined;
@@ -97,6 +97,12 @@ function itemTime(item: Native, fallback = Date.now()) {
   const value = number(item.startedAtMs) ?? number(item.completedAtMs);
   return value && value > 0 ? value : fallback;
 }
+function thinkingText(item: NativeItem): string {
+  if (item.type !== 'reasoning') return text(item.text) ?? safeJson(item.fragments ?? item);
+  const lines = (value: unknown) => array(value).filter((part): part is string => typeof part === 'string' && !!part.trim()).join('\n\n');
+  return lines(item.summary) || lines(item.content);
+}
+
 function isInside(directory: string, file: string) {
   const path = relative(directory, file);
   return path === '' || (!path.startsWith(`..${sep}`) && path !== '..' && !path.startsWith('../') && !path.startsWith('..\\'));
@@ -132,10 +138,7 @@ export class Agent {
     this.publish = publish;
     this.attachmentsDir = options.attachmentsDir;
     this.view = this.blank(sessions.cwd);
-    this.usage = new CodexUsageService(codex, lines => {
-      this.view.usage = lines;
-      this.publish('usage', lines);
-    });
+    this.usage = new CodexUsageService(codex, lines => this.publish('usage', lines ?? null), sessions.cwd);
     this.unsubscribeNotification = codex.onNotification(notification => this.notification(notification));
     this.unsubscribeNotice = codex.onNotice(message => this.error(message));
     this.unsubscribeDisconnect = codex.onDisconnect(error => this.disconnected(error));
@@ -146,7 +149,7 @@ export class Agent {
   }
   snapshot(): Snapshot {
     const { messages, tools, ...history } = historyPage(this.view.transcript, this.historyRevision);
-    return { ...this.view, history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions() };
+    return { ...this.view, usage: this.usage.current(), history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions() };
   }
   private runningSessions() {
     const active = this.active?.view.transcript.busy ? [this.active.thread.id] : [];
@@ -383,7 +386,7 @@ export class Agent {
         }
         if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
           const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
-          const thinking = item.type === 'reasoning' ? [...array(item.summary), ...array(item.content)].filter((value): value is string => typeof value === 'string').join('\n\n') : text(item.text) ?? safeJson(item.fragments ?? item);
+          const thinking = thinkingText(item);
           assistant.thinkingBlocks.set(item.id, assistant.message.content.length);
           assistant.message.content.push({ type: 'thinking', thinking });
           continue;
@@ -404,7 +407,7 @@ export class Agent {
           const startedAtMs = start ?? number(item.startedAtMs);
           const completedAtMs = end ?? number(item.completedAtMs);
           tools[item.id] = {
-            toolName: tool.name, args: tool.args, running: false, result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
+            toolName: tool.name, args: tool.args, running: false, ...(tool.group ? { group: tool.group } : {}), result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
             ...(startedAtMs !== undefined ? { startedAtMs } : {}), ...(completedAtMs !== undefined ? { completedAtMs } : {}),
           };
           continue;
@@ -478,7 +481,11 @@ export class Agent {
     const duration = number(item.durationMs);
     if (item.type === 'commandExecution') {
       const status = text(item.status);
-      return { name: 'bash', args: { command: text(item.command) ?? '', cwd: text(item.cwd) ?? '' }, output: text(item.aggregatedOutput) ?? '', details: item, status, durationMs: duration, isError: status === 'failed' || status === 'declined' || (number(item.exitCode) ?? 0) !== 0 };
+      const actions = array(item.commandActions).map(action => text(record(action)?.type));
+      const nativeKind = actions[0];
+      const exploration = nativeKind === 'read' ? 'read' : nativeKind === 'search' ? 'search' : nativeKind === 'listFiles' || nativeKind === 'list_files' ? 'list' : undefined;
+      const group = exploration && actions.every(value => value === nativeKind) ? { exploration } as const : undefined;
+      return { name: 'bash', group, args: { command: text(item.command) ?? '', cwd: text(item.cwd) ?? '' }, output: text(item.aggregatedOutput) ?? '', details: item, status, durationMs: duration, isError: status === 'failed' || status === 'declined' || (number(item.exitCode) ?? 0) !== 0 };
     }
     if (item.type === 'fileChange') {
       const status = text(item.status), changes = array(item.changes);
@@ -487,7 +494,7 @@ export class Agent {
     if (item.type === 'mcpToolCall') {
       const status = text(item.status), server = text(item.server), tool = text(item.tool) ?? 'tool';
       const output = item.result === undefined || item.result === null ? (item.error === undefined || item.error === null ? '' : safeJson(item.error)) : safeJson(item.result);
-      return { name: server ? `${server}.${tool}` : tool, args: item.arguments ?? {}, output, details: item, status, durationMs: duration, isError: status === 'failed' || item.error !== null && item.error !== undefined };
+      return { name: server ? `${server}.${tool}` : tool, ...(server ? { group: { integration: server } } : {}), args: item.arguments ?? {}, output, details: item, status, durationMs: duration, isError: status === 'failed' || item.error !== null && item.error !== undefined };
     }
     if (item.type === 'dynamicToolCall') {
       const status = text(item.status), namespace = text(item.namespace), tool = text(item.tool) ?? 'tool';
@@ -1077,8 +1084,10 @@ export class Agent {
       if (assistant.thinkingBlocks.has(item.id)) return;
       const index = assistant.message.content.length;
       assistant.thinkingBlocks.set(item.id, index);
-      assistant.message.content.push({ type: 'thinking', thinking: '' });
+      const supplied = thinkingText(item);
+      assistant.message.content.push({ type: 'thinking', thinking: supplied });
       this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index });
+      if (supplied.trim()) this.updateAssistant(run, assistant, { type: 'thinking_delta', contentIndex: index, delta: supplied });
       return;
     }
     if (item.type === 'agentMessage') {
@@ -1099,7 +1108,7 @@ export class Agent {
     run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
     this.updateAssistant(run, assistant, { type: 'toolcall_start', contentIndex: index, id: item.id, toolName: tool.name });
     this.updateAssistant(run, assistant, { type: 'toolcall_end', contentIndex: index, toolCall: call });
-    this.dispatch(run, { type: 'tool_execution_start', toolCallId: item.id, toolName: tool.name, args: tool.args, ...(startedAtMs !== undefined ? { startedAtMs } : {}) });
+    this.dispatch(run, { type: 'tool_execution_start', toolCallId: item.id, toolName: tool.name, args: tool.args, ...(tool.group ? { group: tool.group } : {}), ...(startedAtMs !== undefined ? { startedAtMs } : {}) });
   }
   private itemCompleted(run: Run, params: Native) {
     const item = nativeItem(params.item), turnId = this.turnId(params);
@@ -1113,7 +1122,10 @@ export class Agent {
     if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
       const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
       const index = assistant.thinkingBlocks.get(item.id) ?? 0;
-      const content = item.type === 'reasoning' ? [...array(item.summary), ...array(item.content)].filter((value): value is string => typeof value === 'string').join('\n\n') : text(item.text) ?? safeJson(item.fragments ?? item);
+      const previous = assistant.message.content[index];
+      // Some native backends stream the summary but omit it from item/completed.
+      const finished = thinkingText(item);
+      const content = finished.trim() ? finished : previous?.type === 'thinking' ? previous.thinking : '';
       assistant.message.content[index] = { type: 'thinking', thinking: content };
       this.updateAssistant(run, assistant, { type: 'thinking_end', contentIndex: index, content });
       return;

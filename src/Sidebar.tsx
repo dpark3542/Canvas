@@ -130,13 +130,13 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
         {draggedFolder && <div className="folder-root-drop" onDragOver={event => { if (event.dataTransfer.types.includes(folderDragType)) event.preventDefault(); }} onDrop={event => { event.preventDefault(); const id = event.dataTransfer.getData(folderDragType); onSave({ ...metadata, groups: relocateFolder(metadata.groups, id) }); endDrag(); }}>Move to top level</div>}
         {!sessions.length && <p className="sidebar-empty">Your conversations will appear here.</p>}
       </nav>
-      <div className="sidebar-footer">
-        <div className="usage-panel" role="status" aria-label="Usage"><strong>Usage</strong>{(usage ?? ['Open a session to load usage.']).map((line, index) => {
+      {usage && <div className="sidebar-footer">
+        <div className="usage-panel" role="status" aria-label="Usage"><strong>Usage</strong>{usage.map((line, index) => {
           const [quota, reset] = line.split(' · Reset ');
           if (line.startsWith('Reset ')) return <div className="usage-row usage-manual-reset" key={index} title="Manual usage reset availability and expiry"><span>Reset </span><span className="usage-reset">{line.slice(6)}</span></div>;
           return reset === undefined ? <div key={index}>{line}</div> : <div className="usage-row" key={index}><span>{quota} </span><span className="usage-reset">Reset {reset}</span></div>;
         })}</div>
-      </div>
+      </div>}
     </aside>
   </>;
 }

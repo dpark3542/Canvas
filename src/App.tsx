@@ -6,6 +6,8 @@ import { SidebarResize } from './SidebarResize.tsx';
 import { RightPane } from './RightPane.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
 import { Composer } from './Composer.tsx';
+import { ToolApprovalCard } from './ToolApproval.tsx';
+import type { ToolApproval } from '../approvals.ts';
 import { getDraft, loadDraft, saveDraft, type Draft } from './drafts.ts';
 import { GoalCard, GoalDialog } from './Goal.tsx';
 import { goalSlashCommand, type GoalAction, type ThreadGoal } from '../goals.ts';
@@ -33,6 +35,7 @@ export function App() {
   const [notice, setNotice] = useState('');
   const [connected, setConnected] = useState(false);
   const [pending, setPending] = useState(false);
+  const [toolApprovals, setToolApprovals] = useState<ToolApproval[]>([]);
   const [restoring, setRestoring] = useState(false);
   const [attachmentReads, setAttachmentReads] = useState(0);
   const restoringRef = useRef(false);
@@ -113,6 +116,7 @@ export function App() {
       events = new EventSource('/api/events');
       function listen<T>(name: string, receive: (data: T) => void) { events!.addEventListener(name, event => { if (!disposed) receive(JSON.parse((event as MessageEvent).data)); }); }
       listen<Snapshot>('snapshot', setView);
+      listen<ToolApproval[]>('approvals', setToolApprovals);
       listen<SessionItem[]>('sessions', setSessions);
       listen<{ threadId: string; goal: ThreadGoal | null }>('goal', ({ threadId, goal }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal } : v));
       listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
@@ -126,11 +130,11 @@ export function App() {
       }));
       listen<Metadata>('metadata', setMetadata);
       listen<string>('notice', setNotice);
-      listen<string[] | undefined>('usage', usage => setView(v => ({ ...v, usage })));
+      listen<string[] | null>('usage', usage => setView(v => ({ ...v, usage: usage ?? undefined })));
       listen('sessions-changed', () => { void refreshSessions(); });
       refreshTimer = setInterval(() => { void refreshSessions(); }, 30_000);
       events.onopen = () => setConnected(true);
-      events.onerror = () => { setConnected(false); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
+      events.onerror = () => { setConnected(false); setToolApprovals([]); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
     }
     void connect().catch(error => { if (!disposed) report(error); });
     return () => { disposed = true; clearInterval(refreshTimer); events?.close(); };
@@ -330,6 +334,9 @@ export function App() {
       <Conversation key={`${sessionId}:${view.history.revision}:${view.history.offset}`} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={() => setNotice('The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !view.transcript.busy && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />
       <div className="composer-area">
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
+        {toolApprovals.some(approval => approval.threadId === sessionId) && <div className="tool-approval-stack" aria-label="Pending tool approvals">
+          {toolApprovals.filter(approval => approval.threadId === sessionId).map(approval => <ToolApprovalCard key={approval.id} approval={approval} fileChange={approval.kind === 'file' ? view.transcript.tools[approval.itemId]?.args : undefined} disabled={!connected} onDecision={decision => api('/api/approval', { id: approval.id, threadId: approval.threadId, decision })} />)}
+        </div>}
         {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
         <Composer key={draftKey} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} models={models} levels={levels} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>

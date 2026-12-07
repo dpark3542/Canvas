@@ -39,7 +39,7 @@ export function conversationTurns(messages: Message[], offset: number, tools: Tr
         const value = message.content[block];
         // Text is an explicit chronological boundary. Adjacent assistant
         // messages containing only activity remain one native Worked batch.
-        if (!value) continue;
+        if (!value || (value.type === 'thinking' && !value.thinking.trim())) continue;
         if (value.type === 'text') { group = undefined; continue; }
         const key = `${keys[messageOffset]}|${block}`;
         const identity = `activity:${key}`;

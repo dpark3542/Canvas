@@ -1,0 +1,52 @@
+import { test, expect } from '@playwright/test';
+import { join } from 'node:path';
+import { createCanvasServer } from '../server/index.ts';
+import { createFixture, seedHistory } from './fixture.ts';
+
+test('opens text-entry dialogs with the input focused, without clicking it', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    const chat = seedHistory(fixture.codex, fixture.cwd, 1).path;
+    await app.agent.rename(chat, 'Example chat');
+    await app.agent.open({ path: chat });
+    await app.metadata.update(metadata => ({ ...metadata, groups: [...metadata.groups, { id: 'example', name: 'Example folder', collapsed: false }] }));
+    await page.goto(`${app.url}/#${app.token}`);
+
+    async function typeInDialog(title: string, name: string) {
+      const dialog = page.getByRole('dialog', { name: title });
+      const field = dialog.getByRole('textbox', { name, exact: true });
+      await expect(field).toBeFocused();
+      await page.keyboard.press('End');
+      await page.keyboard.type(' Z');
+      await expect(field).toHaveValue(/ Z$/);
+      await page.keyboard.press('Escape');
+      await expect(dialog).toHaveCount(0);
+    }
+
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await typeInDialog('New chat', 'Working directory');
+
+    await page.getByRole('button', { name: 'Rename current session', exact: true }).click();
+    await typeInDialog('Rename chat', 'Name');
+
+    await page.getByRole('button', { name: 'New folder', exact: true }).click();
+    await typeInDialog('New folder', 'Folder name');
+
+    await page.getByLabel('Options for folder Example folder', { exact: true }).click();
+    await page.getByRole('button', { name: 'Rename', exact: true }).click();
+    await typeInDialog('Rename folder', 'Folder name');
+
+    await page.getByRole('button', { name: 'Rewrite message', exact: true }).click();
+    await typeInDialog('Edit your message', 'Replacement text');
+
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('/goal');
+    await prompt.press('Enter');
+    await typeInDialog('Set goal', 'Objective');
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});

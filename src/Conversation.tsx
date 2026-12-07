@@ -6,7 +6,7 @@ import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Block, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type Transcript } from '../shared.ts';
 import { Disclosure, ToolBlock, ToolOutput } from './ToolActivity.tsx';
-import { activityDuration, toolArguments, toolPresentation, toolState } from './activity.ts';
+import { activityDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, workToolSummary, type ToolCall } from './activity.ts';
 import { Annotations } from './Annotations.tsx';
 import type { Annotation } from './annotations.ts';
 import { conversationTurns, messageKey, type ActivityGroup, type ActivityStep, type Turn } from './turns.ts';
@@ -199,7 +199,7 @@ function ActivityLine({ step, messages, offset, tools, argumentText, busy, activ
     </div>;
   }
   const parts = reasoningParts(block.thinking);
-  if (!parts.length) parts.push(isActive ? 'Thinking…' : 'Thinking is not available for this response.');
+  if (!parts.length) return null;
   return parts.map((text, index) => {
     const latest = isActive && index === parts.length - 1;
     return <div key={`${step.key}:${index}`} className={`activity-item reasoning-item${latest ? ' live-reasoning' : ''}`} data-activity-key={step.key} data-reasoning-part={index} role="group" aria-label="Reasoning">
@@ -228,6 +228,24 @@ function LiveActivityPreview({ group, messages, tools, busy }: Omit<ActivityProp
     <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span><Markdown text={block.thinking.trim() ? block.thinking : 'Thinking…'} streaming={busy} />
   </div></div>;
 }
+type ActivityCluster = { family: string; integration?: string; steps: ActivityStep[]; calls: ToolCall[] };
+function groupActivity(steps: ActivityStep[], messages: Message[], tools: Transcript['tools']) {
+  const clusters: ActivityCluster[] = [];
+  for (const step of steps) {
+    const block = activityBlock(step, messages);
+    const call = block?.type === 'toolCall' ? block : undefined;
+    const integration = call ? integrationFor(call, tools) : undefined;
+    const family = integration ? `integration:${integration}` : call && explorationKind(call, tools) ? 'exploration' : step.key;
+    const previous = clusters.at(-1);
+    if (previous?.family === family && call) {
+      previous.steps.push(step); previous.calls.push(call);
+    } else {
+      clusters.push({ family, integration, steps: [step], calls: call ? [call] : [] });
+    }
+  }
+  return clusters;
+}
+
 function WorkLog({ group, messages, offset, tools, argumentText, busy, duration, expanded, pins, onToggle, onInspect }: {
   group: ActivityGroup; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; busy: boolean;
   duration?: string; expanded: boolean; pins: Set<string>; onToggle: (control: HTMLElement) => void; onInspect: (key: string) => void;
@@ -235,12 +253,27 @@ function WorkLog({ group, messages, offset, tools, argumentText, busy, duration,
   const disclosed = expanded || group.steps.some(step => pins.has(step.key));
   const live = busy && !!group.active;
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
+  const clusters = groupActivity(group.steps, messages, tools);
+  const summary = workToolSummary(clusters.flatMap(cluster => cluster.calls), tools);
+  const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={busy} active={group.active} showAll onInspect={onInspect} />;
   return <section className={`work-log${live ? ' work-log-live' : ''}`} data-work-id={group.id}>
     <button type="button" className="work-log-toggle" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button>
+    {!live && !disclosed && summary && <div className="work-log-summary" title={summary}>{summary}</div>}
     {live && !disclosed && <LiveActivityPreview group={group} messages={messages} tools={tools} busy={busy} />}
-    {disclosed && <div className="work-log-details">{group.steps.map(step => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={busy} active={group.active} showAll onInspect={onInspect} />)}</div>}
+    {disclosed && <div className="work-log-details">{clusters.map(cluster => {
+      if (!cluster.integration && cluster.family !== 'exploration') return row(cluster.steps[0]);
+      const exploration = cluster.family === 'exploration' ? explorationSummary(cluster.calls, tools, busy) : undefined;
+      const working = cluster.calls.some(call => ['running', 'pending'].includes(toolState(tools[call.id], busy)));
+      const failed = cluster.calls.filter(call => toolState(tools[call.id], busy) === 'error').length;
+      const label = cluster.integration ? `${working ? 'Using' : 'Used'} ${integrationLabel(cluster.integration)}` : exploration!.label;
+      const hint = cluster.integration ? `${cluster.calls.length} action${cluster.calls.length === 1 ? '' : 's'}` : exploration!.hint;
+      return <Disclosure key={cluster.steps[0].key} className="activity-group tool-cluster" keepMounted autoOpen={cluster.steps.some(step => pins.has(step.key))}
+        summary={<><Icon name={cluster.integration ? 'tool' : 'search'} size={15} /><span>{label}</span><span className="activity-count" title={hint}>{hint}</span>{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
+        {() => <div className="activity-children">{cluster.steps.map(row)}</div>}
+      </Disclosure>;
+    })}</div>}
   </section>;
 }
 
@@ -426,9 +459,14 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     sticking.current = false; anchor.current = undefined; reading.current(false);
     inspect(note.sourceKey);
     const toolId = note.sourceKey.split('|tool:')[1]?.split('|')[0];
-    for (const details of article.querySelectorAll<HTMLDetailsElement>('details')) {
+    for (const details of (toolId ? inner.current! : article).querySelectorAll<HTMLDetailsElement>('details')) {
       const id = details.dataset.toolId;
-      if (toolId ? (id && (id === toolId || toolId.startsWith(id + '/'))) || details.classList.contains('tool-details') : details.closest('[data-annotation-source]')?.getAttribute('data-annotation-source') === note.sourceKey) details.open = true;
+      const exactSource = details.closest('[data-annotation-source]')?.getAttribute('data-annotation-source') === note.sourceKey;
+      if ((toolId && id && (id === toolId || toolId.startsWith(id + '/'))) || exactSource) {
+        const cluster = details.closest<HTMLDetailsElement>('details.tool-cluster');
+        if (cluster) cluster.open = true;
+        details.open = true;
+      }
     }
     return true;
   }

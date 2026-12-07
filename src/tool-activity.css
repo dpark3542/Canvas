@@ -1,0 +1,47 @@
+/* The transcript keeps tool summaries quiet; the expanded panel carries the output. */
+.tool-block.codex-tool-row > summary { gap: 6px; min-height: 25px; }
+.codex-tool-row .tool-hint.command-hint { font: inherit; }
+.tool-body.codex-shell-card,
+.tool-body.codex-generic-tool-card {
+  margin: 5px 0 10px 22px;
+  padding: 8px 10px 9px;
+  font-size: 13px;
+}
+.codex-shell-heading,
+.codex-tool-heading,
+.codex-shell-status {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--activity-text);
+  font-size: 12px;
+}
+.codex-tool-heading { margin-bottom: 8px; font-weight: 600; }
+.codex-shell-command,
+.codex-shell-output-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
+.codex-shell-command {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  margin-top: 2px;
+  color: var(--activity-text);
+}
+.codex-shell-card .tool-arguments,
+.codex-shell-card .tool-output {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.codex-shell-card .tool-arguments { max-height: 5em; padding: 4px 0; }
+.codex-shell-output-row { padding-top: 5px; }
+.codex-shell-output { max-height: 150px; overflow: auto; scrollbar-width: thin; }
+.codex-shell-output .tool-output { max-height: none; overflow: visible; white-space: pre; }
+.codex-shell-card .tool-empty-output { color: var(--activity-text); }
+.codex-shell-status { justify-content: flex-end; margin-top: 3px; }
+.codex-shell-status[data-status=error] { color: var(--error); }
+.tool-copy { padding: 3px; border-radius: 4px; color: var(--activity-text); background: transparent; line-height: 0; border: 0; cursor: pointer; }
+.tool-copy:hover, .tool-copy:focus-visible { background: var(--hover); color: var(--text); }
+@media (max-width: 600px) {
+  .tool-body.codex-shell-card, .tool-body.codex-generic-tool-card { margin-left: 0; }
+}
