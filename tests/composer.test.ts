@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { promptImages, promptInput } from '../server/input.ts';
+import { promptImages, promptInput, splitAnnotatedPrompt } from '../server/input.ts';
 import { locateQuote } from '../src/annotations.ts';
 import { conversationTurns, messageKey } from '../src/turns.ts';
-import type { Assistant, Message } from '../shared.ts';
+import { annotatedPrompt, annotationHeader, type Assistant, type Message } from '../shared.ts';
 import { testPng as png } from './image.ts';
 const assistant: Assistant = { role: 'assistant', content: [], timestamp: 2, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
 
@@ -11,9 +11,10 @@ test('annotations-only and image-only prompts are accepted; empty prompts stay i
   const note = { quote: 'A quoted <script> & a sentence.', comment: 'Please explain this.', source: 'Codex message · 5' };
   const command = promptInput({ message: '', annotations: [note] });
   assert.equal(command.type, 'prompt');
-  assert(command.message.includes(note.comment)); assert(command.message.includes(JSON.stringify(note.quote)));
+  assert.equal(command.message, '');
+  assert.deepEqual(command.annotations, [note]);
   assert.equal(promptInput({ message: 'hello' }).message, 'hello');
-  assert(promptInput({ message: 'More context', annotations: [note] }).message.startsWith('More context\n\n'));
+  assert.equal(promptInput({ message: 'More context', annotations: [note] }).message, 'More context');
   const image = { type: 'image', data: png, mimeType: 'image/png' };
   assert.deepEqual(promptInput({ message: '', images: [image] }), { type: 'prompt', message: '', images: [image] });
   assert.equal(promptInput({ message: '  ', images: [image] }).message, '');
@@ -24,6 +25,16 @@ test('annotations-only and image-only prompts are accepted; empty prompts stay i
   assert.throws(() => promptInput({ message: 'hi', annotations: [{ ...note, quote: 'x'.repeat(16001) }] }), /annotation/);
 });
 
+test('sent annotations round-trip separately and older notes still decode', () => {
+  const note = { quote: 'A quote with "marks" and\na break', comment: 'First line\n\n2. Not a separator', source: 'Codex message · 5' };
+  const next = { quote: 'Another quote', comment: 'Another comment', source: 'You message · 2' };
+  const message = `Keep this exact.\n\n${annotationHeader}\n\nNot a section. `;
+  assert.deepEqual(splitAnnotatedPrompt(annotatedPrompt(message, [note, next])), { message, annotations: [note, next] });
+  assert.deepEqual(splitAnnotatedPrompt(annotatedPrompt('', [note])), { message: '', annotations: [note] });
+  const legacy = `Old text\n\n${annotationHeader}\n\n1. ${note.source}\nQuoted text: ${JSON.stringify(note.quote)}\nMy comment: ${note.comment}\n\n2. ${next.source}\nQuoted text: ${JSON.stringify(next.quote)}\nMy comment: ${next.comment}`;
+  assert.deepEqual(splitAnnotatedPrompt(legacy), { message: 'Old text', annotations: [note, next] });
+  assert.deepEqual(splitAnnotatedPrompt(message), { message });
+});
 test('native prompt streaming modes are whitelisted without changing ordinary prompts', () => {
   assert.deepEqual(promptInput({ message: 'Redirect', streamingBehavior: 'steer', id: 'ignored' }), { type: 'prompt', message: 'Redirect', streamingBehavior: 'steer' });
   assert.equal(promptInput({ message: 'Later', streamingBehavior: 'followUp' }).streamingBehavior, 'followUp');

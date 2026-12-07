@@ -1,4 +1,4 @@
-import { annotatedPrompt, type PromptAnnotation, type PromptImage } from '../shared.ts';
+import { annotationHeader, type PromptAnnotation, type PromptImage } from '../shared.ts';
 
 export const PROMPT_REQUEST_BYTES = 24 * 1024 * 1024;
 export const IMAGE_BYTES = 8 * 1024 * 1024;
@@ -35,5 +35,35 @@ export function promptInput(value: Record<string, unknown>) {
   const images = promptImages(value.images);
   if (!value.message.trim() && !notes.length && !images?.length) throw new Error('Missing message.');
   const streamingBehavior = value.streamingBehavior === 'steer' ? 'steer' as const : value.streamingBehavior === 'followUp' ? 'followUp' as const : undefined;
-  return { type: 'prompt' as const, message: annotatedPrompt(value.message.trim() ? value.message : '', notes), ...(images?.length ? { images } : {}), ...(streamingBehavior ? { streamingBehavior } : {}) };
+  return { type: 'prompt' as const, message: value.message.trim() ? value.message : '', ...(notes.length ? { annotations: notes } : {}), ...(images?.length ? { images } : {}), ...(streamingBehavior ? { streamingBehavior } : {}) };
+}
+
+// Codex owns the persisted input. Decode only Canvas's dedicated trailing
+// annotation section, preserving unrecognized text as ordinary message content.
+export function splitAnnotatedPrompt(text: string): { message: string; annotations?: PromptAnnotation[] } {
+  const header = annotationHeader + '\n\n';
+  let from = text.length;
+  for (let candidates = 0; from >= 0 && candidates < 32; candidates++) {
+    const start = text.lastIndexOf(header, from);
+    if (start < 0) break;
+    from = start - 1;
+    if (start && text.slice(start - 2, start) !== '\n\n') continue;
+    const wire = text.slice(start + header.length);
+    const message = start ? text.slice(0, start - 2) : '';
+    try {
+      if (wire.startsWith('[')) {
+        const decoded = promptAnnotations(JSON.parse(wire));
+        if (decoded.length && JSON.stringify(decoded, null, 2) === wire) return { message, annotations: decoded };
+        continue;
+      }
+      // Existing Canvas messages used numbered lines with JSON-escaped quotes.
+      const starts = [...wire.matchAll(/(?:^|\n\n)([1-9]\d*)\. ([^\n]+)\nQuoted text: ("(?:[^"\\\n]|\\.)*")\nMy comment: /g)];
+      if (!starts.length || starts.length > 32 || starts[0].index !== 0 || starts.some((entry, i) => Number(entry[1]) !== i + 1)) continue;
+      const decoded = promptAnnotations(starts.map((entry, i) => ({
+        source: entry[2], quote: JSON.parse(entry[3]), comment: wire.slice(entry.index + entry[0].length, starts[i + 1]?.index),
+      })));
+      return { message, annotations: decoded };
+    } catch { /* A lookalike or corrupt section is plain text. */ }
+  }
+  return { message: text };
 }

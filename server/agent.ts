@@ -2,9 +2,9 @@ import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
-  emptyTranscript, reduceTranscript, visibleMessages,
+  annotatedPrompt, emptyTranscript, reduceTranscript, visibleMessages,
   type Assistant, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
-  type Model, type CanvasAgentEvent, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type Transcript, type UserMessage,
+  type Model, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
 import { UNSORTED } from '../folders.ts';
@@ -13,7 +13,7 @@ import { historyPage } from './history.ts';
 import { expandPath, Sessions } from './sessions.ts';
 import type { CodexNotification, CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
-import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages } from './input.ts';
+import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
 
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
 // Canvas only reads fields it displays and leaves unknown fields owned by Codex.
@@ -442,6 +442,17 @@ export class Agent {
     }
     return blocks;
   }
+  private projectUser(display: DisplayBlock[], timestamp: number, entryId: string): UserMessage {
+    const annotations: PromptAnnotation[] = [];
+    const blocks = display.flatMap(block => {
+      if (block.type !== 'text') return [block] as DisplayBlock[];
+      const parsed = splitAnnotatedPrompt(block.text);
+      if (parsed.annotations) annotations.push(...parsed.annotations);
+      return parsed.message ? [{ type: 'text' as const, text: parsed.message }] : [];
+    });
+    const content = !blocks.length ? '' : blocks.length === 1 && blocks[0].type === 'text' ? blocks[0].text : blocks;
+    return { role: 'user', content, timestamp, entryId, ...(annotations.length ? { annotations } : {}) };
+  }
   private async userFromItem(run: Run, item: NativeItem, timestamp: number): Promise<UserMessage> {
     const clientId = text(item.clientId);
     const local = clientId ? run.localUsers.get(clientId) : undefined;
@@ -462,8 +473,7 @@ export class Agent {
       const placeholder = display.findIndex(block => block.type === 'text' && block.text === `[Image attachment: ${input.path}]`);
       if (placeholder >= 0) display[placeholder] = image;
     }
-    const content: UserMessage['content'] = display.length === 1 && display[0].type === 'text' ? display[0].text : display;
-    return { role: 'user', content, timestamp, entryId: item.id };
+    return this.projectUser(display, timestamp, item.id);
   }
   private async readStoredImage(path: string): Promise<ImageBlock | undefined> {
     const extension = extname(path).toLowerCase();
@@ -595,11 +605,13 @@ export class Agent {
   private async userInput(command: Extract<CanvasCommand, { type: 'prompt' }>): Promise<{ input: Native[]; message: UserMessage }> {
     const images = await this.persistImages(command.images);
     const input: Native[] = [];
-    if (command.message) input.push({ type: 'text', text: command.message, text_elements: [] });
+    const { message, annotations } = command.annotations?.length ? command : splitAnnotatedPrompt(command.message);
+    const wire = annotatedPrompt(message, annotations ?? []);
+    if (wire) input.push({ type: 'text', text: wire, text_elements: [] });
     input.push(...images.input);
-    const display: DisplayBlock[] = [ ...(command.message ? [{ type: 'text' as const, text: command.message }] : []), ...images.display ];
-    const content: UserMessage['content'] = images.display.length ? display : command.message;
-    return { input, message: { role: 'user', content, timestamp: Date.now() } };
+    const display: DisplayBlock[] = [ ...(message ? [{ type: 'text' as const, text: message }] : []), ...images.display ];
+    const content: UserMessage['content'] = images.display.length ? display : message;
+    return { input, message: { role: 'user', content, timestamp: Date.now(), ...(annotations?.length ? { annotations } : {}) } };
   }
   private showLocalUser(run: Run, clientId: string) {
     const local = run.localUsers.get(clientId);
@@ -878,7 +890,7 @@ export class Agent {
       this.holdingTranscript = false;
       this.publish('snapshot', this.snapshot());
       const images = typeof expected.content === 'string' ? [] : expected.content.filter((block): block is ImageBlock => block.type === 'image').map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data }));
-      await this.submit(branch, { type: 'prompt', message: replacement, ...(images.length ? { images } : {}) }, true);
+      await this.submit(branch, { type: 'prompt', message: replacement, ...(expected.annotations?.length ? { annotations: expected.annotations } : {}), ...(images.length ? { images } : {}) }, true);
       await this.recordContexts(branch, replacement);
       const next = await this.sessions.metadata.update(metadata => ({ ...metadata, sessionGroups: { ...metadata.sessionGroups, [branch.thread.id]: metadata.sessionGroups[sourcePath] ?? UNSORTED } }));
       this.publish('metadata', next);
@@ -1020,8 +1032,7 @@ export class Agent {
         else { local.displayed = true; this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message }); }
       } else {
         const display = this.displayInputs(array(item.content));
-        const content: UserMessage['content'] = display.length === 1 && display[0].type === 'text' ? display[0].text : display;
-        const message: UserMessage = { role: 'user', content, timestamp: run.itemTimes.get(item.id) ?? Date.now(), entryId: item.id };
+        const message = this.projectUser(display, run.itemTimes.get(item.id) ?? Date.now(), item.id);
         this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message });
       }
       return;

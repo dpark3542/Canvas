@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState, type RefObject } from 'react';
-import { Dialog } from './Dialog.tsx';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { matches } from './shortcuts.ts';
 import { Icon } from './Icon.tsx';
-import { annotationRange, selectedAnnotation, type Annotation, type AnnotationAnchor } from './annotations.ts';
+import { annotationRange, selectedAnnotation, type Annotation } from './annotations.ts';
 
 type SelectionNote = NonNullable<ReturnType<typeof selectedAnnotation>>;
 export function Annotations({ root, annotations, focus, onAdd, onInspect, onPrepare, onUnavailable }: {
@@ -9,7 +9,9 @@ export function Annotations({ root, annotations, focus, onAdd, onInspect, onPrep
   onAdd: (annotation: Annotation) => void; onInspect: (sourceKey: string) => void; onPrepare: (note: Annotation) => boolean; onUnavailable: () => void;
 }) {
   const [selected, setSelected] = useState<SelectionNote>();
-  const [draft, setDraft] = useState<{ anchor: AnnotationAnchor; range: Range }>();
+  const [draft, setDraft] = useState<SelectionNote>();
+  const editor = useRef<HTMLFormElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
   const [comment, setComment] = useState('');
   const [hover, setHover] = useState<{ note: Annotation; x: number; y: number }>();
   const ranges = useRef(new Map<string, Range>());
@@ -102,15 +104,78 @@ export function Annotations({ root, annotations, focus, onAdd, onInspect, onPrep
     if ('highlights' in CSS && draft) CSS.highlights.set('canvas-annotation-selection', new Highlight(draft.range));
     return () => { if ('highlights' in CSS) CSS.highlights.delete('canvas-annotation-selection'); };
   }, [draft]);
+  useLayoutEffect(() => {
+    const panel = editor.current, container = root.current, field = textarea.current;
+    if (!draft || !panel || !container || !field) return;
+    const viewport = window.visualViewport;
+    const gap = 8;
+    function position() {
+      const pane = container!.getBoundingClientRect();
+      const selection = draft!.range.getBoundingClientRect();
+      const quote = selection.width && selection.height ? selection : draft!.rect;
+      const viewportLeft = viewport?.offsetLeft ?? 0, viewportTop = viewport?.offsetTop ?? 0;
+      const left = Math.max(pane.left, viewportLeft) + gap;
+      const right = Math.min(pane.right, viewportLeft + (viewport?.width ?? innerWidth)) - gap;
+      const viewportBottom = viewportTop + (viewport?.height ?? innerHeight);
+      const paneTop = Math.max(pane.top, viewportTop), paneBottom = Math.min(pane.bottom, viewportBottom);
+      const usePane = paneBottom - paneTop >= 144;
+      const top = (usePane ? paneTop : viewportTop) + gap;
+      const bottom = (usePane ? paneBottom : viewportBottom) - gap;
+      const width = Math.max(1, Math.min(320, right - left));
+      panel!.style.width = `${width}px`;
+      panel!.style.maxHeight = `${Math.max(1, bottom - top)}px`;
+      const height = panel!.offsetHeight;
+      const below = quote.bottom + gap, above = quote.top - gap - height;
+      const fitsBelow = below + height <= bottom && below >= top;
+      const fitsAbove = above >= top && above + height <= bottom;
+      const beside = !fitsBelow && !fitsAbove && quote.right + gap + width <= right;
+      const preferred = fitsBelow ? below : fitsAbove ? above : beside ? quote.top : below;
+      panel!.style.left = `${Math.max(left, Math.min(beside ? quote.right + gap : quote.left, right - width))}px`;
+      panel!.style.top = `${Math.max(top, Math.min(preferred, bottom - height))}px`;
+    }
+    position();
+    field.focus({ preventScroll: true });
+    const resize = new ResizeObserver(position);
+    resize.observe(container); resize.observe(panel);
+    container.addEventListener('scroll', position);
+    window.addEventListener('resize', position);
+    viewport?.addEventListener('resize', position); viewport?.addEventListener('scroll', position);
+    return () => {
+      resize.disconnect();
+      container.removeEventListener('scroll', position);
+      window.removeEventListener('resize', position);
+      viewport?.removeEventListener('resize', position); viewport?.removeEventListener('scroll', position);
+    };
+  }, [draft, root]);
+  function closeEditor() {
+    setDraft(undefined); setSelected(undefined); window.getSelection()?.removeAllRanges();
+  }
+  function addAnnotation() {
+    if (!draft || !comment.trim()) return;
+    onAdd({ ...draft.anchor, id: crypto.randomUUID(), comment: comment.trim() });
+    closeEditor();
+  }
   const bounds = root.current?.getBoundingClientRect();
   const selectionTop = selected && bounds ? (selected.rect.top - 40 >= bounds.top ? selected.rect.top - 40 : selected.rect.bottom + 6) : 8;
   return <>
     {selected && !draft && annotations.length < 32 && <button type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" style={{ left: Math.max((bounds?.left ?? 0) + 4, Math.min(selected.rect.right - 105, innerWidth - 150)), top: Math.max(8, Math.min(selectionTop, (bounds?.bottom ?? innerHeight) - 36)) }} onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); }}><Icon name="comment" size={15} />Comment</button>}
     {hover && !draft && <div className="annotation-tooltip" role="tooltip" style={{ left: hover.x, top: hover.y, maxHeight: Math.min(300, innerHeight * .45, Math.max(60, (bounds?.height ?? innerHeight) - 16)) }}>{hover.note.comment}</div>}
-    {draft && <Dialog title="Add annotation" onClose={() => setDraft(undefined)}><form onSubmit={event => {
-      event.preventDefault(); if (!comment.trim()) return;
-      onAdd({ ...draft.anchor, id: crypto.randomUUID(), comment: comment.trim() });
-      setDraft(undefined); setSelected(undefined); window.getSelection()?.removeAllRanges();
-    }}><blockquote className="annotation-quote">{draft.anchor.quote}</blockquote><label>Comment<textarea autoFocus rows={4} maxLength={8000} required value={comment} onChange={event => setComment(event.target.value)} /></label><div className="dialog-actions"><button type="button" onClick={() => setDraft(undefined)}>Cancel</button><button className="primary" disabled={!comment.trim()}>Add annotation</button></div></form></Dialog>}
+    {draft && <form ref={editor} className="annotation-editor" role="dialog" aria-label="Add annotation" onSubmit={event => { event.preventDefault(); addAnnotation(); }} onKeyDown={event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault(); event.stopPropagation(); closeEditor(); root.current?.focus({ preventScroll: true });
+    }}>
+      <blockquote className="annotation-quote" title={draft.anchor.quote}>{draft.anchor.quote}</blockquote>
+      <textarea ref={textarea} aria-label="Comment" aria-description="Enter adds the annotation. Shift+Enter inserts a new line." placeholder="Write a comment…" rows={2} maxLength={8000} value={comment} onChange={event => setComment(event.target.value)} onKeyDown={event => {
+        if (event.key === 'Escape') return; // Handled by the editor form.
+        event.stopPropagation();
+        if (matches(event.nativeEvent, 'send')) {
+          event.preventDefault(); if (!event.repeat) addAnnotation();
+        }
+      }} />
+      <div className="annotation-editor-actions">
+        <button type="button" onClick={() => { closeEditor(); root.current?.focus({ preventScroll: true }); }}>Cancel</button>
+        <button className="primary" disabled={!comment.trim()}>Add annotation</button>
+      </div>
+    </form>}
   </>;
 }

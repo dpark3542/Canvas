@@ -168,6 +168,13 @@ main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overf
 .message.user > .message-actions { left: auto; right: 0; bottom: -26px; }
 .edited-label { color: var(--activity-text); font-size: 12px; margin-bottom: 8px; }
 .message.user { margin: 24px 0 42px auto; max-width: 85%; background: var(--user-bubble); color: var(--user-text); border-radius: 22px; padding: 10px 17px; width: fit-content; }
+.message.user.has-annotations { display: grid; justify-items: end; gap: 7px; background: none; padding: 0; }
+.annotated-message-body { min-width: 0; max-width: 100%; background: var(--user-bubble); border-radius: 22px; padding: 10px 17px; }
+.sent-annotations { display: grid; justify-items: end; gap: 6px; max-width: 100%; padding: 0; margin: 0; list-style: none; }
+.sent-annotation { width: fit-content; min-width: 0; max-width: min(100%, 300px); max-height: 100px; overflow: auto; overscroll-behavior: contain; padding: 7px 10px; border: 1px solid var(--border); border-left: 3px solid #e6c55a; border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sent-annotation blockquote { display: flex; align-items: baseline; gap: 6px; margin: 0 0 3px; color: var(--activity-text); font-size: 12px; }
+.sent-annotation blockquote > svg { flex: none; align-self: start; }
+.sent-annotation blockquote > span { min-width: 0; }
 .message.user.queued-message { display: block; margin: 18px 0 18px auto; background: var(--bubble); color: var(--text); }
 .message.user.queued-message:hover { background: color-mix(in srgb, var(--bubble), var(--text) 8%); }
 .message.user .markdown :not(pre) > code { background: #333; }
@@ -284,7 +291,11 @@ dialog textarea { resize: vertical; line-height: 1.6; }
 ::highlight(canvas-annotation-focus), ::highlight(canvas-annotation-selection) { background: #ffd56a; color: #292512; }
 .annotation-add { position: fixed; z-index: 65; display: flex; align-items: center; gap: 6px; padding: 7px 10px; font-size: 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: 0 3px 16px #0002; }
 .annotation-tooltip { position: fixed; z-index: 66; width: 320px; max-width: calc(100vw - 16px); max-height: 300px; overflow: auto; overscroll-behavior: contain; padding: 11px 13px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 6px 24px #0002; }
-.annotation-quote { padding: 8px 12px; margin: 0 0 16px; border-left: 3px solid #e6c55a; color: var(--activity-text); font-size: 13px; line-height: 1.6; max-height: 140px; overflow: auto; white-space: pre-wrap; }
+.annotation-editor { position: fixed; z-index: 66; width: min(320px, calc(100vw - 16px)); padding: 9px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 6px 24px #0002; overflow: auto; }
+.annotation-quote { margin: 0 0 7px; padding: 0 0 0 7px; border-left: 2px solid #e6c55a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--activity-text); font-size: 12px; }
+.annotation-editor textarea { display: block; width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 16px; line-height: 1.35; resize: none; }
+.annotation-editor-actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 6px; font-size: 12px; }
+.annotation-editor-actions button { padding: 5px 8px; }
 .annotation-list { display: flex; flex-wrap: wrap; gap: 8px; max-height: 144px; overflow: auto; padding: 4px 1px 10px; }
 .annotation-card { display: flex; align-items: start; min-width: 150px; max-width: 320px; border: 1px solid var(--border); border-left: 3px solid #e6c55a; border-radius: 10px; background: var(--surface); }
 .annotation-jump { display: block; text-align: left; min-width: 0; flex: 1; padding: 8px 9px; font-size: 13px; line-height: 1.5; }

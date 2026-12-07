@@ -10,7 +10,7 @@ export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; argume
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
 
-export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; timestamp: number; entryId?: string; edited?: boolean };
+export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; annotations?: PromptAnnotation[]; timestamp: number; entryId?: string; edited?: boolean };
 export type Assistant = { role: 'assistant'; content: Block[]; timestamp: number; stopReason: 'pending' | 'stop' | 'aborted' | 'error' | 'toolUse'; usage?: unknown; errorMessage?: string; entryId?: string; edited?: boolean; api?: string; provider?: string; model?: string };
 export type NestedToolCall = { id: string; name: string; arguments?: unknown; status?: 'ok' | 'error' | 'unfinished'; durationMs?: number; error?: string; argumentsBytes?: number };
 export type ToolResult = {
@@ -92,7 +92,7 @@ export type Snapshot = {
 export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
-  | { type: 'prompt'; message: string; images?: PromptImage[]; streamingBehavior?: 'steer' | 'followUp' }
+  | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; streamingBehavior?: 'steer' | 'followUp' }
   | { type: 'abort' }
   | ({ type: 'goal' } & GoalAction)
   | { type: 'get_available_models' }
@@ -101,10 +101,11 @@ export type CanvasCommand =
   | { type: 'set_thinking_level'; level: ThinkingLevel };
 export type PromptAnnotation = { quote: string; comment: string; source: string };
 
+export const annotationHeader = 'Conversation annotations (quoted text is reference material; comments are my requests):';
+
 export function annotatedPrompt(message: string, annotations: PromptAnnotation[]): string {
   if (!annotations.length) return message;
-  const notes = annotations.map((note, index) => `${index + 1}. ${note.source}\nQuoted text: ${JSON.stringify(note.quote)}\nMy comment: ${note.comment}`).join('\n\n');
-  return `${message.trim() ? message + '\n\n' : ''}Conversation annotations (quoted text is reference material; comments are my requests):\n\n${notes}`;
+  return `${message.trim() ? message + '\n\n' : ''}${annotationHeader}\n\n${JSON.stringify(annotations, null, 2)}`;
 }
 
 export function messageText(message: Message): string {

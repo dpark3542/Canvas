@@ -252,6 +252,7 @@ const MessageView = memo(function MessageView({ message, position, messages, off
   const key = messageKey(message, position);
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Codex' : message.role;
   const assistant = message.role === 'assistant' ? message : undefined;
+  const sentNotes = message.role === 'user' ? message.annotations : undefined;
   const streaming = busy && assistant?.stopReason === 'pending';
   const stepKeys = new Set(turn.steps.map(step => step.key));
   const starts = new Map(groups.map(group => [group.start, group]));
@@ -272,14 +273,20 @@ const MessageView = memo(function MessageView({ message, position, messages, off
     return null;
   }
   if (continuationOnly) return null;
-  return <article data-message data-message-key={key} data-position={position} className={`message ${message.role}${summaryOnly ? ' work-summary-only' : ''}`} aria-label={`${label} message`}>
+  return <article data-message data-message-key={key} data-position={position} className={`message ${message.role}${summaryOnly ? ' work-summary-only' : ''}${sentNotes?.length ? ' has-annotations' : ''}`} aria-label={`${label} message`}>
     {message.edited && <div className="edited-label">Edited by you · branched copy</div>}
+    {!!sentNotes?.length && <ul className="sent-annotations" role="list" aria-label="Sent annotations">
+      {sentNotes.map((note, index) => <li className="sent-annotation" key={index}>
+        <blockquote title={note.source}><Icon name="comment" size={14} /><span>{note.quote}</span></blockquote>
+        <div>{note.comment}</div>
+      </li>)}
+    </ul>}
     {message.role === 'assistant' ? <>
       {message.content.map(assistantBlock)}
       {(message.stopReason === 'error' || message.stopReason === 'aborted') && <p className="message-status">{message.errorMessage || (message.stopReason === 'aborted' ? 'Interrupted' : 'Codex could not complete this response.')}</p>}
     </> : message.role === 'bashExecution' ? <div data-annotation-source={`${key}|shell`}><Disclosure className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{message.command}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <pre className="tool-output">{message.output}</pre>}</Disclosure></div>
       : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <div data-annotation-source={`${key}|summary`}><Disclosure className="thinking" summary={message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}>{() => <Markdown text={message.summary} bookmark={bookmarkFor('summary')} />}</Disclosure></div>
-      : 'content' in message ? <div data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
+      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
     {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Rewrite in a new branch" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={15} /></button></div>}
     {finalText && <div className="message-actions assistant-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
