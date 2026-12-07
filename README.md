@@ -27,7 +27,7 @@ npm run dev
 
 ## Behavior
 
-- Create, list, resume, rename, branch, and delete Codex conversations in a working directory. Delete chat permanently removes Codex history (and may remove spawned subagent chats) without another prompt. Delete folder keeps the chats and moves them to Unsorted.
+- Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat permanently removes Codex history (and may remove spawned subagent chats) without another prompt. Delete folder keeps the chats and moves them to Unsorted.
 - Stream text, reasoning, built-in tool activity, output, errors, and cancellation through the Canvas transcript.
 - Select a Codex model and reasoning effort; attach PNG, JPEG, GIF, or WebP images (six max, 8 MiB each, 16 MiB total).
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.

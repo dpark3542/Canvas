@@ -969,6 +969,33 @@ export class Agent {
     this.publish('sessions-changed', null);
   }
 
+  async archiveChat(path: string) {
+    if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
+    this.changing = true;
+    try {
+      const { id } = await this.sessions.requireKnown(path);
+      const run = this.runs.get(id);
+      if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active' || this.codex.getApprovals?.(id)?.length)) {
+        throw new Conflict('Finish the current work, clear queued prompts, and pause any active goal before archiving this chat.');
+      }
+      // Archive is Canvas display metadata only. Never invoke native archive or delete.
+      const next = await this.sessions.metadata.update(value => ({
+        ...value,
+        archivedSessions: [...(value.archivedSessions ?? []), path],
+        lastSession: value.lastSession === path ? undefined : value.lastSession,
+      }));
+      if (run && run === this.active) {
+        this.active = undefined;
+        this.view = this.blank(run.cwd);
+        this.historyRevision = randomUUID();
+        this.usage.setActive(false);
+      }
+      if (run) await this.disposeRun(run);
+      this.sessions.forget(path);
+      this.publish('metadata', next);
+    } finally { this.finishChange(); }
+  }
+
   async deleteChat(path: string) {
     if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
     this.changing = true;

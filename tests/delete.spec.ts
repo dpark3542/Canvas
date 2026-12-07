@@ -46,3 +46,54 @@ test('deletes from the menu without confirmation and preserves folder contents',
     await fixture.close();
   }
 });
+
+test('archive hides the logical chat without changing either native version', async ({ page }) => {
+  const fixture = await createFixture();
+  const dataDir = join(fixture.root, 'ui');
+  const launch = () => createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir, codex: fixture.codex });
+  let app = await launch();
+  try {
+    const keep = seedHistory(fixture.codex, fixture.cwd, 1).path;
+    const original = seedHistory(fixture.codex, fixture.cwd, 2).path;
+    const latest = seedHistory(fixture.codex, fixture.cwd, 3).path;
+    await app.agent.rename(keep, 'Keep this chat');
+    await app.agent.rename(latest, 'Hide this chat');
+    await app.metadata.update(metadata => ({
+      ...metadata,
+      sessionVersions: { [original]: [original, latest] },
+      groups: [...metadata.groups, { id: 'projects', name: 'Projects', collapsed: false }],
+      sessionGroups: { [original]: 'projects' },
+    }));
+    await app.agent.open({ path: original });
+    const nativeBefore = await fixture.codex.request('thread/list', { limit: 100 });
+    const archiveStart = fixture.requests.length;
+
+    await page.goto(`${app.url}/#${app.token}`);
+    const row = page.getByRole('button', { name: /^Hide this chat Finished/ });
+    await expect(row).toBeVisible();
+    await page.getByLabel('Options for Hide this chat', { exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Delete chat permanently', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'Archive chat', exact: true }).click();
+    await expect(row).toHaveCount(0);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect.poll(() => app.agent.snapshot().state).toBeNull();
+    await expect(page.getByRole('button', { name: /^Keep this chat Finished/ })).toBeVisible();
+    expect(app.metadata.get().archivedSessions).toEqual([original]);
+    expect(app.metadata.get().sessionGroups[original]).toBe('projects');
+    expect(app.metadata.get().lastSession).toBeUndefined();
+    expect(fixture.requests.slice(archiveStart).filter(request => ['thread/archive', 'thread/delete', 'turn/interrupt', 'thread/start'].includes(request.method))).toEqual([]);
+    expect(await fixture.codex.request('thread/list', { limit: 100 })).toEqual(nativeBefore);
+
+    await app.close();
+    app = await launch();
+    await page.goto(`${app.url}/#${app.token}`);
+    await expect(page.getByRole('button', { name: /^Keep this chat Finished/ })).toBeVisible();
+    await expect(row).toHaveCount(0);
+    await expect(page.locator(`[data-session-path="${original}"], [data-session-path="${latest}"]`)).toHaveCount(0);
+    await expect(app.agent.open({ path: original })).rejects.toThrow(/archived in Canvas/);
+    await expect(app.agent.open({ path: latest })).rejects.toThrow(/not available to Codex/);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});

@@ -193,6 +193,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             }
             return json(res, 200, {});
           }
+          case '/api/archive-chat': await agent.archiveChat(text(input.path, 'conversation id')); return json(res, 200, {});
           case '/api/delete-chat': await agent.deleteChat(text(input.path, 'conversation id')); return json(res, 200, {});
           case '/api/rename': await agent.rename(text(input.path, 'conversation id'), text(input.name, 'name')); return json(res, 200, {});
           case '/api/ui': {

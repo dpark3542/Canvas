@@ -18,9 +18,10 @@ function positionMenu(menu: HTMLDetailsElement) {
   panel.style.top = `${Math.max(8, Math.min(summary.bottom + 4, window.innerHeight - panel.offsetHeight - 8))}px`;
 }
 
-export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onDeleteChat, onFolder, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onFolder, onDeleteFolder, onSave, onClose }: {
   metadata: Metadata; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
+  onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
   onFolder: (folder?: Folder) => void; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
@@ -113,6 +114,7 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
           {openSessionMenu === session.path && <label>Move to folder<select value={metadata.sessionGroups[session.path] ?? UNSORTED} disabled={pending} onChange={event => {
             move(session.path, event.currentTarget.value); closeMenu(event.currentTarget);
           }}>{folderChoices.map(folder => <option key={folder.id} value={folder.id}>{folder.label}</option>)}</select></label>}
+          <button disabled={pending || working.has(session.path)} title="Hide this chat in Canvas without deleting it" onClick={event => { closeMenu(event.currentTarget); onArchiveChat(session); }}>Archive chat</button>
           <button className="danger" disabled={pending || working.has(session.path)} title="This may also delete spawned subagent chats" onClick={event => { closeMenu(event.currentTarget); onDeleteChat(session); }}>Delete chat permanently</button>
         </div>
       </details>

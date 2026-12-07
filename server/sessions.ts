@@ -112,6 +112,12 @@ function validateSessionVersions(value: unknown): Record<string, string[]> {
   }));
 }
 
+function validateArchivedSessions(value: unknown): string[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value) || value.some(id => typeof id !== 'string' || !id || id.length > 256)) throw new Error('Invalid archived conversations.');
+  return [...new Set(value)];
+}
+
 export class MetadataStore {
   private value: Metadata = {
     version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionContexts: {}, sessionBookmarks: {},
@@ -128,7 +134,7 @@ export class MetadataStore {
       const activity = stored.sessionActivity ?? {};
       if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(value => !value || !Number.isSafeInteger(value.completed) || !Number.isSafeInteger(value.read) || value.read < 0 || value.completed < 0)) throw new Error('Invalid session activity.');
       this.value = { ...validatePreferences(stored), version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
-        sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions) };
+        sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateArchivedSessions(stored.archivedSessions) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
     }
@@ -139,7 +145,7 @@ export class MetadataStore {
     const operation = this.writes.then(async () => {
       const changed = change(this.get());
       const next = { ...changed, ...validatePreferences(changed),
-        sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions) };
+        sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateArchivedSessions(changed.archivedSessions) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;
       let replaced = false;
@@ -235,9 +241,9 @@ export class Sessions {
     }
     return keys;
   }
-  private project(item: SessionItem, keys: ReadonlyMap<string, string | null>): SessionItem | undefined {
+  private project(item: SessionItem, keys: ReadonlyMap<string, string | null>, archived: ReadonlySet<string>): SessionItem | undefined {
     const path = keys.get(item.id);
-    if (path === null || this.abandoned.has(item.id)) return;
+    if (path === null || archived.has(path ?? item.path) || this.abandoned.has(item.id)) return;
     return path === undefined ? item : { ...item, path, parentSessionPath: undefined };
   }
   forget(path: string) {
@@ -277,14 +283,16 @@ export class Sessions {
   }
   private async discover(onPage: (items: SessionItem[]) => void): Promise<SessionItem[]> {
     const unique = new Map<string, SessionItem>();
-    const keys = this.revisionKeys(this.metadata.get().sessionVersions ?? {});
+    const metadata = this.metadata.get();
+    const keys = this.revisionKeys(metadata.sessionVersions ?? {});
+    const archived = new Set(metadata.archivedSessions);
     let cursor: string | null | undefined;
     let pages = 0;
     do {
       const response = await this.client().request<ThreadListResponse>('thread/list', { limit: 100, cursor: cursor ?? null, sortDirection: 'desc' });
       for (const raw of response.data ?? []) {
         const native = sessionFromThread(raw);
-        const item = native && this.project(native, keys);
+        const item = native && this.project(native, keys, archived);
         if (item) unique.set(item.path, item);
       }
       const items = [...unique.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
@@ -297,17 +305,19 @@ export class Sessions {
 
   async requireKnown(path: string): Promise<SessionItem> {
     const metadata = this.metadata.get();
+    const archived = new Set(metadata.archivedSessions);
+    if (archived.has(path)) throw new Error('This conversation is archived in Canvas.');
     const target = this.versions(path, metadata).at(-1)!;
     const keys = this.revisionKeys(metadata.sessionVersions ?? {});
     let item = this.known.get(path);
-    if (item?.id === target && this.project(item, keys)?.path === path) return item;
+    if (item?.id === target && this.project(item, keys, archived)?.path === path) return item;
     item = (await this.list()).find(value => value.path === path && value.id === target);
     if (item) return item;
     // A thread can be created by another connected Codex client between scans.
     // Resolve by opaque thread id only; no arbitrary local paths are accepted.
     const response = await this.client().request<{ thread?: unknown }>('thread/read', { threadId: target, includeTurns: false }).catch(() => undefined);
     const native = sessionFromThread(response?.thread);
-    item = native && this.project(native, keys);
+    item = native && this.project(native, keys, new Set(this.metadata.get().archivedSessions));
     if (!item || item.path !== path || item.id !== target) throw new Error('Conversation no longer exists or is not available to Codex.');
     this.known.set(item.path, item);
     return item;
