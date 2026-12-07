@@ -20,7 +20,7 @@ export async function api<T>(path: string, input?: unknown): Promise<T> {
   if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
   return value;
 }
-type Modal = { kind: 'new' } | { kind:'goal'; initial?:string; sessionId?:string } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder?: Folder; parentId?: string } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
+type Modal = { kind: 'new' } | { kind:'goal'; initial?:string; sessionId?:string } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder?: Folder } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
 const blankView: Snapshot = { state: null, cwd: '', transcript: emptyTranscript(), history: { revision: 'empty', offset: 0 }, runningSessions: [] };
 const mobileLayout = '(max-width: 760px)';
 
@@ -311,7 +311,7 @@ export function App() {
   const width = sidebarWidth ?? metadata?.sidebarWidth ?? 284;
   return <div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
-      {metadata && <Sidebar metadata={metadata} sessions={allSessions} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onFolder={(folder, parentId) => setModal({ kind: 'folder', folder, parentId })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebar} />}
+      {metadata && <Sidebar metadata={metadata} sessions={allSessions} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebar} />}
     </div>
     {metadata && !sidebarHidden && !narrow && <SidebarResize width={width} onResize={setSidebarWidth} onCommit={value => { void savePreferences({ ...metadata, sidebarWidth: value }).finally(() => setSidebarWidth(undefined)); }} />}
     <main className={hasMessages ? undefined : 'new-chat'} inert={!!drawer}>
@@ -334,9 +334,13 @@ export function App() {
     {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
     {modal?.kind === 'new' && <TextDialog title="New chat" label="Working directory" initial={view.cwd || boot?.cwd || ''} submitLabel="Create chat" onClose={() => setModal(undefined)} onSubmit={cwd => transact(async () => { await api('/api/new', { cwd }); if (narrow) setMobileSidebarOpen(false); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
-    {modal?.kind === 'folder' && metadata && <FolderDialog groups={metadata.groups} folder={modal.folder} parentId={modal.parentId} onClose={() => setModal(undefined)} onSubmit={async (name, parentId) => {
+    {modal?.kind === 'folder' && metadata && <FolderDialog groups={metadata.groups} folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async (name, parentId) => {
       const folder = modal.folder;
-      const groups = folder ? (folder.parentId === parentId ? metadata.groups : relocateFolder(metadata.groups, folder.id, parentId)).map(f => f.id === folder.id ? { ...f, name } : f) : [...metadata.groups, { id: crypto.randomUUID(), name, collapsed: false, parentId }];
+      if (!folder) {
+        await api('/api/ui', { ...metadata, groups: [...metadata.groups, { id: crypto.randomUUID(), name, collapsed: false }] });
+        return;
+      }
+      const groups = (folder.parentId === parentId ? metadata.groups : relocateFolder(metadata.groups, folder.id, parentId)).map(f => f.id === folder.id ? { ...f, name } : f);
       const ancestors = new Set(parentId ? [parentId, ...folderAncestors(groups, parentId)] : []);
       await api('/api/ui', { ...metadata, groups: groups.map(f => ancestors.has(f.id) ? { ...f, collapsed: false } : f) });
     }} />}

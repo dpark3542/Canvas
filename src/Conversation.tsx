@@ -152,7 +152,6 @@ function groupDuration(group: ActivityGroup, messages: Message[], tools: Transcr
   if (current && startedAt && endedAt) return elapsed(endedAt - startedAt);
   return undefined;
 }
-function previewText(text: string) { return text.replace(/\s+/g, ' ').trim() || 'Thinking…'; }
 
 type ActivityProps = {
   step: ActivityStep; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText'];
@@ -225,8 +224,8 @@ function LiveActivityPreview({ group, messages, tools, busy }: Omit<ActivityProp
       {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{presentation.hint}</span>}
     </div></div>;
   }
-  return <div className="live-work-preview" data-activity-key={step.key} aria-live="polite"><div className="live-action reasoning-preview">
-    <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span><span>{previewText(block.thinking)}</span>
+  return <div className="live-work-preview reasoning-preview" data-activity-key={step.key} aria-live="polite"><div className="reasoning-item live-reasoning">
+    <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span><Markdown text={block.thinking.trim() ? block.thinking : 'Thinking…'} streaming={busy} />
   </div></div>;
 }
 function WorkLog({ group, messages, offset, tools, argumentText, busy, duration, expanded, pins, onToggle, onInspect }: {

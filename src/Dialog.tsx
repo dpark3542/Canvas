@@ -36,18 +36,18 @@ export function TextDialog({ title, label, initial, submitLabel = 'Save', onSubm
   </Dialog>;
 }
 
-export function FolderDialog({ groups, folder, parentId, onSubmit, onClose }: {
-  groups: Folder[]; folder?: Folder; parentId?: string; onSubmit: (name: string, parentId?: string) => Promise<unknown>; onClose: () => void;
+export function FolderDialog({ groups, folder, onSubmit, onClose }: {
+  groups: Folder[]; folder?: Folder; onSubmit: (name: string, parentId?: string) => Promise<unknown>; onClose: () => void;
 }) {
   const [name, setName] = useState(folder?.name ?? '');
-  const [parent, setParent] = useState(folder?.parentId ?? parentId ?? '');
+  const [parent, setParent] = useState(folder?.parentId ?? '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  const parents = orderedFolders(groups).filter(f => !folder || (f.id !== folder.id && !folderAncestors(groups, f.id).includes(folder.id)));
+  const parents = folder ? orderedFolders(groups).filter(f => f.id !== folder.id && !folderAncestors(groups, f.id).includes(folder.id)) : [];
   return <Dialog title={folder ? 'Rename folder' : 'New folder'} onClose={() => { if (!busy) onClose(); }}>
     <form onSubmit={event => { event.preventDefault(); setBusy(true); setError(''); void onSubmit(name.trim(), parent || undefined).then(onClose, e => setError(e.message)).finally(() => setBusy(false)); }}>
       <label>Folder name<input autoFocus required maxLength={200} value={name} onChange={event => setName(event.target.value)} disabled={busy} /></label>
-      <label className="dialog-field">Parent folder<select value={parent} onChange={event => setParent(event.target.value)} disabled={busy}><option value="">Top level</option>{parents.map(f => <option key={f.id} value={f.id}>{folderLabel(groups, f.id)}</option>)}</select></label>
+      {folder && <label className="dialog-field">Parent folder<select value={parent} onChange={event => setParent(event.target.value)} disabled={busy}><option value="">Top level</option>{parents.map(f => <option key={f.id} value={f.id}>{folderLabel(groups, f.id)}</option>)}</select></label>}
       {error && <p className="dialog-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary" disabled={busy || !name.trim()}>{busy ? 'Please wait…' : 'Save'}</button></div>
     </form>

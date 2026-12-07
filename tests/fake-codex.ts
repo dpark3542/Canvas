@@ -211,6 +211,14 @@ export class FakeCodex implements CodexRpc {
     this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
     this.emitUser(thread, turn, input, clientId);
     const prompt = inputText(input);
+    if (prompt === 'thinking-wrap') {
+      const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
+      turn.items.push(reasoning);
+      this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: this.now(), item: copy(reasoning) });
+      const delta = '**Checking layout** with enough words to wrap across multiple lines on a narrow screen. '.repeat(3) + 'LongToken'.repeat(30) + ' and `**literal**`.';
+      this.emit('item/reasoning/summaryTextDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, summaryIndex: 0, delta });
+      return;
+    }
     if (/slow|thinking-live/i.test(prompt)) {
       const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
       turn.items.push(reasoning); this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: this.now(), item: copy(reasoning) });

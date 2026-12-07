@@ -146,13 +146,13 @@ main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overf
 .live-action { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--activity-text); }
 .live-action > :not(.tool-symbol):not(.reasoning-icon) { flex-shrink: 0; }
 .live-action .tool-hint { flex: 1 1 auto; }
-.reasoning-preview > span:last-child { min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.reasoning-preview .reasoning-icon { padding-top: 0; }
+.live-work-preview.reasoning-preview { display: block; height: auto; overflow: visible; }
 .reasoning-item { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; margin: 0; color: var(--activity-text); font-size: inherit; line-height: inherit; }
 .reasoning-icon { display: flex; padding-top: 5px; color: var(--muted); }
 .live-reasoning .reasoning-icon { color: var(--activity-text); }
-.reasoning-item .markdown { min-width: 0; padding: 0; font-size: inherit; }
+.reasoning-item .markdown { min-width: 0; padding: 0; font-size: inherit; overflow-wrap: anywhere; }
 .reasoning-item .markdown p { margin: 0; }
+.reasoning-item .markdown [data-streamdown="strong"] { font-weight: 600; }
 .live-tool { display: flex; gap: 8px; padding: 2px 0; color: var(--activity-text); font-size: inherit; line-height: inherit; min-width: 0; }
 .answer-block + .answer-block { margin-top: 15px; }
 .work-log + .answer-block { margin-top: 16px; }

@@ -21,7 +21,7 @@ function positionMenu(menu: HTMLDetailsElement) {
 export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onFolder, onSave, onClose }: {
   metadata: Metadata; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
-  onFolder: (folder?: Folder, parentId?: string) => void; onSave: (value: Preferences) => void; onClose: () => void;
+  onFolder: (folder?: Folder) => void; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
   const [dragged, setDragged] = useState<string>();
