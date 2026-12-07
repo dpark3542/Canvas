@@ -62,7 +62,8 @@ test('a turn finished in the background stays unread until its conversation is r
   await prompt.fill('slow background response');
   await send.click();
   await expect(conversation.getByText('streaming', { exact: true })).toBeVisible();
-  await expect(row('Background turn').getByRole('img', { name: 'Working' })).toBeVisible();
+  const running = row('Background turn').getByRole('img', { name: 'Working' });
+  await expect(running).toHaveCSS('color', 'rgb(154, 87, 0)');
 
   await row('Foreground turn').click();
   await expect(row('Foreground turn')).toHaveAttribute('aria-current', 'page');
@@ -73,8 +74,8 @@ test('a turn finished in the background stays unread until its conversation is r
   await expect(conversation.getByText(foregroundReply, { exact: true })).toBeVisible();
 
   fixture.releaseThoughts();
-  await expect(row('Background turn').getByRole('img', { name: 'Finished · unread' })).toBeVisible();
-  await expect(row('Foreground turn').getByRole('img', { name: 'Finished · read' })).toBeVisible();
+  await expect(row('Background turn').getByRole('img', { name: 'Finished · unread' })).toHaveCSS('color', 'rgb(36, 94, 201)');
+  await expect(row('Foreground turn').getByRole('img', { name: 'Finished · read' })).toHaveCSS('color', 'rgb(33, 123, 72)');
   await expect(conversation.getByText('streaming finished.', { exact: true })).toHaveCount(0);
   await expect(conversation.getByText(foregroundReply, { exact: true })).toBeVisible();
 
@@ -98,8 +99,13 @@ test('switching back to a compacted conversation shows the latest reply without 
     if (new URL(request.url()).pathname === '/api/history' && request.postDataJSON().sessionId === compacted.id) historyRequests++;
   });
   await row(compacted.id).click();
-  await expect(conversation.getByText('Context compacted', { exact: true })).toBeVisible();
+  const compactedRow = conversation.locator('summary').filter({ hasText: 'Context compacted' });
+  await expect(compactedRow).toBeVisible();
   await expect(conversation.getByText('History reply 79', { exact: true })).toBeInViewport();
+  const workRow = conversation.locator('.work-log-toggle').last();
+  for (const property of ['height', 'font-size', 'line-height', 'color']) {
+    await expect(compactedRow).toHaveCSS(property, await workRow.evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property));
+  }
   await row(other.id).click();
   await expect(conversation.getByText('History reply 0', { exact: true })).toBeVisible();
   await row(compacted.id).click();
@@ -146,6 +152,9 @@ test('web links are native anchors and unsupported destinations stay plain text'
 [Workspace file](./src/App.tsx) and [Unsupported action](javascript:void(0))`
   );
   await page.getByRole('button', { name: 'Send prompt' }).click();
+  const sent = page.getByRole('article', { name: 'You message' }).last();
+  await expect(sent).toHaveCSS('background-color', 'rgb(0, 0, 0)');
+  await expect(sent).toHaveCSS('color', 'rgb(255, 255, 255)');
   const reply = page.getByRole('article', { name: 'Codex message' }).last();
   const link = reply.getByRole('link', { name: 'Documentation', exact: true });
   await expect(link).toHaveAttribute('href', destination);
@@ -160,4 +169,25 @@ test('web links are native anchors and unsupported destinations stay plain text'
   await expect(tab.getByText('Fixture link destination')).toBeVisible();
   expect(new URL(page.url()).origin).toBe(app.url);
   await tab.close();
+});
+
+test('chat rows open without dragging, while a grip or menu can move them', async ({ page }) => {
+  const chat = fixture.codex.seedHistory(fixture.cwd, 2);
+  await connect(page);
+  await page.getByRole('button', { name: 'New folder', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Folder name' }).fill('Drag destination');
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  const folder = page.getByRole('region', { name: 'Folder Drag destination' });
+  const unsorted = page.getByRole('region', { name: 'Folder Unsorted' }).first();
+  const row = page.locator(`[data-session-path="${chat.id}"]`);
+  await expect(row).toHaveAttribute('draggable', 'false');
+  await row.click();
+  await expect(row).toHaveAttribute('aria-current', 'page');
+  await row.dragTo(folder.getByRole('button', { name: 'Drag destination', exact: true }));
+  await expect(unsorted.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
+  await row.locator('..').locator('.session-grip').dragTo(folder.getByRole('button', { name: 'Drag destination', exact: true }));
+  await expect(folder.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
+  await row.locator('..').getByLabel(/Options for/).click();
+  await row.locator('..').getByRole('combobox', { name: 'Move to folder' }).selectOption({ label: 'Unsorted' });
+  await expect(unsorted.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
 });

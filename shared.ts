@@ -8,7 +8,8 @@ export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhi
 
 export type TextBlock = { type: 'text'; text: string };
 export type ImageBlock = { type: 'image'; mimeType: string; data: string };
-export type ThinkingBlock = { type: 'thinking'; thinking: string };
+export type ActivityTiming = { startedAtMs?: number; completedAtMs?: number; durationMs?: number };
+export type ThinkingBlock = ActivityTiming & { type: 'thinking'; thinking: string };
 export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; arguments: unknown };
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
@@ -45,11 +46,11 @@ export type CanvasAgentEvent =
 
 export type AssistantMessageEvent =
   | { type: 'text_start'; contentIndex: number }
-  | { type: 'thinking_start'; contentIndex: number }
+  | { type: 'thinking_start'; contentIndex: number; startedAtMs?: number }
   | { type: 'text_delta'; contentIndex: number; delta: string }
   | { type: 'thinking_delta'; contentIndex: number; delta: string }
   | { type: 'text_end'; contentIndex: number; content: string }
-  | { type: 'thinking_end'; contentIndex: number; content: string }
+  | { type: 'thinking_end'; contentIndex: number; content: string; completedAtMs?: number }
   | { type: 'toolcall_start'; contentIndex: number; id: string; toolName: string }
   | { type: 'toolcall_delta'; contentIndex: number; delta: string }
   | { type: 'toolcall_end'; contentIndex: number; toolCall: ToolCallBlock };
@@ -204,11 +205,11 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
       let argumentText = value.argumentText;
       switch (update.type) {
         case 'text_start': content[i] = { type: 'text', text: '' }; break;
-        case 'thinking_start': content[i] = { type: 'thinking', thinking: '' }; break;
+        case 'thinking_start': content[i] = { type: 'thinking', thinking: '', ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
         case 'text_delta': content[i] = { type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;
-        case 'thinking_delta': content[i] = { type: 'thinking', thinking: (block?.type === 'thinking' ? block.thinking : '') + update.delta }; break;
+        case 'thinking_delta': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: (block?.type === 'thinking' ? block.thinking : '') + update.delta }; break;
         case 'text_end': content[i] = { type: 'text', text: update.content }; break;
-        case 'thinking_end': content[i] = { type: 'thinking', thinking: update.content }; break;
+        case 'thinking_end': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: update.content, ...(update.completedAtMs !== undefined ? { completedAtMs: update.completedAtMs } : {}) }; break;
         case 'toolcall_start':
           content[i] = { type: 'toolCall', id: update.id, name: update.toolName, arguments: {} };
           argumentText = { ...argumentText, [update.id]: '' };

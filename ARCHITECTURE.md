@@ -22,7 +22,7 @@ The loopback HTTP server uses a launch-token-to-HttpOnly-cookie handshake and sa
 
 ## Activity presentation
 
-`src/turns.ts` projects both live and historical messages into renderable entries. Empty text and reasoning are not boundaries. Consecutive work is a single entry with one lifecycle state; only the trailing group can be Working. Waiting, retry, and compaction are modeled here too, not rendered as independent status headers. Use `ActivityStack` for work rows and nested disclosures so they share the same row spacing.
+`src/turns.ts` projects both live and historical messages into renderable entries. Empty text and reasoning are not boundaries. Consecutive work is a single entry with one lifecycle state; only the trailing group can be Working. Waiting, retry, and compaction are modeled here too, not rendered as independent status headers. Use `ActivityStack` for standalone status rows, work rows, and nested disclosures so they share the same row spacing. Each work list uses only its own item timings; it never inherits elapsed time from the native turn.
 
 ## Tools and safety
 

@@ -114,3 +114,21 @@ test('one work header survives blank streamed prose and settling with the same r
     await expectUniformRows(details.locator(':scope > *'), 2);
   });
 });
+
+
+test('each work list has an independent timer and retains its own duration on reopen', async ({ page }) => {
+  await withFixture(page, async fixture => {
+    await submit(page, 'activity-clock-split');
+    const rows = page.locator('.work-log-toggle');
+    await expect(rows).toHaveCount(2);
+    await expect(rows.first()).toHaveText('Worked for 8s');
+    // The current list began two seconds ago; not at the first segment or turn start.
+    await expect(rows.last()).toHaveText(/^Working for (?:[2-9]|1[0-5])s…$/);
+    fixture.releaseThoughts();
+    await expect(rows).toHaveText(['Worked for 8s', 'Worked for 1s']);
+    await page.getByRole('button', { name: 'New chat', exact: true }).click();
+    await page.getByRole('button', { name: 'Create chat', exact: true }).click();
+    await page.getByRole('button', { name: /^activity-clock-split Finished/ }).click();
+    await expect(rows).toHaveText(['Worked for 8s', 'Worked for 1s']);
+  });
+});

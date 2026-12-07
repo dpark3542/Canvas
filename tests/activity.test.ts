@@ -86,6 +86,9 @@ test('activity duration uses the native wall-clock span instead of the longest i
   const second: ToolExecution = { toolName: 'bash', args: {}, running: false, durationMs: 100, startedAtMs: 4_000, completedAtMs: 9_000 };
   assert.equal(executionDuration(first), 400);
   assert.equal(activityDuration([first, second]), 8_000);
+  assert.equal(activityDuration([second], 11_000), 7_000);
+  assert.equal(activityDuration([second], 3_900), 0);
+  assert.equal(activityDuration([undefined], 11_000), undefined);
   assert.equal(activityDuration([{ toolName: 'read', args: {}, running: false, durationMs: 50 }]), 50);
   assert.equal(activityDuration([{ toolName: 'read', args: {}, running: false, durationMs: 50 }, { toolName: 'read', args: {}, running: false, durationMs: 100 }]), undefined);
 });

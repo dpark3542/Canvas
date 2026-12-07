@@ -390,7 +390,7 @@ export class Agent {
           const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
           const thinking = thinkingText(item);
           assistant.thinkingBlocks.set(item.id, assistant.message.content.length);
-          assistant.message.content.push({ type: 'thinking', thinking });
+          assistant.message.content.push({ type: 'thinking', thinking, startedAtMs: start ?? undefined, completedAtMs: end ?? undefined });
           continue;
         }
         if (item.type === 'agentMessage') {
@@ -1096,8 +1096,9 @@ export class Agent {
       const index = assistant.message.content.length;
       assistant.thinkingBlocks.set(item.id, index);
       const supplied = thinkingText(item);
-      assistant.message.content.push({ type: 'thinking', thinking: supplied });
-      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index });
+      const startedAtMs = run.itemTimes.get(item.id);
+      assistant.message.content.push({ type: 'thinking', thinking: supplied, startedAtMs });
+      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index, startedAtMs });
       if (supplied.trim()) this.updateAssistant(run, assistant, { type: 'thinking_delta', contentIndex: index, delta: supplied });
       return;
     }
@@ -1119,7 +1120,7 @@ export class Agent {
     run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
     this.updateAssistant(run, assistant, { type: 'toolcall_start', contentIndex: index, id: item.id, toolName: tool.name });
     this.updateAssistant(run, assistant, { type: 'toolcall_end', contentIndex: index, toolCall: call });
-    this.dispatch(run, { type: 'tool_execution_start', toolCallId: item.id, toolName: tool.name, args: tool.args, ...(tool.group ? { group: tool.group } : {}), ...(startedAtMs !== undefined ? { startedAtMs } : {}) });
+    this.dispatch(run, { type: 'tool_execution_start', toolCallId: item.id, toolName: tool.name, args: tool.args, ...(tool.group ? { group: tool.group } : {}), startedAtMs: run.itemTimes.get(item.id) });
   }
   private itemCompleted(run: Run, params: Native) {
     const item = nativeItem(params.item), turnId = this.turnId(params);
@@ -1137,8 +1138,9 @@ export class Agent {
       // Some native backends stream the summary but omit it from item/completed.
       const finished = thinkingText(item);
       const content = finished.trim() ? finished : previous?.type === 'thinking' ? previous.thinking : '';
-      assistant.message.content[index] = { type: 'thinking', thinking: content };
-      this.updateAssistant(run, assistant, { type: 'thinking_end', contentIndex: index, content });
+      const completedAtMs = number(params.completedAtMs) ?? number(item.completedAtMs) ?? Date.now();
+      assistant.message.content[index] = { ...(previous?.type === 'thinking' ? previous : {}), type: 'thinking', thinking: content, completedAtMs };
+      this.updateAssistant(run, assistant, { type: 'thinking_end', contentIndex: index, content, completedAtMs });
       return;
     }
     if (item.type === 'agentMessage') {
@@ -1152,11 +1154,11 @@ export class Agent {
     const tool = this.toolShape(item);
     if (!tool) return;
     const remembered = run.toolsByItem.get(item.id) ?? { name: tool.name, args: tool.args, turnId };
-    const completedAtMs = number(params.completedAtMs) ?? number(item.completedAtMs);
+    const completedAtMs = number(params.completedAtMs) ?? number(item.completedAtMs) ?? Date.now();
     this.dispatch(run, {
       type: 'tool_execution_end', toolCallId: item.id, toolName: remembered.name, args: remembered.args,
       result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
-      ...(completedAtMs !== undefined ? { completedAtMs } : {}),
+      completedAtMs,
     });
   }
   private agentDelta(run: Run, params: Native) {
@@ -1178,11 +1180,12 @@ export class Agent {
     const assistant = this.assistant(run, turnId, undefined, itemId);
     let index = assistant.thinkingBlocks.get(itemId);
     if (index === undefined) {
-      index = assistant.message.content.length; assistant.thinkingBlocks.set(itemId, index); assistant.message.content.push({ type: 'thinking', thinking: '' });
-      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index });
+      const startedAtMs = run.itemTimes.get(itemId) ?? Date.now();
+      index = assistant.message.content.length; assistant.thinkingBlocks.set(itemId, index); assistant.message.content.push({ type: 'thinking', thinking: '', startedAtMs });
+      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index, startedAtMs });
     }
     const old = assistant.message.content[index];
-    assistant.message.content[index] = { type: 'thinking', thinking: (old?.type === 'thinking' ? old.thinking : '') + delta };
+    assistant.message.content[index] = { ...(old?.type === 'thinking' ? old : {}), type: 'thinking', thinking: (old?.type === 'thinking' ? old.thinking : '') + delta };
     this.updateAssistant(run, assistant, { type: 'thinking_delta', contentIndex: index, delta });
   }
   private toolDelta(run: Run, params: Native) {

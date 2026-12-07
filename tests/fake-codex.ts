@@ -251,6 +251,15 @@ export class FakeCodex implements CodexRpc {
       this.finish(thread, turn, 'failed');
       return;
     }
+    if (prompt === 'activity-clock-split') {
+      const now = this.now();
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['First work segment.'], content: [], startedAtMs: now - 50_000, completedAtMs: now - 42_000 });
+      this.emitAgent(thread, turn, 'An update between work segments.');
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Second work segment.'], content: [], startedAtMs: now - 2_000, completedAtMs: now - 500 });
+      this.held.set(thread.id, { thread, turn });
+      if (this.releaseRequested.delete(thread.id)) this.release();
+      return;
+    }
     if (prompt === 'work-header-boundaries') {
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['First work item.'], content: [] });
       this.emitAgent(thread, turn, '  ');
@@ -316,11 +325,12 @@ export class FakeCodex implements CodexRpc {
     item.completedAtMs = now;
     this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: now, item: copy(item) });
   }
-  private fixtureTool(thread: Thread, turn: Turn, value: Record<string, unknown> & { type: string }) {
-    const item: Item = { ...value, id: this.id(value.type), status: 'inProgress', startedAtMs: this.now() };
+  private fixtureTool(thread: Thread, turn: Turn, value: Omit<Item, 'id'> & { type: string; startedAtMs?: number; completedAtMs?: number }) {
+    const { completedAtMs, ...details } = value;
+    const item: Item = { ...details, id: this.id(value.type), status: 'inProgress', startedAtMs: value.startedAtMs ?? this.now() };
     turn.items.push(item);
     this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: item.startedAtMs, item: copy(item) });
-    item.status = 'completed'; item.completedAtMs = this.now();
+    item.status = 'completed'; item.completedAtMs = completedAtMs ?? this.now();
     this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
   }
   private tool(thread: Thread, turn: Turn) {

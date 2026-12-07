@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
-import { UNSORTED, dropFolder, folderAncestors, folderChildren, relocateFolder } from '../folders.ts';
+import { UNSORTED, dropFolder, folderAncestors, folderChildren, folderLabel, orderedFolders, relocateFolder } from '../folders.ts';
 import { Icon } from './Icon.tsx';
 import { shortcuts } from './shortcuts.ts';
 
@@ -28,6 +28,9 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
   const [dragged, setDragged] = useState<string>();
   const [draggedFolder, setDraggedFolder] = useState<string>();
   const [dropTarget, setDropTarget] = useState<string>();
+  const [rootTarget, setRootTarget] = useState(false);
+  const [openSessionMenu, setOpenSessionMenu] = useState<string>();
+  const folderChoices = openSessionMenu ? orderedFolders(metadata.groups).map(folder => ({ id: folder.id, label: folderLabel(metadata.groups, folder.id) })) : [];
   const [folderTarget, setFolderTarget] = useState<{ id: string; position: 'before' | 'inside' | 'after' }>();
   useEffect(() => {
     const close = (event: Event) => {
@@ -42,26 +45,48 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
     document.addEventListener('pointerdown', close); document.addEventListener('keydown', close);
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', close); };
   }, []);
+  useEffect(() => {
+    if (openSessionMenu) for (const menu of sidebar.current?.querySelectorAll<HTMLDetailsElement>('.row-menu[open]') ?? []) positionMenu(menu);
+  }, [openSessionMenu]);
   function closeMenus() { for (const menu of sidebar.current?.querySelectorAll('details[open]') ?? []) menu.removeAttribute('open'); }
-  function endDrag() { setDragged(undefined); setDraggedFolder(undefined); setDropTarget(undefined); setFolderTarget(undefined); }
-  function move(path: string, folder: string, expand = false) {
+  function endDrag() { setDragged(undefined); setDraggedFolder(undefined); setDropTarget(undefined); setFolderTarget(undefined); setRootTarget(false); }
+  function topFolder(id: string) {
+    const first = folderChildren(metadata.groups)[0];
+    if (pending || first?.id === id) return;
+    const groups = relocateFolder(metadata.groups, id, undefined, first?.id);
+    if (groups !== metadata.groups) onSave({ ...metadata, groups });
+  }
+  function startDrag(event: DragEvent<HTMLElement>, kind: 'session' | 'folder', id: string) {
+    if (pending) { event.preventDefault(); return; }
+    event.stopPropagation(); closeMenus();
+    event.dataTransfer.setData(kind === 'session' ? sessionDragType : folderDragType, id);
+    event.dataTransfer.effectAllowed = 'move';
+    if (kind === 'session') setDragged(id); else setDraggedFolder(id);
+  }
+  function folderDropPosition(event: DragEvent<HTMLElement>) {
+    const rect = event.currentTarget.getBoundingClientRect();
+    const fraction = (event.clientY - rect.top) / rect.height;
+    return fraction < .25 ? 'before' : fraction > .75 ? 'after' : 'inside';
+  }
+  function move(path: string, folder: string) {
+    if (pending || (metadata.sessionGroups[path] ?? UNSORTED) === folder) return;
     const ancestors = new Set([folder, ...folderAncestors(metadata.groups, folder)]);
-    onSave({ ...metadata, sessionGroups: { ...metadata.sessionGroups, [path]: folder }, groups: expand ? metadata.groups.map(f => ancestors.has(f.id) ? { ...f, collapsed: false } : f) : metadata.groups });
+    onSave({ ...metadata, sessionGroups: { ...metadata.sessionGroups, [path]: folder }, groups: metadata.groups.map(f => ancestors.has(f.id) ? { ...f, collapsed: false } : f) });
   }
   function sessionDrop(folder: string) {
     return {
       onDragOver(event: DragEvent<HTMLElement>) {
-        if (!event.dataTransfer.types.includes(sessionDragType)) return;
+        if (pending || !event.dataTransfer.types.includes(sessionDragType)) return;
         event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move'; setDropTarget(folder);
       },
       onDragLeave(event: DragEvent<HTMLElement>) {
         if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDropTarget(undefined);
       },
       onDrop(event: DragEvent<HTMLElement>) {
-        if (!event.dataTransfer.types.includes(sessionDragType)) return;
+        if (pending || !event.dataTransfer.types.includes(sessionDragType)) return;
         const path = event.dataTransfer.getData(sessionDragType);
         event.preventDefault(); event.stopPropagation(); endDrag();
-        if (sessions.some(s => s.path === path)) move(path, folder, true);
+        if (sessions.some(s => s.path === path)) move(path, folder);
       },
     };
   }
@@ -71,15 +96,23 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
     const status = working.has(session.path) ? 'working' : receipt && receipt.completed > receipt.read ? 'unread' : 'read';
     const statusLabel = status === 'working' ? 'Working' : status === 'unread' ? 'Finished · unread' : 'Finished · read';
     return <div className={`session-item ${session.path === active ? 'active' : ''} ${dragged === session.path ? 'dragging' : ''}`} key={session.path}>
-      <button className="session-row" data-session-path={session.path} aria-current={session.path === active ? 'page' : undefined} title={`${title}\n${session.cwd}\nDrag into a folder`} onClick={() => onResume(session.path)} disabled={pending} draggable={!pending}
-        onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData(sessionDragType, session.path); event.dataTransfer.effectAllowed = 'move'; setDragged(session.path); closeMenus(); }} onDragEnd={endDrag}>
+      <button className="session-row" data-session-path={session.path} aria-current={session.path === active ? 'page' : undefined} title={`${title}\n${session.cwd}`} onClick={() => onResume(session.path)} disabled={pending} draggable={false}>
         <span className="session-title">{title}</span>
-        <span className={`session-indicator indicator-${status}`} role="img" aria-label={statusLabel} title={statusLabel}>{status === 'read' ? <Icon name="check" size={14} /> : status === 'unread' ? <Icon name="dot" size={14} /> : <Icon name="spinner" size={14} />}</span>
+        <span className={`session-indicator indicator-${status}`} role="img" aria-label={statusLabel} title={status === 'read' ? 'Caught up' : statusLabel}><Icon name={status === 'read' ? 'check' : status === 'unread' ? 'dot' : 'spinner'} size={16} /></span>
       </button>
-      <details className="row-menu" onToggle={event => positionMenu(event.currentTarget)}>
+      <span className="drag-handle session-grip" title={`Drag ${title}`} aria-hidden="true" draggable={!pending} onDragStart={event => startDrag(event, 'session', session.path)} onDragEnd={endDrag}><Icon name="grip" size={16} /></span>
+      <details className="row-menu" onToggle={event => {
+        const open = event.currentTarget.open;
+        setOpenSessionMenu(current => open ? session.path : current === session.path ? undefined : current);
+        // The panel is positioned again after its folder picker mounts.
+        positionMenu(event.currentTarget);
+      }}>
         <summary aria-label={`Options for ${title}`} title="Session options"><Icon name="more" size={16} /></summary>
         <div className="menu-panel">
           <button onClick={event => { closeMenu(event.currentTarget); onRename(session); }}>Rename</button>
+          {openSessionMenu === session.path && <label>Move to folder<select value={metadata.sessionGroups[session.path] ?? UNSORTED} disabled={pending} onChange={event => {
+            move(session.path, event.currentTarget.value); closeMenu(event.currentTarget);
+          }}>{folderChoices.map(folder => <option key={folder.id} value={folder.id}>{folder.label}</option>)}</select></label>}
           <button className="danger" disabled={pending || working.has(session.path)} title="This may also delete spawned subagent chats" onClick={event => { closeMenu(event.currentTarget); onDeleteChat(session); }}>Delete chat permanently</button>
         </div>
       </details>
@@ -91,26 +124,25 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
     const position = folderTarget?.id === folder.id ? folderTarget.position : undefined;
     return <section className={`session-folder ${dropTarget === folder.id ? 'drop-target' : ''} ${position ? `folder-drop-${position}` : ''} ${draggedFolder === folder.id ? 'dragging-folder' : ''}`} aria-label={`Folder ${folder.name}`} data-folder-id={folder.id} key={folder.id} style={{ '--folder-depth': depth } as CSSProperties} {...sessionDrop(folder.id)}>
       <div className="folder-header" onDragOver={event => {
-        if (!event.dataTransfer.types.includes(folderDragType)) return;
-        event.preventDefault(); event.stopPropagation();
-        const rect = event.currentTarget.getBoundingClientRect();
-        const fraction = (event.clientY - rect.top) / rect.height;
-        setFolderTarget({ id: folder.id, position: fraction < .25 ? 'before' : fraction > .75 ? 'after' : 'inside' });
+        if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
+        event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move';
+        setFolderTarget({ id: folder.id, position: folderDropPosition(event) });
       }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFolderTarget(undefined); }} onDrop={event => {
-        if (!event.dataTransfer.types.includes(folderDragType)) return;
+        if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
         event.preventDefault(); event.stopPropagation();
-        const id = event.dataTransfer.getData(folderDragType);
-        const groups = dropFolder(metadata.groups, id, folder.id, folderTarget?.id === folder.id ? folderTarget.position : 'inside');
+        const id = event.dataTransfer.getData(folderDragType), destination = folderDropPosition(event);
+        const groups = dropFolder(metadata.groups, id, folder.id, destination);
         endDrag();
-        if (groups !== metadata.groups) onSave({ ...metadata, groups: groups.map(f => f.id === folder.id ? { ...f, collapsed: false } : f) });
+        if (groups !== metadata.groups) onSave({ ...metadata, groups: destination === 'inside' ? groups.map(f => f.id === folder.id ? { ...f, collapsed: false } : f) : groups });
       }}>
-        <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={!pending} title="Drag to reorder; drop in the middle to nest" onDragStart={event => { event.stopPropagation(); event.dataTransfer.setData(folderDragType, folder.id); event.dataTransfer.effectAllowed = 'move'; setDraggedFolder(folder.id); closeMenus(); }} onDragEnd={endDrag} onKeyDown={event => {
+        <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={false} disabled={pending} onKeyDown={event => {
           if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
           event.preventDefault(); const target = siblings[index + (event.key === 'ArrowUp' ? -1 : 1)];
           if (target) onSave({ ...metadata, groups: dropFolder(metadata.groups, folder.id, target.id, event.key === 'ArrowUp' ? 'before' : 'after') });
         }} onClick={() => onSave({ ...metadata, groups: metadata.groups.map(f => f.id === folder.id ? { ...f, collapsed: !f.collapsed } : f) })}>
-          <Icon name="folder" size={18} /><span>{folder.name}</span>
+          <span className="folder-state" data-folder-state={folder.collapsed ? 'closed' : 'open'}><Icon name="chevron" size={12} /><Icon name={folder.collapsed ? 'folderClosed' : 'folder'} size={19} /></span><span>{folder.name}</span>
         </button>
+        <span className="drag-handle folder-grip" title={`Drag folder ${folder.name}`} aria-hidden="true" draggable={!pending} onDragStart={event => startDrag(event, 'folder', folder.id)} onDragEnd={endDrag}><Icon name="grip" size={16} /></span>
         <details className="row-menu folder-menu" onToggle={event => positionMenu(event.currentTarget)}><summary aria-label={`Options for folder ${folder.name}`}><Icon name="more" size={16} /></summary><div className="menu-panel">
           <button onClick={event => { closeMenu(event.currentTarget); onFolder(folder); }}>Rename</button>
           {folder.id !== UNSORTED && <button disabled={pending} onClick={event => { closeMenu(event.currentTarget); onDeleteFolder(folder); }}>Delete folder</button>}
@@ -123,11 +155,19 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
     <button className="sidebar-backdrop" aria-label="Close sidebar" tabIndex={-1} onClick={onClose} />
     <aside className="sidebar" ref={sidebar}>
       <div className="sidebar-header"><strong>Canvas</strong><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button></div>
-      <button className="new-session" onClick={onNew} disabled={pending}><Icon name="edit" />New chat</button>
-      <button className="new-session new-folder" onClick={() => onFolder()}><Icon name="folder" />New folder</button>
+      <div className="sidebar-actions">
+        <button className="new-session" onClick={onNew} disabled={pending}><Icon name="edit" />New chat</button>
+        <button className="new-session new-folder" onClick={() => onFolder()}><Icon name="folder" />New folder</button>
+        {draggedFolder && <div className="folder-root-drop" data-drop-active={rootTarget || undefined} onDragOver={event => {
+          if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
+          event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setRootTarget(true); setFolderTarget(undefined);
+        }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setRootTarget(false); }} onDrop={event => {
+          if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
+          event.preventDefault(); topFolder(event.dataTransfer.getData(folderDragType)); endDrag();
+        }}><Icon name="arrow" size={18} />Move to top level</div>}
+      </div>
       <nav aria-label="Sessions">
         {folderChildren(metadata.groups).map(folder => folderView(folder))}
-        {draggedFolder && <div className="folder-root-drop" onDragOver={event => { if (event.dataTransfer.types.includes(folderDragType)) event.preventDefault(); }} onDrop={event => { event.preventDefault(); const id = event.dataTransfer.getData(folderDragType); onSave({ ...metadata, groups: relocateFolder(metadata.groups, id) }); endDrag(); }}>Move to top level</div>}
         {!sessions.length && <p className="sidebar-empty">Your conversations will appear here.</p>}
       </nav>
       {usage && <div className="sidebar-footer">

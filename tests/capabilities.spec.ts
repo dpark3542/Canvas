@@ -35,7 +35,7 @@ test('selects installed Codex capabilities, sends native inputs, and reopens inl
 
     const message = page.locator('.message.user').filter({ hasText: 'test inline capabilities' });
     await expect(message.locator('.capability-chip')).toHaveText(['Image Gen', 'Fixture Docs']);
-    await expect(message).toHaveCSS('background-color', 'rgb(241, 241, 241)');
+    await expect(message).toHaveCSS('background-color', 'rgb(0, 0, 0)');
     await expect(message).toContainText('Hi ✨');
     await expect(page.getByText('Native skill and plugin inputs received.', { exact: true })).toBeVisible();
 
