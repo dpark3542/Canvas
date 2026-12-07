@@ -8,7 +8,7 @@ Canvas is a local browser UI over the Codex app-server JSON-RPC protocol. It is 
 
 `server/agent.ts` maps Codex threads, turns, items, deltas, tool lifecycle notifications, interruption, forks, model settings, reasoning effort, and native follow-ups into Canvas's transport-neutral reducer events. A busy thread can remain in the same app-server while Canvas changes views; it is tracked as a background run until the turn completes.
 
-Codex's current app-server implementation may expose full thread hydration through `thread/resume` before paged item/turn endpoints are enabled. Canvas keeps the complete native history server-side and bounds only the browser projection with its 40-message/256 KiB page policy.
+Codex's current app-server implementation may expose full thread hydration through `thread/resume` before paged item/turn endpoints are enabled. Canvas keeps the complete native history server-side and bounds only the browser projection with its 40-message/256 KiB page policy. The browser loads more pages until rendered messages fill the conversation pane or history runs out. It rechecks when the pane changes size and leaves the rest of the history on demand.
 
 ## Conversation and metadata ownership
 

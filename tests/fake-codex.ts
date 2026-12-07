@@ -372,7 +372,7 @@ export class FakeCodex implements CodexRpc {
     const error = new Error(message);
     for (const listener of this.disconnects) listener(error);
   }
-  seedHistory(cwd: string, count = 80) {
+  seedHistory(cwd: string, count = 80, tail?: 'large-tool' | 'compaction') {
     const now = this.now();
     const thread: Thread = { id: this.id('seed'), cwd, name: null, model: 'fixture', modelProvider: 'openai', reasoningEffort: 'medium', createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' }, turns: [], queue: [], forkedFromId: null };
     for (let index = 0; index < count; index++) {
@@ -380,6 +380,20 @@ export class FakeCodex implements CodexRpc {
       const user: Item = { type: 'userMessage', id: this.id('user'), clientId: null, content: [{ type: 'text', text: `History prompt ${index}`, text_elements: [] }], startedAtMs: startedAt, completedAtMs: startedAt };
       const answer: Item = { type: 'agentMessage', id: this.id('message'), text: `History reply ${index}`, startedAtMs: startedAt + 1, completedAtMs: startedAt + 1 };
       thread.turns.push({ id: this.id('turn'), items: [user, answer], status: 'completed', startedAt: startedAt / 1000, completedAt: (startedAt + 1) / 1000 });
+    }
+    if (tail && thread.turns.length) {
+      thread.turns.at(-1)!.items.splice(1, 0, {
+        type: 'commandExecution', id: this.id('command'), command: 'fixture-command', commandActions: [],
+        status: 'completed', aggregatedOutput: 'Large fixture output\n'.repeat(16_000), exitCode: 0,
+      });
+      if (tail === 'large-tool') {
+        const reply = thread.turns.at(-1)!.items.at(-1)!;
+        reply.text = 'A short paragraph in the latest reply.\n\n'.repeat(12) + reply.text;
+      } else {
+        // The native compaction can be the only item after the last reply.
+        thread.turns.push({ id: this.id('turn'), items: [{ type: 'contextCompaction', id: this.id('compact') }],
+          status: 'completed', startedAt: (now + count) / 1000 });
+      }
     }
     thread.updatedAt = now + count; thread.recencyAt = thread.updatedAt;
     this.threads.set(thread.id, thread);

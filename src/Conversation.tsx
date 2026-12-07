@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Streamdown, defaultComponents, type Components } from 'streamdown';
+import { Streamdown, type Components } from 'streamdown';
 import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
@@ -83,6 +83,14 @@ function bookmarkLabel(node: HTMLElement, kind: Bookmark['kind']) {
   const firstLine = node.querySelector<HTMLElement>('[data-streamdown="code-block-body"]')?.textContent?.trim().split(/\n/, 1)[0]?.trim();
   return language || (firstLine ? `Code · ${firstLine.slice(0, 90)}` : 'Code block');
 }
+// A transcript can include local paths, partial URLs, and untrusted output.
+function transcriptLink(href?: string): URL | undefined {
+  if (!href || !/^(?:https?:\/\/|mailto:)/i.test(href)) return;
+  try {
+    const url = new URL(href);
+    if (!url.username && !url.password) return url;
+  } catch { /* Keep an invalid destination as plain text. */ }
+}
 export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[] }) {
   const source = useMemo(() => {
     let value = text;
@@ -92,15 +100,16 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     }
     return normalizeMathDelimiters(value);
   }, [capabilities, text]);
-  const components = useMemo<Components | undefined>(() => capabilities?.length ? ({
-    a: ({ href, node, ...props }) => {
+  const components = useMemo<Components>(() => ({
+    a: ({ href, title, children }) => {
       const match = href?.match(/^#canvas-capability-(\d+)$/);
-      const tag = match ? capabilities[Number(match[1])] : undefined;
+      const tag = match ? capabilities?.[Number(match[1])] : undefined;
       if (tag) return <span className="capability-chip" title={capabilityToken(tag.name)}><Icon name="sparkles" size={12} />{tag.label}</span>;
-      const Link = defaultComponents.a ?? 'a';
-      return <Link {...props} href={href} />;
+      const url = transcriptLink(href);
+      if (!url) return <>{children}</>;
+      return <a href={url.href} title={title ?? url.href} target={url.protocol === 'mailto:' ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>;
     },
-  }) : undefined, [capabilities]);
+  }), [capabilities]);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!bookmark || !root.current) return;
@@ -397,10 +406,11 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     }
     const selection = window.getSelection();
     const selecting = selection && !selection.isCollapsed && selection.anchorNode && element.contains(selection.anchorNode);
+    const previous = prepended.current?.offset === offset ? prepended.current : undefined;
+    if (previous) prepended.current = undefined;
     if (sticking.current && !selecting) element.scrollTop = element.scrollHeight;
-    else if (prepended.current?.offset === offset) {
-      const previous = prepended.current; prepended.current = undefined;
-      element.scrollTop = previous.top + element.scrollHeight - previous.height;
+    else if (previous) {
+      element.scrollTop = previous.top + inner.current!.offsetHeight - previous.height;
     } else if (anchor.current?.node.isConnected) element.scrollTop += anchor.current.node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.current.top;
     if (Math.abs(element.scrollTop - previousTop) > .5) restoredScrollTop.current = element.scrollTop;
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
@@ -420,25 +430,51 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     if (!before || loading || error) return;
     earlierArmed.current = true; setReadingEarlier(true);
   }, [before, loading, error]);
-  const loadEarlier = useCallback(async () => {
-    if (!scroller.current || !before || requested.current === before || !earlierArmed.current) return;
-    requested.current = before; earlierArmed.current = false; sticking.current = false; reading.current(false);
-    rememberAnchor(); setReadingEarlier(true); setLoading(true); setError('');
+  const loadEarlier = useCallback(async (mode: 'read' | 'fill') => {
+    if (!scroller.current || !before || requested.current === before) return;
+    requested.current = before; earlierArmed.current = false;
+    if (mode === 'read') {
+      sticking.current = false; reading.current(false); rememberAnchor();
+    }
+    setLoading(true); setError('');
     try {
       const page = await onLoadEarlier(before);
       if (!scroller.current) return;
       if (page.revision !== history.revision || page.offset + page.messages.length !== offset) throw new Error('The conversation changed. Reopen it to load earlier messages.');
       rememberAnchor();
-      prepended.current = { height: scroller.current.scrollHeight, top: scroller.current.scrollTop, offset: page.offset };
+      prepended.current = { height: inner.current!.offsetHeight, top: scroller.current.scrollTop, offset: page.offset };
       setPages(previous => [page, ...previous]);
-    } catch (error) { setError(error instanceof Error ? error.message : String(error)); }
-    finally { requested.current = undefined; earlierArmed.current = false; setLoading(false); setReadingEarlier(false); }
+    } catch (error) {
+      requested.current = undefined;
+      if (scroller.current) setError(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (scroller.current) { earlierArmed.current = false; setLoading(false); setReadingEarlier(false); }
+    }
   }, [before, history.revision, offset, onLoadEarlier]);
   useEffect(() => {
     if (!before || error || !readingEarlier) return;
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting) && earlierArmed.current) void loadEarlier(); }, { root: scroller.current, rootMargin: '160px 0px 0px' });
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting) && earlierArmed.current) void loadEarlier('read'); }, { root: scroller.current, rootMargin: '160px 0px 0px' });
     observer.observe(sentinel.current!); return () => observer.disconnect();
   }, [before, error, readingEarlier, loadEarlier]);
+  useEffect(() => {
+    const element = scroller.current, content = inner.current, marker = sentinel.current;
+    if (!before || error || loading || !element || !content || !marker) return;
+    // Compare actual laid-out messages with the usable pane, not the number
+    // of records in a server page. Recheck on both content and pane resizes.
+    const fillViewport = () => {
+      if (!element.clientHeight) return;
+      const { paddingTop, paddingBottom } = getComputedStyle(element);
+      const available = element.clientHeight - parseFloat(paddingTop) - parseFloat(paddingBottom);
+      if (content.offsetHeight - marker.offsetHeight < available - 1) void loadEarlier('fill');
+    };
+    let frame = 0;
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(fillViewport);
+    });
+    observer.observe(element); observer.observe(content);
+    return () => { observer.disconnect(); cancelAnimationFrame(frame); };
+  }, [before, error, loading, loadEarlier]);
   function inspect(sourceKey: string) {
     const key = sourceKey.split('|')[0];
     const index = visible.findIndex((message, index) => messageKey(message, offset + index) === key);
@@ -460,7 +496,7 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
     const key = note.sourceKey.split('|')[0];
     const article = inner.current?.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(key)}"]`);
     if (!article && !visible.some((message, index) => messageKey(message, offset + index) === key)) {
-      if (before && !loading && !error) { earlierArmed.current = true; void loadEarlier(); }
+      if (before && !loading && !error) void loadEarlier('read');
       return !before && !loading;
     }
     sticking.current = false; anchor.current = undefined; reading.current(false);
@@ -507,7 +543,7 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
   }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onKeyDown={event => { if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }}>
     <div className="conversation-inner" ref={inner}>
       {before ? <div className={`history-loader${error ? ' history-error' : ''}`} ref={sentinel}>
-        <button className="history-marker" type="button" aria-label={loading ? 'Loading earlier messages' : error ? 'Retry loading earlier messages' : 'Load earlier messages'} title={error || (loading ? 'Loading earlier messages' : 'Load earlier messages')} aria-busy={loading || undefined} disabled={loading} onClick={() => { earlierArmed.current = true; void loadEarlier(); }} />
+        <button className="history-marker" type="button" aria-label={loading ? 'Loading earlier messages' : error ? 'Retry loading earlier messages' : 'Load earlier messages'} title={error || (loading ? 'Loading earlier messages' : 'Load earlier messages')} aria-busy={loading || undefined} disabled={loading} onClick={() => void loadEarlier('read')} />
         {error && <p className="sr-only" role="alert">{error}</p>}
       </div> : visible.length > 0 && <div className="history-loader" role="separator" aria-label="Start of session"><span className="history-marker" /></div>}
       {!visible.length && <div className="empty"><h1>What will you build?</h1><span className="workspace-label" title={cwd}><Icon name="folder" size={17} />{cwd.split(/[\\/]/).filter(Boolean).at(-1) || cwd}</span></div>}

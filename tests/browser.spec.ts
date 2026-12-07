@@ -85,3 +85,79 @@ test('a turn finished in the background stays unread until its conversation is r
   await expect(conversation.getByText(foregroundReply, { exact: true })).toHaveCount(0);
   await expect(row('Background turn').getByRole('img', { name: 'Finished · read' })).toBeVisible();
 });
+
+
+test('switching back to a compacted conversation shows the latest reply without scrolling', async ({ page }) => {
+  const compacted = fixture.codex.seedHistory(fixture.cwd, 80, 'compaction');
+  const other = fixture.codex.seedHistory(fixture.cwd, 1);
+  await connect(page);
+  const conversation = page.getByLabel('Conversation', { exact: true });
+  const row = (id: string) => page.locator(`[data-session-path="${id}"]`);
+  let historyRequests = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/history' && request.postDataJSON().sessionId === compacted.id) historyRequests++;
+  });
+  await row(compacted.id).click();
+  await expect(conversation.getByText('Context compacted', { exact: true })).toBeVisible();
+  await expect(conversation.getByText('History reply 79', { exact: true })).toBeInViewport();
+  await row(other.id).click();
+  await expect(conversation.getByText('History reply 0', { exact: true })).toBeVisible();
+  await row(compacted.id).click();
+  await expect(row(compacted.id)).toHaveAttribute('aria-current', 'page');
+  await expect(conversation.getByText('History reply 79', { exact: true })).toBeInViewport();
+  await expect(conversation.getByText('History prompt 0', { exact: true })).toHaveCount(0);
+  await expect(conversation.getByText('History reply 78', { exact: true })).toHaveCount(1);
+  await expect(conversation.getByText('History reply 79', { exact: true })).toHaveCount(1);
+  await expect.poll(() => historyRequests).toBe(4); // two bounded pages on each open
+  await expect.poll(() => conversation.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+});
+
+test('history fills the measured viewport and stops once it is full', async ({ page }) => {
+  const chat = fixture.codex.seedHistory(fixture.cwd, 80, 'large-tool');
+  await page.setViewportSize({ width: 1360, height: 460 });
+  await connect(page);
+  const conversation = page.getByLabel('Conversation', { exact: true });
+  let historyRequests = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/api/history' && request.postDataJSON().sessionId === chat.id) historyRequests++;
+  });
+  await page.locator(`[data-session-path="${chat.id}"]`).click();
+  const latest = conversation.getByText('History reply 79', { exact: true });
+  await expect(latest).toBeInViewport();
+  await expect(conversation.getByText('History reply 78', { exact: true })).toHaveCount(0);
+  expect(historyRequests).toBe(0);
+
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await expect(conversation.getByText('History reply 78', { exact: true })).toHaveCount(1);
+  await expect(latest).toBeInViewport();
+  await expect(conversation.getByText('History prompt 0', { exact: true })).toHaveCount(0);
+  expect(historyRequests).toBe(1);
+  await expect.poll(() => conversation.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+});
+
+
+test('web links are native anchors and unsupported destinations stay plain text', async ({ page }) => {
+  await connect(page); await createChat(page);
+  const destination = 'https://example.test/docs';
+  await page.context().route('https://example.test/**', route => route.fulfill({ body: 'Fixture link destination' }));
+  await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill(
+    `[Documentation](${destination}) and https://example.test/reference
+
+[Workspace file](./src/App.tsx) and [Unsupported action](javascript:void(0))`
+  );
+  await page.getByRole('button', { name: 'Send prompt' }).click();
+  const reply = page.getByRole('article', { name: 'Codex message' }).last();
+  const link = reply.getByRole('link', { name: 'Documentation', exact: true });
+  await expect(link).toHaveAttribute('href', destination);
+  await expect(reply.getByRole('link', { name: 'https://example.test/reference' })).toHaveAttribute('href', 'https://example.test/reference');
+  await expect(reply.getByRole('button', { name: 'Documentation' })).toHaveCount(0);
+  for (const name of ['Workspace file', 'Unsupported action']) {
+    await expect(reply).toContainText(name);
+    await expect(reply.getByRole('link', { name })).toHaveCount(0);
+    await expect(reply.getByRole('button', { name })).toHaveCount(0);
+  }
+  const [tab] = await Promise.all([page.waitForEvent('popup'), link.press('Enter')]);
+  await expect(tab.getByText('Fixture link destination')).toBeVisible();
+  expect(new URL(page.url()).origin).toBe(app.url);
+  await tab.close();
+});
