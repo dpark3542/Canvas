@@ -1,4 +1,4 @@
-import { capabilitySelections, capabilityToken, validName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
+import { capabilitySelections, capabilityToken, matchSkillMentions, skillMentions, validName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
 import type { CodexRpc } from './codex.ts';
 
 type RecordValue = Record<string, unknown>;
@@ -33,16 +33,22 @@ export async function listCapabilities(codex: CodexRpc, cwd: string): Promise<Ca
 }
 
 const marker = 'canvas-capability:';
+const empty = { tags: [], elements: [], inputs: [] };
 
 export async function resolveCapabilities(codex: CodexRpc, cwd: string, message: string, requested?: CapabilitySelection[]) {
   const picks = capabilitySelections(requested, message);
-  if (!picks.length) return { tags: [], elements: [], inputs: [] };
-  const catalog = await listCapabilities(codex, cwd);
+  const mentions = skillMentions(message);
+  if (!picks.length && !mentions.length) return empty;
+  // If discovery isn't supported, ordinary prompts still reach Codex. Explicit
+  // selections instead fail visibly, since silently dropping them is misleading.
+  const catalog = await listCapabilities(codex, cwd).catch(error => { if (picks.length) throw error; return []; });
   const tags: CapabilityTag[] = picks.map(pick => {
     const known = catalog.find(item => item.kind === pick.kind && item.id === pick.id && item.name === pick.name);
     if (!known) throw new Error(`$${pick.name} is no longer available in Codex. Remove it or pick it again.`);
     return { ...pick, label: known.label };
   });
+  tags.push(...matchSkillMentions(mentions, catalog, picks));
+  tags.sort((a, b) => a.start - b.start);
   const elements = tags.map(tag => {
     const start = Buffer.byteLength(message.slice(0, tag.start));
     return { byteRange: { start, end: start + Buffer.byteLength(capabilityToken(tag.name)) },

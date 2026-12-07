@@ -96,7 +96,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     a: ({ href, node, ...props }) => {
       const match = href?.match(/^#canvas-capability-(\d+)$/);
       const tag = match ? capabilities[Number(match[1])] : undefined;
-      if (tag) return <span className="capability-chip" title={capabilityToken(tag.name)}><Icon name="tool" size={12} />{tag.label}</span>;
+      if (tag) return <span className="capability-chip" title={capabilityToken(tag.name)}><Icon name="sparkles" size={12} />{tag.label}</span>;
       const Link = defaultComponents.a ?? 'a';
       return <Link {...props} href={href} />;
     },

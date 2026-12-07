@@ -13,9 +13,40 @@
 .capability-picker small, .capability-kind, .capability-status { color: var(--muted); }
 .capability-kind { font-size: 11px; text-transform: capitalize; }
 .capability-status { padding: 6px 8px; }
+:root { --skill-text: #784da2; --skill-fill: #efe3f8; }
+@media (prefers-color-scheme: dark) { :root { --skill-text: #e2c7f9; --skill-fill: #443355; } }
 .capability-chip {
   display: inline-flex; align-items: center; gap: 3px; vertical-align: baseline;
-  border-radius: 5px; padding-inline: 5px; white-space: nowrap;
-  color: #ead7ff; background: #69439b55; font-size: .88em; font-weight: 500;
+  border-radius: 5px; padding-inline: 4px; white-space: nowrap;
+  color: var(--skill-text); background: var(--skill-fill); font-size: .85em; font-weight: 500;
 }
 .capability-chip svg { align-self: center; flex: none; }
+
+.composer-draft { position: relative; }
+.composer-draft.has-skill-chips textarea {
+  position: relative; z-index: 1; color: transparent; caret-color: var(--text);
+}
+.composer-draft.has-skill-chips textarea::selection { color: transparent; }
+.draft-skill-surface {
+  position: absolute; inset: 0; overflow: hidden; pointer-events: none;
+}
+.draft-skill-flow {
+  padding: 0 4px; font: inherit; font-size: 16px; line-height: 1.6;
+  white-space: pre-wrap; overflow-wrap: break-word; color: var(--text);
+}
+.draft-skill-token { position: relative; }
+.draft-skill-original { color: transparent; }
+.draft-skill-token.wraps .draft-skill-original {
+  color: var(--skill-text); background: var(--skill-fill); border-radius: 4px;
+}
+.draft-skill-token.wraps .draft-skill-chip { display: none; }
+.draft-skill-token .draft-skill-chip {
+  position: absolute; inset-inline: 0; top: 50%; transform: translateY(-50%);
+  justify-content: center; font-size: .76em; padding-inline: 2px; gap: 2px;
+}
+.draft-skill-chip > span { overflow: hidden; text-overflow: ellipsis; }
+@media (forced-colors: active) {
+  .composer-draft.has-skill-chips textarea { color: CanvasText; }
+  .composer-draft.has-skill-chips textarea::selection { color: HighlightText; }
+  .draft-skill-surface { display: none; }
+}

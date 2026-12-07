@@ -17,6 +17,9 @@ test('selects installed Codex capabilities, sends native inputs, and reopens inl
     await prompt.press('Enter');
     await expect(prompt).toBeFocused();
     await expect(prompt).toHaveValue('✨ $imagegen ');
+    const draftChips = page.locator('.draft-skill-chip');
+    await expect(draftChips).toHaveText(['Image Gen']);
+    await expect(draftChips.first()).toBeVisible();
     await expect(picker).toHaveCount(0);
     await prompt.press('Home');
     await prompt.pressSequentially('Hi ');
@@ -27,10 +30,12 @@ test('selects installed Codex capabilities, sends native inputs, and reopens inl
     await expect(prompt).toBeFocused();
     await prompt.pressSequentially('test inline capabilities');
     await expect(prompt).toHaveValue('Hi ✨ $imagegen $fixture-docs test inline capabilities');
+    await expect(draftChips).toHaveText(['Image Gen', 'Fixture Docs']);
     await prompt.press('Enter');
 
     const message = page.locator('.message.user').filter({ hasText: 'test inline capabilities' });
     await expect(message.locator('.capability-chip')).toHaveText(['Image Gen', 'Fixture Docs']);
+    await expect(message).toHaveCSS('background-color', 'rgb(241, 241, 241)');
     await expect(message).toContainText('Hi ✨');
     await expect(page.getByText('Native skill and plugin inputs received.', { exact: true })).toBeVisible();
 
@@ -61,6 +66,24 @@ test('closing the capability picker does not send or remove the draft', async ({
     await expect(prompt).toHaveValue('$');
     await expect(prompt).toBeFocused();
     await expect(page.locator('.message.user')).toHaveCount(0);
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('an exact skill name works without picking a suggestion', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('$imagegen test typed skill');
+    await expect(page.locator('.draft-skill-chip')).toHaveText('Image Gen');
+    await prompt.press('Enter');
+    await expect(page.getByText('Native typed skill received.', { exact: true })).toBeVisible();
+    await expect(page.locator('.message.user .capability-chip')).toHaveText('Image Gen');
   } finally {
     await page.close();
     await app.close();

@@ -1,8 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { Model, SessionState } from '../shared.ts';
 import type { Annotation } from './annotations.ts';
 import { readImages, type Draft } from './drafts.ts';
-import { capabilityToken, moveCapabilities, type Capability } from '../capabilities.ts';
+import { capabilitySelections, capabilityToken, matchSkillMentions, moveCapabilities, skillMentions, type Capability, type CapabilityTag } from '../capabilities.ts';
+import { DraftSkillChips } from './DraftSkillChips.tsx';
 import './capability.css';
 import { Icon } from './Icon.tsx';
 import { matches, shortcuts } from './shortcuts.ts';
@@ -25,10 +26,16 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   const [selected, setSelected] = useState(0);
   const requested = useRef(false);
   const caret = useRef<number | undefined>(undefined);
+  const mentions = useMemo(() => skillMentions(draft.text), [draft.text]);
+  const draftTags = useMemo(() => {
+    const picked = capabilitySelections<CapabilityTag>(draft.capabilities, draft.text);
+    if (!catalog) return picked;
+    return [...picked, ...matchSkillMentions(mentions, catalog, picked).filter(tag => tag.start !== query?.start)];
+  }, [catalog, draft.capabilities, draft.text, mentions, query?.start]);
   const options = query ? (catalog ?? []).filter(item => {
     const name = query.name.toLowerCase();
     return item.name.toLowerCase().includes(name) || item.label.toLowerCase().includes(name);
-  }).slice(0, 8) : [];
+  }).sort((a, b) => Number(b.name.toLowerCase() === query.name.toLowerCase()) - Number(a.name.toLowerCase() === query.name.toLowerCase())).slice(0, 8) : [];
   const highlighted = Math.min(selected, Math.max(0, options.length - 1));
   function syncQuery(input: HTMLTextAreaElement) {
     const { selectionStart: end, selectionEnd, value } = input;
@@ -42,12 +49,13 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
       if (previous?.start === start && previous.end === end && previous.name === match[1]) return previous;
       return { start, end, name: match[1] };
     });
-    if (!requested.current) {
-      requested.current = true;
-      setLoadFailed(false);
-      void loadCapabilities().then(setCatalog, () => setLoadFailed(true));
-    }
   }
+  useEffect(() => {
+    if (requested.current || !connected || restoring || (!query && !mentions.length)) return;
+    requested.current = true;
+    setLoadFailed(false);
+    void loadCapabilities().then(setCatalog, () => setLoadFailed(true));
+  }, [connected, restoring, query, mentions, loadCapabilities]);
   useEffect(() => { setSelected(0); }, [query]);
   useEffect(() => {
     document.getElementById(`${menuId}-${highlighted}`)?.scrollIntoView({ block: 'nearest' });
@@ -62,7 +70,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
     const text = draft.text.slice(0, start) + insertion + draft.text.slice(end);
     caret.current = start + token.length + 1;
     setQuery(undefined);
-    update(old => ({ ...old, text, capabilities: [...moveCapabilities(old.capabilities, old.text, text), { start, id: item.id, name: item.name, kind: item.kind }] }));
+    update(old => ({ ...old, text, capabilities: [...moveCapabilities(old.capabilities, old.text, text), { start, id: item.id, name: item.name, kind: item.kind, label: item.label }] }));
     textarea.current.focus();
   }
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -95,6 +103,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
     </div>)}</div>}
     {draft.images.length > 0 && <div className="attachment-list" aria-label="Image attachments">{draft.images.map(image => <div className="attachment" key={image.id}><img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} /><button type="button" aria-label={`Remove image ${image.name}`} onClick={() => update(old => ({ ...old, images: old.images.filter(i => i.id !== image.id) }))}><Icon name="close" size={13} /></button></div>)}</div>}
     <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend && !pending) onSend(); }}>
+      <div className={`composer-draft${draftTags.length ? ' has-skill-chips' : ''}`}>
       <textarea ref={textarea} readOnly={restoring} aria-label="Prompt" aria-autocomplete="list" aria-controls={query ? menuId : undefined} aria-activedescendant={query && options.length ? `${menuId}-${highlighted}` : undefined} aria-description={`${busy ? 'Enter to steer the running response.' : 'Enter to send.'} Shift+Enter for a new line. Paste an image to attach it. ${shortcuts.expand.label} expands selection; ${shortcuts.shrink.label} shrinks it.`} placeholder={draft.annotations.length ? 'Add a message, or send just your annotations' : busy ? 'Send a message to steer Codex' : hasMessages ? 'Ask for follow-up changes' : 'Ask Codex anything'} value={draft.text} onChange={event => { edit(event.currentTarget.value); syncQuery(event.currentTarget); }} onClick={event => syncQuery(event.currentTarget)} onBlur={() => setQuery(undefined)} onPaste={event => {
         if (restoring) return;
         const images = [...event.clipboardData.items].filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter((file): file is File => !!file);
@@ -117,12 +126,14 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
       }} onKeyUp={event => {
         if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) syncQuery(event.currentTarget);
       }} />
+      {draftTags.length > 0 && <DraftSkillChips input={textarea} text={draft.text} tags={draftTags} />}
+      </div>
       {query && <div className="capability-picker">
         {!options.length && <div className="capability-status" role="status">{loadFailed ? 'Could not load skills or plugins' : !catalog ? 'Loading skills and plugins…' : 'No matching skills or plugins'}</div>}
         <div id={menuId} role="listbox" aria-label="Skills and plugins">{options.map((item, index) =>
           <div key={item.kind + ':' + item.id} id={`${menuId}-${index}`} role="option" aria-selected={highlighted === index}
             onPointerMove={() => setSelected(index)} onPointerDown={event => event.preventDefault()} onClick={() => pick(item)}>
-            <Icon name="tool" size={16} /><span><strong>{item.label}</strong><small>{item.label !== item.name ? `$${item.name} · ` : ''}{item.description || (item.kind === 'skill' ? 'Skill' : 'Plugin')}</small></span>
+            <Icon name="sparkles" size={15} /><span><strong>{item.label}</strong>{(item.label !== item.name || item.description) && <small>{[item.label !== item.name ? `$${item.name}` : '', item.description].filter(Boolean).join(' · ')}</small>}</span>
             <span className="capability-kind">{item.kind}</span>
           </div>)}</div>
       </div>}

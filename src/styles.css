@@ -2,7 +2,7 @@
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   color: var(--text); background: var(--surface); font-synthesis: none;
   --text: #262626; --surface: #fff; --sidebar: #fafafa; --muted: #858585;
-  --hover: #ededed; --active: #e9e9e9; --border: #e6e6e6; --bubble: #f3f3f3; --user-bubble: #000; --user-text: #fff;
+  --hover: #ededed; --active: #e9e9e9; --border: #e6e6e6; --bubble: #f3f3f3; --user-bubble: #f1f1f1; --user-text: #262626;
   --code: #fafafa; --button: #242424; --button-text: #fff; --error: #ad3838;
   --background: var(--surface); --foreground: var(--text); --muted-foreground: var(--muted);
   --activity-text: #737373; --motion-fast: 120ms; --motion-pane: 180ms; --motion-ease: cubic-bezier(.4, 0, .2, 1);
@@ -256,7 +256,7 @@ summary:hover > .disclosure-chevron { opacity: 1; }
 .message-status { color: var(--muted); font-size: 12px; margin: 12px 0; }
 .composer-area { width: calc(100% - 40px); margin: 0 auto; padding-bottom: 14px; flex-shrink: 0; }
 .composer { border: 1px solid var(--border); border-radius: 20px; padding: 14px 12px 10px; box-shadow: 0 3px 10px #00000006; background: var(--surface); }
-.composer textarea { display: block; border: 0; background: none; resize: none; width: 100%; min-height: 52px; max-height: min(240px, 30dvh); font-size: 16px; line-height: 1.6; padding: 0 4px; }
+.composer textarea { display: block; font-family: inherit; white-space: pre-wrap; overflow-wrap: break-word; border: 0; background: none; resize: none; width: 100%; min-height: 52px; max-height: min(240px, 30dvh); font-size: 16px; line-height: 1.6; padding: 0 4px; }
 .composer textarea:focus-visible { outline: none; }
 .composer:focus-within { border-color: #bdbdbd; }
 .composer { transition: border-color var(--motion-fast), box-shadow var(--motion-fast); }
@@ -336,7 +336,7 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 @media (forced-colors: active) { .activity-shimmer { background: none; color: CanvasText; } }
 @media (prefers-color-scheme: dark) {
   :root { --text: #e8e8e8; --surface: #202020; --sidebar: #191919; --muted: #a0a0a0; --hover: #303030; --active: #333; --border: #3b3b3b; --bubble: #2c2c2c; --code: #252525; --button: #ededed; --button-text: #202020; --error: #e68484; }
-  :root { --activity-text: #aaa; }
+  :root { --activity-text: #aaa; --user-bubble: #303030; --user-text: #eee; }
   .markdown [data-streamdown="code-block-body"] span[style] { color: var(--shiki-dark, inherit) !important; background-color: transparent !important; }
 }
 @media (max-width: 760px) {

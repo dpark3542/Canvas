@@ -233,6 +233,12 @@ export class FakeCodex implements CodexRpc {
     this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
     this.emitUser(thread, turn, input, clientId);
     const prompt = inputText(input);
+    if (prompt.includes('test typed skill')) {
+      const skill = input.find(item => (item as Item).type === 'skill') as Item | undefined;
+      this.answer(thread, turn, skill?.name === 'imagegen' && skill.path === thread.cwd + '/.agents/skills/imagegen/SKILL.md'
+        ? 'Native typed skill received.' : 'Missing typed skill.');
+      return;
+    }
     if (prompt.includes('test inline capabilities')) {
       const skill = input.find(item => (item as Item).type === 'skill') as Item | undefined;
       const plugin = input.find(item => (item as Item).type === 'mention') as Item | undefined;
