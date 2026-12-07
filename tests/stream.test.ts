@@ -32,6 +32,16 @@ test('streaming text, thinking and tool arguments are replaced by authoritative 
   assert(transcript.busy);
   apply({ type: 'agent_settled', aborted: false }); assert(!transcript.busy);
 });
+test('late assistant updates target their original message even with identical timestamps', () => {
+  const first: Assistant = { ...assistant, entryId: 'first', content: [{ type: 'text', text: 'First' }] };
+  const second: Assistant = { ...assistant, entryId: 'second', content: [{ type: 'text', text: 'Second' }] };
+  const user = { role: 'user' as const, timestamp: 1, content: 'Steer here' };
+  const initial = emptyTranscript([first, user, second]);
+  const updated = reduceTranscript(initial, { type: 'message_update', assistantId: 'first', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' finished' } });
+  const final: Assistant = { ...first, stopReason: 'stop', content: [{ type: 'text', text: 'First finished' }] };
+  assert.deepEqual(updated.messages, [{ ...final, stopReason: 'pending', usage: undefined }, user, second]);
+  assert.deepEqual(reduceTranscript(updated, { type: 'message_end', message: final }).messages, [final, user, second]);
+});
 test('native queue updates retain pending follow-up text until Codex clears it', () => {
   let transcript = emptyTranscript();
   transcript = reduceTranscript(transcript, { type: 'queue_update', steering: ['Steer here'], followUp: [{ id: 'queued-1', text: 'Then continue' }] });

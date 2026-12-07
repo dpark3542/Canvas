@@ -178,7 +178,16 @@ export class FakeCodex implements CodexRpc {
         thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
         const input = Array.isArray(params.input) ? copy(params.input) : [];
         const clientId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client');
-        setTimeout(() => this.begin(thread, turn, input, clientId), 0);
+        if (thread.model === 'fixture-text' && inputText(input) === 'reply-before-echo') {
+          this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
+          // The reply can start streaming before the RPC response or user echo.
+          this.emitAgent(thread, turn, 'Reply after model switch.');
+          setTimeout(() => {
+            this.emitUser(thread, turn, input, clientId);
+            turn.items.unshift(turn.items.pop()!); // Native history retains the user item first.
+            this.finish(thread, turn, 'completed');
+          }, 0);
+        } else setTimeout(() => this.begin(thread, turn, input, clientId), 0);
         return { turn: copy(turn) } as T;
       }
       case 'turn/steer': {
@@ -187,7 +196,12 @@ export class FakeCodex implements CodexRpc {
         if (!turn) throw new Error('Expected active test turn.');
         const input = Array.isArray(params.input) ? copy(params.input) : [];
         const clientId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client');
-        setTimeout(() => this.emitUser(thread, turn, input, clientId), 0);
+        if (inputText(input) === 'steer to a separate reply') {
+          const position = turn.items.length;
+          this.emitAgent(thread, turn, 'Reply to the steering message.');
+          this.emitUser(thread, turn, input, clientId);
+          turn.items.splice(position, 0, turn.items.pop()!);
+        } else setTimeout(() => this.emitUser(thread, turn, input, clientId), 0);
         return { turnId: turn.id } as T;
       }
       case 'turn/interrupt': {
@@ -258,6 +272,10 @@ export class FakeCodex implements CodexRpc {
     this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
   }
   private answer(thread: Thread, turn: Turn, answer: string) {
+    this.emitAgent(thread, turn, answer);
+    this.finish(thread, turn, 'completed');
+  }
+  private emitAgent(thread: Thread, turn: Turn, answer: string) {
     if (turn.status !== 'inProgress') return;
     const item: Item = { type: 'agentMessage', id: this.id('message'), text: '' };
     turn.items.push(item); const now = this.now();
@@ -265,7 +283,6 @@ export class FakeCodex implements CodexRpc {
     this.emit('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: item.id, delta: answer.slice(0, Math.max(1, Math.ceil(answer.length / 2))) });
     item.text = answer; item.completedAtMs = this.now();
     this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
-    this.finish(thread, turn, 'completed');
   }
   private finish(thread: Thread, turn: Turn, status: 'completed' | 'interrupted' | 'failed') {
     if (turn.status !== 'inProgress') return;

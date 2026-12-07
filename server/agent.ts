@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
   annotatedPrompt, emptyTranscript, reduceTranscript, visibleMessages,
-  type Assistant, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
+  type Assistant, type AssistantMessageEvent, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
   type Model, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
@@ -25,7 +25,7 @@ type NativeTurn = Native & { id: string; status?: string; error?: unknown; start
 type NativeModel = Native & { id: string; model?: string; displayName?: string; inputModalities?: unknown[]; supportedReasoningEfforts?: unknown[]; defaultReasoningEffort?: unknown };
 type QueuedSubmission = Native & { id: string; input: unknown[]; clientUserMessageId?: string };
 
-type LocalAssistant = { message: Assistant; blocks: Map<string, number>; textBlocks: Map<string, number>; thinkingBlocks: Map<string, number> };
+type LocalAssistant = { message: Assistant; sealed?: boolean; blocks: Map<string, number>; textBlocks: Map<string, number>; thinkingBlocks: Map<string, number> };
 type LocalUser = { message: UserMessage; edited?: boolean; displayed: boolean };
 type Run = {
   thread: NativeThread;
@@ -41,7 +41,9 @@ type Run = {
   name?: string;
   activeTurnId?: string;
   activeTurns: Set<string>;
-  assistants: Map<string, LocalAssistant>;
+  assistants: Map<string, LocalAssistant[]>;
+  assistantItems: Map<string, LocalAssistant>;
+  submittingPromptEvents?: CodexNotification[];
   itemTurns: Map<string, string>;
   itemTimes: Map<string, number>;
   seenItems: Set<string>;
@@ -165,7 +167,7 @@ export class Agent {
     for (const run of this.runs.values()) {
       if (run.disposed || !run.view.transcript.busy) continue;
       let endedAssistant = false;
-      for (const assistant of run.assistants.values()) {
+      for (const assistant of [...run.assistants.values()].flat()) {
         if (assistant.message.stopReason !== 'pending') continue;
         assistant.message.stopReason = 'error';
         assistant.message.errorMessage = error.message;
@@ -296,7 +298,7 @@ export class Agent {
     const name = text(thread.name);
     return {
       thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), disposed: false, hydrating: true, deferred: [],
-      modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), assistants: new Map(), itemTurns: new Map(),
+      modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), assistants: new Map(), assistantItems: new Map(), itemTurns: new Map(),
       itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], restoring: new Set(), queueVersion: 0, goalVersion: 0,
       awaitingQueuedTurn: false, preventQueueStart: false, settling: false,
     };
@@ -361,65 +363,54 @@ export class Agent {
     return { entries, turns };
   }
 
-  private assistantForHistory(run: Run, messages: Message[], turnId: string, timestamp: number): LocalAssistant {
-    const existing = run.assistants.get(turnId);
-    if (existing) return existing;
-    const message: Assistant = { role: 'assistant', content: [], timestamp, stopReason: 'pending' };
-    const assistant: LocalAssistant = { message, blocks: new Map(), textBlocks: new Map(), thinkingBlocks: new Map() };
-    run.assistants.set(turnId, assistant);
-    messages.push(message);
-    return assistant;
-  }
   private async transcriptFromHistory(run: Run, entries: NativeEntry[], turns: NativeTurn[]): Promise<Transcript> {
     const messages: Message[] = [];
     const tools: Record<string, ToolExecution> = {};
-    const turnStates = new Map(turns.map(turn => [turn.id, turn]));
-    for (const entry of entries) {
-      const { item, turnId } = entry;
-      const timestamp = entry.startedAtMs ?? itemTime(item);
-      run.itemTurns.set(item.id, turnId); run.itemTimes.set(item.id, timestamp); run.seenItems.add(item.id);
-      if (item.type === 'userMessage') {
-        messages.push(await this.userFromItem(run, item, timestamp));
-        continue;
+    let index = 0;
+    for (const turn of turns) {
+      while (entries[index]?.turnId === turn.id) {
+        const { item, turnId, startedAtMs: start, completedAtMs: end } = entries[index++];
+        const timestamp = start ?? itemTime(item);
+        run.itemTurns.set(item.id, turnId); run.itemTimes.set(item.id, timestamp); run.seenItems.add(item.id);
+        if (item.type === 'userMessage') {
+          this.sealAssistant(run, turnId);
+          messages.push(await this.userFromItem(run, item, timestamp));
+          continue;
+        }
+        if (item.type === 'contextCompaction') {
+          messages.push({ role: 'compactionSummary', summary: 'Context compacted by Codex.', timestamp, entryId: item.id });
+          continue;
+        }
+        if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
+          const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
+          const thinking = item.type === 'reasoning' ? [...array(item.summary), ...array(item.content)].filter((value): value is string => typeof value === 'string').join('\n\n') : text(item.text) ?? safeJson(item.fragments ?? item);
+          assistant.thinkingBlocks.set(item.id, assistant.message.content.length);
+          assistant.message.content.push({ type: 'thinking', thinking });
+          continue;
+        }
+        if (item.type === 'agentMessage') {
+          const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
+          assistant.textBlocks.set(item.id, assistant.message.content.length);
+          assistant.message.content.push({ type: 'text', text: text(item.text) ?? '' });
+          continue;
+        }
+        const tool = this.toolShape(item);
+        if (tool) {
+          const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
+          const index = assistant.message.content.length;
+          assistant.blocks.set(item.id, index);
+          assistant.message.content.push({ type: 'toolCall', id: item.id, name: tool.name, arguments: tool.args });
+          run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
+          const startedAtMs = start ?? number(item.startedAtMs);
+          const completedAtMs = end ?? number(item.completedAtMs);
+          tools[item.id] = {
+            toolName: tool.name, args: tool.args, running: false, result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
+            ...(startedAtMs !== undefined ? { startedAtMs } : {}), ...(completedAtMs !== undefined ? { completedAtMs } : {}),
+          };
+          continue;
+        }
       }
-      if (item.type === 'contextCompaction') {
-        messages.push({ role: 'compactionSummary', summary: 'Context compacted by Codex.', timestamp, entryId: item.id });
-        continue;
-      }
-      if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
-        const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
-        const thinking = item.type === 'reasoning' ? [...array(item.summary), ...array(item.content)].filter((value): value is string => typeof value === 'string').join('\n\n') : text(item.text) ?? safeJson(item.fragments ?? item);
-        assistant.thinkingBlocks.set(item.id, assistant.message.content.length);
-        assistant.message.content.push({ type: 'thinking', thinking });
-        continue;
-      }
-      if (item.type === 'agentMessage') {
-        const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
-        assistant.textBlocks.set(item.id, assistant.message.content.length);
-        assistant.message.content.push({ type: 'text', text: text(item.text) ?? '' });
-        continue;
-      }
-      const tool = this.toolShape(item);
-      if (tool) {
-        const assistant = this.assistantForHistory(run, messages, turnId, timestamp);
-        const index = assistant.message.content.length;
-        assistant.blocks.set(item.id, index);
-        assistant.message.content.push({ type: 'toolCall', id: item.id, name: tool.name, arguments: tool.args });
-        run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
-        const startedAtMs = entry.startedAtMs ?? number(item.startedAtMs);
-        const completedAtMs = entry.completedAtMs ?? number(item.completedAtMs);
-        tools[item.id] = {
-          toolName: tool.name, args: tool.args, running: false, result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
-          ...(startedAtMs !== undefined ? { startedAtMs } : {}), ...(completedAtMs !== undefined ? { completedAtMs } : {}),
-        };
-        continue;
-      }
-    }
-    for (const [turnId, assistant] of run.assistants) {
-      const turn = turnStates.get(turnId);
-      assistant.message.stopReason = statusStop(turn?.status);
-      if (assistant.message.stopReason === 'error') assistant.message.errorMessage = this.turnError(turn);
-      if (assistant.message.stopReason === 'aborted') assistant.message.errorMessage = this.turnError(turn);
+      this.finishAssistants(run, turn, messages);
     }
     return { messages, tools, argumentText: {}, queued: { steering: [], followUp: [] }, busy: false, activity: '' };
   }
@@ -613,10 +604,11 @@ export class Agent {
     const content: UserMessage['content'] = images.display.length ? display : message;
     return { input, message: { role: 'user', content, timestamp: Date.now(), ...(annotations?.length ? { annotations } : {}) } };
   }
-  private showLocalUser(run: Run, clientId: string) {
+  private showLocalUser(run: Run, clientId: string, turnId?: string) {
     const local = run.localUsers.get(clientId);
     if (!local || local.displayed) return;
     local.displayed = true;
+    if (turnId) this.sealAssistant(run, turnId);
     this.dispatch(run, { type: 'message_start', message: local.message });
     this.dispatch(run, { type: 'message_end', message: local.message });
   }
@@ -640,19 +632,28 @@ export class Agent {
         await this.refreshQueue(run);
         return { disposition: 'followUp' };
       }
-      if (busy) {
-        if (!run.activeTurnId) throw new Conflict('Codex has not reported the active turn yet. Try again in a moment.');
-        const response = await this.codex.request<{ turnId?: string }>('turn/steer', { threadId: run.thread.id, expectedTurnId: run.activeTurnId, input: value.input, clientUserMessageId });
-        run.activeTurnId = response.turnId ?? run.activeTurnId;
-        this.showLocalUser(run, clientUserMessageId);
-        return { disposition: 'steered' };
+      // Codex can emit items before acknowledging a start or a steer. Place
+      // the accepted prompt first, then replay those events in native order.
+      const deferred: CodexNotification[] = [];
+      run.submittingPromptEvents = deferred;
+      try {
+        if (busy) {
+          if (!run.activeTurnId) throw new Conflict('Codex has not reported the active turn yet. Try again in a moment.');
+          const response = await this.codex.request<{ turnId?: string }>('turn/steer', { threadId: run.thread.id, expectedTurnId: run.activeTurnId, input: value.input, clientUserMessageId });
+          run.activeTurnId = response.turnId ?? run.activeTurnId;
+          this.showLocalUser(run, clientUserMessageId, run.activeTurnId);
+          return { disposition: 'steered' };
+        }
+        const response = await this.codex.request<{ turn?: unknown }>('turn/start', { threadId: run.thread.id, input: value.input, clientUserMessageId });
+        const turn = nativeTurn(response.turn);
+        if (turn) { run.activeTurnId = turn.id; run.activeTurns.add(turn.id); }
+        if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
+        this.showLocalUser(run, clientUserMessageId, turn?.id);
+        return { disposition: 'sent' };
+      } finally {
+        run.submittingPromptEvents = undefined;
+        for (const notification of deferred) this.handleNotification(run, notification);
       }
-      const response = await this.codex.request<{ turn?: unknown }>('turn/start', { threadId: run.thread.id, input: value.input, clientUserMessageId });
-      const turn = nativeTurn(response.turn);
-      if (turn) { run.activeTurnId = turn.id; run.activeTurns.add(turn.id); }
-      if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
-      this.showLocalUser(run, clientUserMessageId);
-      return { disposition: 'sent' };
     } finally {
       this.submitting.delete(run);
     }
@@ -950,6 +951,7 @@ export class Agent {
       return;
     }
     if (run.hydrating) { run.deferred.push(notification); return; }
+    if (run.submittingPromptEvents) { run.submittingPromptEvents.push(notification); return; }
     this.handleNotification(run, notification);
   }
   private handleNotification(run: Run, notification: CodexNotification) {
@@ -1008,14 +1010,45 @@ export class Agent {
     }
   }
   private turnId(params: Native) { return text(params.turnId) ?? nativeTurn(params.turn)?.id; }
-  private assistant(run: Run, turnId: string, timestamp = Date.now()): LocalAssistant {
-    const existing = run.assistants.get(turnId);
-    if (existing) return existing;
-    const message: Assistant = { role: 'assistant', content: [], timestamp, stopReason: 'pending' };
-    const local: LocalAssistant = { message, blocks: new Map(), textBlocks: new Map(), thinkingBlocks: new Map() };
-    run.assistants.set(turnId, local);
-    this.dispatch(run, { type: 'message_start', message });
-    return local;
+  private sealAssistant(run: Run, turnId: string) {
+    const previous = run.assistants.get(turnId)?.at(-1);
+    if (previous) previous.sealed = true;
+  }
+  private assistant(run: Run, turnId: string, timestamp = Date.now(), itemId?: string, history?: Message[]): LocalAssistant {
+    const known = itemId ? run.assistantItems.get(itemId) : undefined;
+    if (known) return known;
+    const segments = run.assistants.get(turnId) ?? [];
+    let segment = segments.at(-1);
+    if (!segment || segment.sealed) {
+      const message: Assistant = { role: 'assistant', content: [], entryId: `assistant:${turnId}:${segments.length}`, timestamp, stopReason: 'pending' };
+      segment = { message, blocks: new Map(), textBlocks: new Map(), thinkingBlocks: new Map() };
+      segments.push(segment);
+      run.assistants.set(turnId, segments);
+      if (history) history.push(message);
+      else this.dispatch(run, { type: 'message_start', message });
+    }
+    if (itemId) run.assistantItems.set(itemId, segment);
+    return segment;
+  }
+  private updateAssistant(run: Run, assistant: LocalAssistant, assistantMessageEvent: AssistantMessageEvent) {
+    this.dispatch(run, { type: 'message_update', assistantId: assistant.message.entryId, assistantMessageEvent });
+  }
+  private finishAssistants(run: Run, turn: NativeTurn, history?: Message[]) {
+    const stopReason = statusStop(turn.status);
+    const last = run.assistants.get(turn.id)?.at(-1);
+    // A failed turn may have no assistant item after its latest user message.
+    if (stopReason === 'error' && (!last || last.sealed)) {
+      const endedAt = number(turn.completedAt) ?? number(turn.startedAt);
+      this.assistant(run, turn.id, endedAt === undefined ? Date.now() : endedAt * 1000, undefined, history);
+    }
+    const segments = run.assistants.get(turn.id) ?? [];
+    for (const [index, assistant] of segments.entries()) {
+      // Earlier segments can still receive their own late item updates while
+      // the turn is active. Only the final segment owns the terminal status.
+      assistant.message.stopReason = index === segments.length - 1 ? stopReason : stopReason === 'pending' ? 'pending' : 'stop';
+      if (assistant.message.stopReason === 'error' || assistant.message.stopReason === 'aborted') assistant.message.errorMessage = this.turnError(turn);
+      if (!history) this.dispatch(run, { type: 'message_end', message: assistant.message });
+    }
   }
   private itemStarted(run: Run, params: Native) {
     const item = nativeItem(params.item), turnId = this.turnId(params);
@@ -1029,40 +1062,43 @@ export class Agent {
       if (local) {
         const message = { ...local.message, entryId: item.id, ...(local.edited ? { edited: true } : {}) };
         if (local.displayed) this.dispatch(run, { type: 'message_end', message });
-        else { local.displayed = true; this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message }); }
+        else { this.sealAssistant(run, turnId); local.displayed = true; this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message }); }
       } else {
         const display = this.displayInputs(array(item.content));
         const message = this.projectUser(display, run.itemTimes.get(item.id) ?? Date.now(), item.id);
+        this.sealAssistant(run, turnId);
         this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message });
       }
       return;
     }
     if (item.type === 'contextCompaction') { this.dispatch(run, { type: 'compaction_start' }); return; }
     if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
-      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
+      if (assistant.thinkingBlocks.has(item.id)) return;
       const index = assistant.message.content.length;
       assistant.thinkingBlocks.set(item.id, index);
       assistant.message.content.push({ type: 'thinking', thinking: '' });
-      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: index } });
+      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index });
       return;
     }
     if (item.type === 'agentMessage') {
-      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
+      if (assistant.textBlocks.has(item.id)) return;
       const index = assistant.message.content.length;
       assistant.textBlocks.set(item.id, index);
       assistant.message.content.push({ type: 'text', text: '' });
-      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: index } });
+      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index });
       return;
     }
     const tool = this.toolShape(item);
     if (!tool) return;
-    const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+    const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
     const index = assistant.message.content.length;
     const call: ToolCallBlock = { type: 'toolCall', id: item.id, name: tool.name, arguments: tool.args };
     assistant.blocks.set(item.id, index); assistant.message.content.push(call);
     run.toolsByItem.set(item.id, { name: tool.name, args: tool.args, turnId });
-    this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_start', contentIndex: index, id: item.id, toolName: tool.name } });
-    this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'toolcall_end', contentIndex: index, toolCall: call } });
+    this.updateAssistant(run, assistant, { type: 'toolcall_start', contentIndex: index, id: item.id, toolName: tool.name });
+    this.updateAssistant(run, assistant, { type: 'toolcall_end', contentIndex: index, toolCall: call });
     this.dispatch(run, { type: 'tool_execution_start', toolCallId: item.id, toolName: tool.name, args: tool.args, ...(startedAtMs !== undefined ? { startedAtMs } : {}) });
   }
   private itemCompleted(run: Run, params: Native) {
@@ -1075,19 +1111,19 @@ export class Agent {
       return;
     }
     if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
-      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
       const index = assistant.thinkingBlocks.get(item.id) ?? 0;
       const content = item.type === 'reasoning' ? [...array(item.summary), ...array(item.content)].filter((value): value is string => typeof value === 'string').join('\n\n') : text(item.text) ?? safeJson(item.fragments ?? item);
       assistant.message.content[index] = { type: 'thinking', thinking: content };
-      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'thinking_end', contentIndex: index, content } });
+      this.updateAssistant(run, assistant, { type: 'thinking_end', contentIndex: index, content });
       return;
     }
     if (item.type === 'agentMessage') {
-      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id));
+      const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
       const index = assistant.textBlocks.get(item.id) ?? 0;
       const content = text(item.text) ?? '';
       assistant.message.content[index] = { type: 'text', text: content };
-      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: index, content } });
+      this.updateAssistant(run, assistant, { type: 'text_end', contentIndex: index, content });
       return;
     }
     const tool = this.toolShape(item);
@@ -1103,28 +1139,28 @@ export class Agent {
   private agentDelta(run: Run, params: Native) {
     const turnId = this.turnId(params), itemId = text(params.itemId), delta = text(params.delta);
     if (!turnId || !itemId || delta === undefined) return;
-    const assistant = this.assistant(run, turnId);
+    const assistant = this.assistant(run, turnId, undefined, itemId);
     let index = assistant.textBlocks.get(itemId);
     if (index === undefined) {
       index = assistant.message.content.length; assistant.textBlocks.set(itemId, index); assistant.message.content.push({ type: 'text', text: '' });
-      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'text_start', contentIndex: index } });
+      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index });
     }
     const old = assistant.message.content[index];
     assistant.message.content[index] = { type: 'text', text: (old?.type === 'text' ? old.text : '') + delta };
-    this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: index, delta } });
+    this.updateAssistant(run, assistant, { type: 'text_delta', contentIndex: index, delta });
   }
   private reasoningDelta(run: Run, params: Native) {
     const turnId = this.turnId(params), itemId = text(params.itemId), delta = text(params.delta);
     if (!turnId || !itemId || delta === undefined) return;
-    const assistant = this.assistant(run, turnId);
+    const assistant = this.assistant(run, turnId, undefined, itemId);
     let index = assistant.thinkingBlocks.get(itemId);
     if (index === undefined) {
       index = assistant.message.content.length; assistant.thinkingBlocks.set(itemId, index); assistant.message.content.push({ type: 'thinking', thinking: '' });
-      this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'thinking_start', contentIndex: index } });
+      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index });
     }
     const old = assistant.message.content[index];
     assistant.message.content[index] = { type: 'thinking', thinking: (old?.type === 'thinking' ? old.thinking : '') + delta };
-    this.dispatch(run, { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', contentIndex: index, delta } });
+    this.updateAssistant(run, assistant, { type: 'thinking_delta', contentIndex: index, delta });
   }
   private toolDelta(run: Run, params: Native) {
     const itemId = text(params.itemId), delta = text(params.delta) ?? text(params.message);
@@ -1150,16 +1186,7 @@ export class Agent {
     if (!turn) return;
     run.activeTurns.delete(turn.id);
     if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
-    const stopReason = statusStop(turn.status);
-    // A turn can fail before Codex starts any assistant item. Keep its
-    // error visible in the transcript rather than silently returning to idle.
-    const assistant = run.assistants.get(turn.id) ?? (stopReason === 'error' ? this.assistant(run, turn.id) : undefined);
-    if (assistant) {
-      assistant.message.stopReason = stopReason;
-      const error = this.turnError(turn);
-      if (error) assistant.message.errorMessage = error;
-      this.dispatch(run, { type: 'message_end', message: assistant.message });
-    }
+    this.finishAssistants(run, turn);
     if (!run.activeTurns.size) void this.continueOrSettle(run, turn.status === 'interrupted');
   }
   private settle(run: Run, aborted = false) {

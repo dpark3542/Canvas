@@ -33,7 +33,7 @@ export type CanvasAgentEvent =
   | { type: 'queue_update'; steering: string[]; followUp: QueuedFollowUp[] }
   | { type: 'message_start'; message: Message }
   | { type: 'message_end'; message: Message }
-  | { type: 'message_update'; usage?: unknown; assistantMessageEvent: AssistantMessageEvent }
+  | { type: 'message_update'; assistantId?: string; usage?: unknown; assistantMessageEvent: AssistantMessageEvent }
   | { type: 'tool_execution_start'; toolCallId: string; toolName: string; args: unknown; parentToolCallId?: string; startedAtMs?: number }
   | { type: 'tool_execution_update'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; partialResult: Pick<ToolResult, 'content' | 'details'> }
   | { type: 'tool_execution_end'; toolCallId: string; toolName: string; args?: unknown; parentToolCallId?: string; result: Pick<ToolResult, 'content' | 'details'>; isError: boolean; durationMs?: number; completedAtMs?: number }
@@ -169,7 +169,8 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
     case 'message_start': return { ...value, messages: [...value.messages, event.message] };
     case 'message_end': {
       const messages = [...value.messages];
-      const index = messages.findLastIndex(message => message.role === event.message.role && message.timestamp === event.message.timestamp &&
+      const index = messages.findLastIndex(message => message.role === event.message.role &&
+        (message.role === 'assistant' && event.message.entryId ? message.entryId === event.message.entryId : message.timestamp === event.message.timestamp) &&
         (message.role !== 'toolResult' || (event.message.role === 'toolResult' && message.toolCallId === event.message.toolCallId)));
       const previous = index < 0 ? undefined : messages[index];
       if (index < 0) messages.push(event.message);
@@ -189,7 +190,8 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
       return next;
     }
     case 'message_update': {
-      const index = value.messages.findLastIndex(message => message.role === 'assistant' && message.stopReason === 'pending');
+      const index = value.messages.findLastIndex(message => message.role === 'assistant' &&
+        (event.assistantId ? message.entryId === event.assistantId : message.stopReason === 'pending'));
       if (index < 0) return value;
       const message = value.messages[index] as Assistant;
       const content = [...message.content];
