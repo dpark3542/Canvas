@@ -11,9 +11,6 @@ export function folderAncestors(groups: Folder[], id: string): string[] {
   }
   return ancestors;
 }
-export function folderLabel(groups: Folder[], id: string): string {
-  return [...folderAncestors(groups, id).reverse(), id].map(key => groups.find(f => f.id === key)?.name ?? '').filter(Boolean).join(' / ');
-}
 export function orderedFolders(groups: Folder[], parentId?: string): Folder[] {
   return folderChildren(groups, parentId).flatMap(f => [f, ...orderedFolders(groups, f.id)]);
 }

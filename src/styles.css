@@ -304,7 +304,6 @@ dialog::backdrop { background: #0004; }
 .dialog-header > button { display: grid; place-items: center; padding: 4px; color: var(--muted); }
 dialog p { font-size: 13px; line-height: 1.65; }
 dialog label { display: block; font-size: 13px; color: var(--muted); }
-.dialog-field { margin-top: 14px; }
 dialog :is(input, select, textarea) { display: block; width: 100%; padding: 10px 11px; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 14px; }
 dialog textarea { resize: vertical; line-height: 1.6; }
 .dialog-help { color: var(--muted); font-size: 12px; }

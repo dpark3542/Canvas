@@ -4,4 +4,6 @@
 - Canvas is an interaction layer for Codex app-server, not a new agent harness. Delegate agent behavior and native session storage to Codex.
 - Prefer native browser/Node APIs and simple, focused changes. No database, state library, component framework, or speculative abstractions.
 - Keep the UI close to Codex: quiet sidebar, readable conversation, rounded composer. Do not add unrelated panels.
+- Drag and drop is king in the sidebar: moving chats between folders, nesting folders, and moving folders to the top level are drag-and-drop actions. New folders start at the top level; renaming only changes the name. Do not add move menus, destination dropdowns, or parent pickers.
+- Keep changes within the requested scope. Do not add unsolicited features, UI controls, or alternative workflows.
 - Run `npm run check`, `npm test`, and `npm run build`. Browser tests use `npm run test:browser` (install the browser locally with `npm run test:browser:install`).

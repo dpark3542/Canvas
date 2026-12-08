@@ -1,7 +1,7 @@
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { emptyTranscript, reduceTranscript, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
-import { folderAncestors, relocateFolder, removeFolder, UNSORTED } from '../folders.ts';
+import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
 import { RightPane } from './RightPane.tsx';
@@ -347,15 +347,13 @@ export function App() {
     {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
     {modal?.kind === 'new' && <TextDialog title="New chat" label="Working directory" initial={view.cwd || boot?.cwd || ''} submitLabel="Create chat" onClose={() => setModal(undefined)} onSubmit={cwd => transact(async () => { await api('/api/new', { cwd }); if (narrow) setMobileSidebarOpen(false); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
-    {modal?.kind === 'folder' && metadata && <FolderDialog groups={metadata.groups} folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async (name, parentId) => {
+    {modal?.kind === 'folder' && metadata && <FolderDialog folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async name => {
       const folder = modal.folder;
       if (!folder) {
         await api('/api/ui', { ...metadata, groups: [...metadata.groups, { id: crypto.randomUUID(), name, collapsed: false }] });
         return;
       }
-      const groups = (folder.parentId === parentId ? metadata.groups : relocateFolder(metadata.groups, folder.id, parentId)).map(f => f.id === folder.id ? { ...f, name } : f);
-      const ancestors = new Set(parentId ? [parentId, ...folderAncestors(groups, parentId)] : []);
-      await api('/api/ui', { ...metadata, groups: groups.map(f => ancestors.has(f.id) ? { ...f, collapsed: false } : f) });
+      await api('/api/ui', { ...metadata, groups: metadata.groups.map(f => f.id === folder.id ? { ...f, name } : f) });
     }} />}
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
   </div>;

@@ -12,7 +12,7 @@ test('creates folders at the top level and lets users drag them into a parent', 
     async function createFolder(name: string) {
       await page.getByRole('button', { name: 'New folder', exact: true }).click();
       const dialog = page.getByRole('dialog', { name: 'New folder' });
-      await expect(dialog.getByLabel('Parent folder')).toHaveCount(0);
+      await expect(dialog.getByRole('combobox')).toHaveCount(0);
       await dialog.getByRole('textbox', { name: 'Folder name' }).fill(name);
       await dialog.getByRole('button', { name: 'Save', exact: true }).click();
       await expect(dialog).toHaveCount(0);
@@ -60,6 +60,17 @@ test('creates folders at the top level and lets users drag them into a parent', 
     await child.getByLabel('Options for folder Notes').click();
     await expect(child.getByRole('button', { name: 'Rename', exact: true })).toBeVisible();
     await expect(child.getByRole('button', { name: /^Move to top/ })).toHaveCount(0);
+    await child.getByRole('button', { name: 'Rename', exact: true }).click();
+    const rename = page.getByRole('dialog', { name: 'Rename folder' });
+    const name = rename.getByRole('textbox', { name: 'Folder name' });
+    await expect(name).toBeFocused();
+    await expect(rename.getByRole('combobox')).toHaveCount(0);
+    await name.fill('Renamed notes');
+    await rename.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(rename).toHaveCount(0);
+    await expect(parent.getByRole('region', { name: 'Folder Renamed notes' })).toBeVisible();
+    await page.reload();
+    await expect(parent.getByRole('region', { name: 'Folder Renamed notes' })).toBeVisible();
   } finally {
     await app.close();
     await fixture.close();

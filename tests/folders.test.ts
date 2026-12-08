@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { UNSORTED, dropFolder, folderAncestors, folderLabel, orderedFolders, relocateFolder, removeFolder } from '../folders.ts';
+import { UNSORTED, dropFolder, folderAncestors, orderedFolders, relocateFolder, removeFolder } from '../folders.ts';
 import { MetadataStore, validatePreferences } from '../server/sessions.ts';
 import type { Folder } from '../shared.ts';
 const preferences = { groups: [] as Folder[], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false };
@@ -14,7 +14,6 @@ test('folder reordering, nesting, top-level moves and removal retain descendants
   const nested = dropFolder(groups, 'b', 'c', 'inside');
   assert.equal(nested.find(f => f.id === 'b')!.parentId, 'c');
   assert.deepEqual(folderAncestors(nested, 'b'), ['c', 'a']);
-  assert.equal(folderLabel(nested, 'b'), 'A / C / B');
   assert.equal(dropFolder(nested, 'a', 'b', 'inside'), nested, 'A parent cannot move into its descendant.');
   assert.equal(dropFolder(nested, 'a', 'a', 'before'), nested);
   assert.equal(relocateFolder(nested, 'a', 'unknown'), nested);
