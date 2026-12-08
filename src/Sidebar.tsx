@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react';
 import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
-import { UNSORTED, dropFolder, folderAncestors, folderChildren, folderLabel, orderedFolders, relocateFolder } from '../folders.ts';
+import { UNSORTED, dropFolder, folderAncestors, folderChildren, relocateFolder } from '../folders.ts';
 import { Icon } from './Icon.tsx';
 import { shortcuts } from './shortcuts.ts';
 
@@ -30,8 +30,6 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
   const [draggedFolder, setDraggedFolder] = useState<string>();
   const [dropTarget, setDropTarget] = useState<string>();
   const [rootTarget, setRootTarget] = useState(false);
-  const [openSessionMenu, setOpenSessionMenu] = useState<string>();
-  const folderChoices = openSessionMenu ? orderedFolders(metadata.groups).map(folder => ({ id: folder.id, label: folderLabel(metadata.groups, folder.id) })) : [];
   const [folderTarget, setFolderTarget] = useState<{ id: string; position: 'before' | 'inside' | 'after' }>();
   useEffect(() => {
     const close = (event: Event) => {
@@ -46,9 +44,6 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
     document.addEventListener('pointerdown', close); document.addEventListener('keydown', close);
     return () => { document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', close); };
   }, []);
-  useEffect(() => {
-    if (openSessionMenu) for (const menu of sidebar.current?.querySelectorAll<HTMLDetailsElement>('.row-menu[open]') ?? []) positionMenu(menu);
-  }, [openSessionMenu]);
   function closeMenus() { for (const menu of sidebar.current?.querySelectorAll('details[open]') ?? []) menu.removeAttribute('open'); }
   function endDrag() { setDragged(undefined); setDraggedFolder(undefined); setDropTarget(undefined); setFolderTarget(undefined); setRootTarget(false); }
   function topFolder(id: string) {
@@ -102,18 +97,10 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
         <span className={`session-indicator indicator-${status}`} role="img" aria-label={statusLabel} title={status === 'read' ? 'Caught up' : statusLabel}><Icon name={status === 'read' ? 'check' : status === 'unread' ? 'dot' : 'spinner'} size={16} /></span>
       </button>
       <span className="drag-handle session-grip" title={`Drag ${title}`} aria-hidden="true" draggable={!pending} onDragStart={event => startDrag(event, 'session', session.path)} onDragEnd={endDrag}><Icon name="grip" size={16} /></span>
-      <details className="row-menu" onToggle={event => {
-        const open = event.currentTarget.open;
-        setOpenSessionMenu(current => open ? session.path : current === session.path ? undefined : current);
-        // The panel is positioned again after its folder picker mounts.
-        positionMenu(event.currentTarget);
-      }}>
+      <details className="row-menu" onToggle={event => positionMenu(event.currentTarget)}>
         <summary aria-label={`Options for ${title}`} title="Session options"><Icon name="more" size={16} /></summary>
         <div className="menu-panel">
           <button onClick={event => { closeMenu(event.currentTarget); onRename(session); }}>Rename</button>
-          {openSessionMenu === session.path && <label>Move to folder<select value={metadata.sessionGroups[session.path] ?? UNSORTED} disabled={pending} onChange={event => {
-            move(session.path, event.currentTarget.value); closeMenu(event.currentTarget);
-          }}>{folderChoices.map(folder => <option key={folder.id} value={folder.id}>{folder.label}</option>)}</select></label>}
           <button disabled={pending || working.has(session.path)} title="Hide this chat in Canvas without deleting it" onClick={event => { closeMenu(event.currentTarget); onArchiveChat(session); }}>Archive chat</button>
           <button className="danger" disabled={pending || working.has(session.path)} title="This may also delete spawned subagent chats" onClick={event => { closeMenu(event.currentTarget); onDeleteChat(session); }}>Delete chat permanently</button>
         </div>

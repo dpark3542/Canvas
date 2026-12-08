@@ -37,6 +37,9 @@ npm run dev
 
 Codex sandbox policy remains Codex-owned. When Codex asks for approval, Canvas shows an inline card with Deny and, when offered, Allow once for the current request. Requested permission grants are limited to the current turn. Canvas never enables session-wide approval and rejects unsupported requests.
 
+## Images in agent replies
+To show a screenshot or plot inline, save it inside the chat’s working directory and reference it in the reply with Markdown, for example `![Build screenshot](./screenshots/build.png)`. PNG, JPEG, GIF, and WebP files up to 12 MiB are supported. Files outside the workspace and remote image embeds aren’t loaded.
+
 ## Goals
 
 Type `/goal <objective>` in the composer to set a native Codex goal, or type `/goal` to open goal controls. The goal card above the composer shows Codex's current status; its menu can edit, pause, resume, or clear the goal. `/goal pause`, `/goal resume`, and `/goal clear` work from the composer too.

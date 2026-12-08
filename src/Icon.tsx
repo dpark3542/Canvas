@@ -28,6 +28,7 @@ const paths = {
   bookmark: 'M7 3h10v18l-5-3-5 3V3Z',
   context: 'M4 5h16M4 12h16M4 19h10',
   code: 'm8 8-4 4 4 4m8-8 4 4-4 4m-2-10-4 16',
+  table: 'M3 4h18v16H3V4Zm0 5h18M3 14h18M10 9v11',
   diagram: 'M5 5h6v5H5V5Zm8 9h6v5h-6v-5ZM8 10v3m0 0h5m0 0v1',
 } as const;
 export function Icon({ name, size = 18, style }: { name: keyof typeof paths; size?: number; style?: CSSProperties }) {

@@ -90,8 +90,6 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .menu-panel { position: fixed; min-width: 200px; max-width: 240px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 24px #00000012; z-index: 50; }
 .menu-panel button.danger { color: var(--error); }
 .menu-panel button { display: block; width: 100%; text-align: left; padding: 8px; }
-.menu-panel label { display: block; padding: 8px; color: var(--muted); font-size: 11px; }
-.menu-panel select { display: block; max-width: 100%; width: 100%; padding: 6px 4px; margin-top: 5px; background: var(--surface); border: 1px solid var(--border); border-radius: 5px; font-size: 12px; }
 .menu-panel p { padding: 4px 8px; margin: 3px 0; overflow-wrap: anywhere; font-size: 10px; line-height: 1.5; color: var(--muted); }
 .folder-menu { top: 3px; }
 @media (any-pointer: coarse) and (any-hover: none) {
@@ -195,7 +193,7 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .queued-message-hint { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .message-actions { position: absolute; left: 0; bottom: -25px; display: flex; height: 24px; margin: 0; opacity: 0; transition: opacity var(--motion-fast); }
 .message-actions button { display: inline-grid; place-items: center; width: 26px; height: 24px; padding: 3px; color: var(--muted); }
-.message:hover > .message-actions, .message:focus-within > .message-actions, .message > .assistant-actions { opacity: 1; }
+.message:hover > .message-actions, .message:focus-within > .message-actions { opacity: 1; }
 .message.user > .message-actions { left: auto; right: 0; bottom: -26px; }
 .message.user { margin: 24px 0 42px auto; max-width: 85%; background: var(--user-bubble); color: var(--user-text); border-radius: 22px; padding: 10px 17px; width: fit-content; }
 .message.user.has-annotations { display: grid; justify-items: end; gap: 7px; background: none; padding: 0; }
@@ -225,9 +223,9 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown :not(pre) > code { background: var(--bubble); border-radius: 4px; padding: 2px 5px; }
 .markdown [data-streamdown="code-block"] { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); }
 .markdown [data-streamdown="mermaid-block"] { position: relative; }
-.code-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
-.code-bookmark:hover { background: var(--surface); color: var(--text); }
-.markdown [data-streamdown="mermaid-block"] > .code-bookmark { top: 3px; right: 3px; }
+.block-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
+.block-bookmark:hover { background: var(--surface); color: var(--text); }
+.markdown [data-streamdown="mermaid-block"] > .block-bookmark { top: 3px; right: 3px; }
 .markdown [data-streamdown="code-block-header"] { padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }
 .markdown [data-streamdown="code-block-body"] { margin: 0; padding: 14px; overflow-x: auto; background: transparent; font-size: 14px; line-height: 1.7; white-space: pre; tab-size: 2; }
 .markdown [data-streamdown="code-block-body"] pre { margin: 0; font-size: inherit; color: var(--sdm-fg, inherit); }
@@ -238,6 +236,7 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown [data-streamdown="mermaid"] { display: flex; justify-content: center; min-height: 40px; }
 .markdown [data-streamdown="mermaid"] svg { max-width: 100%; height: auto; }
 .markdown [data-streamdown="table-wrapper"] { overflow-x: auto; margin: 18px 0; }
+.markdown [data-streamdown="table-wrapper"][data-bookmark-id] { position: relative; padding-top: 32px; }
 .markdown table { width: 100%; border-collapse: collapse; text-align: left; font-size: 16px; }
 .markdown :is(th, td) { border-bottom: 1px solid var(--border); padding: 8px 12px; }
 .markdown .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; margin: 20px 0; }
@@ -394,3 +393,9 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 .goal-menu-items{position:absolute;right:0;bottom:calc(100% + 4px);z-index:4;display:grid;min-width:132px;padding:4px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 5px 18px #0002}
 .goal-menu-items button{padding:7px 9px;border:0;background:none;border-radius:6px;text-align:left;white-space:nowrap}
 .goal-menu-items button:not(:disabled):hover,.goal-menu-items button:focus-visible{background:var(--hover)}
+
+.markdown .embedded-image-block { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }
+.markdown .embedded-image-block[data-bookmark-id] { min-width: 34px; min-height: 34px; }
+.markdown .embedded-image-block[data-bookmark-id] > .image-unavailable { padding-right: 38px; }
+.markdown .embedded-image { display: block; max-width: 100%; max-height: 65vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; }
+.markdown .image-unavailable { color: var(--muted); }

@@ -9,6 +9,7 @@ import { Agent, Conflict } from './agent.ts';
 import { CodexAppServer, type CodexRpc } from './codex.ts';
 import { expandPath, MetadataStore, Sessions, validatePreferences, validateSessionBookmarks, validateSessionContexts } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
+import { workspaceImage } from './images.ts';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
@@ -161,6 +162,15 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         if (path === '/api/bootstrap' && req.method === 'GET') {
           sessions.discoverInBackground();
           return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd });
+        }
+        if (path === '/api/chat-image' && req.method === 'GET') {
+          const session = agent.view.state?.sessionId;
+          if (!session || url.searchParams.get('session') !== session) return json(res, 404, { error: 'Image not available.' });
+          const image = await workspaceImage(agent.view.cwd, url.searchParams.get('path') ?? '', dataDir);
+          if (!image || agent.view.state?.sessionId !== session) return json(res, 404, { error: 'Image not available.' });
+          res.writeHead(200, { 'Content-Type': image.contentType, 'Content-Length': image.bytes.length, 'Cross-Origin-Resource-Policy': 'same-origin' });
+          res.end(image.bytes);
+          return;
         }
         if (path === '/api/capabilities' && req.method === 'GET') return json(res, 200, await listCapabilities(codex, agent.view.cwd || cwd));
         if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }

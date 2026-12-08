@@ -2,7 +2,7 @@ import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import type { ContextItem, Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
+import type { Bookmark, ContextItem, Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
 import { UNSORTED, unsortedFolder } from '../folders.ts';
 import type { CodexRpc } from './codex.ts';
 
@@ -75,10 +75,10 @@ export function validateSessionContexts(value: unknown): Record<string, ContextI
   return result;
 }
 
-export function validateSessionBookmarks(value: unknown): Record<string, { id: string; source: string; kind: 'code' | 'diagram'; label: string; updated: number }[]> {
+export function validateSessionBookmarks(value: unknown): Record<string, Bookmark[]> {
   if (value === undefined) return {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid session bookmarks.');
-  const result: Record<string, { id: string; source: string; kind: 'code' | 'diagram'; label: string; updated: number }[]> = {};
+  const result: Record<string, Bookmark[]> = {};
   let count = 0;
   for (const [path, entries] of Object.entries(value)) {
     if (!path || !Array.isArray(entries) || entries.length > 500) throw new Error('Invalid session bookmarks.');
@@ -87,7 +87,7 @@ export function validateSessionBookmarks(value: unknown): Record<string, { id: s
       const bookmark = entry as { id: unknown; source: unknown; kind: unknown; label: unknown; updated: unknown };
       const updated = bookmark.updated;
       if (typeof bookmark.id !== 'string' || !bookmark.id || bookmark.id.length > 800 || typeof bookmark.source !== 'string' || !bookmark.source || bookmark.source.length > 800 ||
-          (bookmark.kind !== 'code' && bookmark.kind !== 'diagram') || typeof bookmark.label !== 'string' || !bookmark.label.trim() || bookmark.label.length > 300 ||
+          (bookmark.kind !== 'code' && bookmark.kind !== 'diagram' && bookmark.kind !== 'image' && bookmark.kind !== 'table') || typeof bookmark.label !== 'string' || !bookmark.label.trim() || bookmark.label.length > 300 ||
           typeof updated !== 'number' || !Number.isSafeInteger(updated) || updated < 0) throw new Error('Invalid session bookmark.');
       return { id: bookmark.id, source: bookmark.source, kind: bookmark.kind, label: bookmark.label.trim(), updated };
     });

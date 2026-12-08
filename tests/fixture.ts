@@ -25,3 +25,5 @@ export async function createFixture() {
 export function seedHistory(codex: FakeCodex, cwd: string, turns = 80) {
   return codex.seedHistory(cwd, turns);
 }
+
+export const testPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');

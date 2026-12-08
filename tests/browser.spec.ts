@@ -1,7 +1,8 @@
 import { test, expect, type Page } from '@playwright/test';
 import { join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
-import { createFixture } from './fixture.ts';
+import { createFixture, testPng } from './fixture.ts';
 
 let fixture: Awaited<ReturnType<typeof createFixture>>;
 let app: Awaited<ReturnType<typeof createCanvasServer>>;
@@ -176,7 +177,7 @@ test('web links are native anchors and unsupported destinations stay plain text'
   await tab.close();
 });
 
-test('chat rows open without dragging, while a grip or menu can move them', async ({ page }) => {
+test('chat rows open without dragging and can only be moved by the grip', async ({ page }) => {
   const chat = fixture.codex.seedHistory(fixture.cwd, 2);
   await connect(page);
   await page.getByRole('button', { name: 'New folder', exact: true }).click();
@@ -193,6 +194,84 @@ test('chat rows open without dragging, while a grip or menu can move them', asyn
   await row.locator('..').locator('.session-grip').dragTo(folder.getByRole('button', { name: 'Drag destination', exact: true }));
   await expect(folder.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
   await row.locator('..').getByLabel(/Options for/).click();
-  await row.locator('..').getByRole('combobox', { name: 'Move to folder' }).selectOption({ label: 'Unsorted' });
+  await expect(row.locator('..').locator('.menu-panel').getByRole('button')).toHaveText(['Rename', 'Archive chat', 'Delete chat permanently']);
+  await page.keyboard.press('Escape');
+  await row.locator('..').locator('.session-grip').dragTo(unsorted.getByRole('button', { name: 'Unsorted', exact: true }));
   await expect(unsorted.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
+});
+
+test('Codex replies display workspace images inline, including after reload', async ({ page }) => {
+  await writeFile(join(fixture.cwd, 'build preview.png'), testPng);
+  await connect(page);
+  await createChat(page);
+  const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+  await prompt.fill('![Build screenshot](./build%20preview.png)\n\n![Missing screenshot](./missing.png)\n\n![External graphic](https://example.invalid/image.png)');
+  await page.getByRole('button', { name: 'Send prompt' }).click();
+  const assistant = page.getByRole('article', { name: 'Codex message' }).last();
+  const image = assistant.getByRole('img', { name: 'Build screenshot' });
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(1);
+  await expect(assistant.getByText('Missing screenshot', { exact: true })).toBeVisible();
+  await expect(assistant).toContainText('External graphic');
+  await expect(assistant.locator('img')).toHaveCount(1);
+  await expect(page.getByRole('article', { name: 'You message' }).last().locator('img')).toHaveCount(0);
+  await page.reload();
+  await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(1);
+});
+
+test('copy and edit actions share hover and focus visibility', async ({ page }) => {
+  await connect(page);
+  await createChat(page);
+  const input = page.getByRole('textbox', { name: 'Prompt', exact: true });
+  await input.fill('Show message actions');
+  await page.getByRole('button', { name: 'Send prompt' }).click();
+  const user = page.getByRole('article', { name: 'You message' }).last();
+  const assistant = page.getByRole('article', { name: 'Codex message' }).last();
+  const edit = user.getByRole('button', { name: 'Rewrite message' });
+  const copy = assistant.getByRole('button', { name: 'Copy message' });
+  await expect(edit.locator('svg')).toHaveAttribute('width', '18');
+  await input.hover();
+  for (const control of [edit, copy]) await expect(control.locator('..')).toHaveCSS('opacity', '0');
+  for (const [message, control] of [[user, edit], [assistant, copy]]) {
+    await message.hover();
+    await expect(control.locator('..')).toHaveCSS('opacity', '1');
+    await input.hover();
+    await control.focus();
+    await expect(control.locator('..')).toHaveCSS('opacity', '1');
+    await input.focus();
+    await expect(control.locator('..')).toHaveCSS('opacity', '0');
+  }
+});
+
+test('bookmarks images and tables without changing code bookmark IDs', async ({ page }) => {
+  await writeFile(join(fixture.cwd, 'bookmarked.png'), testPng);
+  await connect(page);
+  await createChat(page);
+  const id = app.agent.view.state!.sessionId;
+  await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill([
+    '![Dependency graph](./bookmarked.png)',
+    '| Package | Version |\n| --- | --- |\n| Canvas | 1.2 |',
+    '```js\nconsole.log(42);\n```',
+  ].join('\n\n'));
+  await page.getByRole('button', { name: 'Send prompt' }).click();
+  const reply = page.getByRole('article', { name: 'Codex message' }).last();
+  await expect.poll(() => reply.getByRole('img', { name: 'Dependency graph' }).evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(1);
+  await expect(reply.getByRole('table')).toContainText('Canvas');
+  for (const [kind, label] of [['image', 'image'], ['table', 'table'], ['code', 'code block']]) {
+    await reply.getByRole('button', { name: `Bookmark ${label}`, exact: true }).click();
+    await expect.poll(() => app.metadata.get().sessionBookmarks[id]?.find(bookmark => bookmark.kind === kind)?.id).toMatch(new RegExp(`bookmark:${kind}:0$`));
+  }
+  await page.reload();
+  await page.getByRole('button', { name: 'Open conversation details' }).click();
+  const details = page.getByRole('complementary', { name: 'Conversation details' });
+  for (const [label, kind] of [['Dependency graph', 'image'], ['Table · Package / Version', 'table']]) {
+    const target = reply.locator(`[data-bookmark-id$="bookmark:${kind}:0"]`);
+    await expect(target.getByRole('button', { name: `Remove ${kind}`, exact: true })).toBeVisible();
+    await details.getByRole('button', { name: label, exact: true }).click();
+    await expect(target).toBeInViewport();
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await details.getByRole('button', { name: `Remove bookmark: ${label}`, exact: true }).click();
+    await expect.poll(() => app.metadata.get().sessionBookmarks[id]?.some(bookmark => bookmark.kind === kind)).toBe(false);
+  }
+  await expect(reply.getByRole('button', { name: 'Remove code block', exact: true })).toBeVisible();
 });

@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Streamdown, type Components } from 'streamdown';
+import { Streamdown, defaultRehypePlugins, type Components } from 'streamdown';
+import type { Root, RootContent } from 'hast';
 import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
@@ -77,8 +78,23 @@ function normalizeMathDelimiters(value: string) {
   }
   return result + normalizeMathSegment(plain);
 }
+const bookmarkNames: Record<Bookmark['kind'], string> = { code: 'code block', diagram: 'diagram', image: 'image', table: 'table' };
+const bookmarkBlocks = '[data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"], .embedded-image-block';
+function bookmarkKind(block: HTMLElement): Bookmark['kind'] {
+  switch (block.dataset.streamdown) {
+    case 'code-block': return 'code';
+    case 'mermaid-block': return 'diagram';
+    case 'table-wrapper': return 'table';
+    default: return 'image';
+  }
+}
 function bookmarkLabel(node: HTMLElement, kind: Bookmark['kind']) {
   if (kind === 'diagram') return 'Diagram';
+  if (kind === 'image') return node.dataset.imageLabel?.trim().slice(0, 90) || 'Image';
+  if (kind === 'table') {
+    const headers = [...node.querySelectorAll('thead th')].slice(0, 3).map(cell => cell.textContent?.trim()).filter(Boolean).join(' / ');
+    return headers ? `Table · ${headers.slice(0, 90)}` : 'Table';
+  }
   const language = node.querySelector<HTMLElement>('[data-streamdown="code-block-header"]')?.textContent?.trim();
   const firstLine = node.querySelector<HTMLElement>('[data-streamdown="code-block-body"]')?.textContent?.trim().split(/\n/, 1)[0]?.trim();
   return language || (firstLine ? `Code · ${firstLine.slice(0, 90)}` : 'Code block');
@@ -91,7 +107,41 @@ function transcriptLink(href?: string): URL | undefined {
     if (!url.username && !url.password) return url;
   } catch { /* Keep an invalid destination as plain text. */ }
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[] }) {
+function EmbeddedImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
+  const [failed, setFailed] = useState(false);
+  return <span className="embedded-image-block" data-image-label={alt || title}>
+    {failed
+      ? <span className="image-unavailable" title="Image not available in this workspace">{alt || 'Image unavailable'}</span>
+      : <img className="embedded-image" src={src} alt={alt} title={title} decoding="async" loading="lazy" onError={() => setFailed(true)} />}
+  </span>;
+}
+function imagePath(src: string | undefined) {
+  try {
+    if (!src) return;
+    const path = decodeURIComponent(src);
+    if (!/\.(?:png|jpe?g|gif|webp)$/i.test(path) || /^[\\/]{2}/.test(path)) return;
+    if (!/^[a-z][a-z\d+.-]*:/i.test(path) || /^[a-z]:[\\/]/i.test(path)) return path;
+  } catch { /* Malformed Markdown destination. */ }
+}
+const chatImageEndpoint = '/api/chat-image?';
+const standardRehype = Object.values(defaultRehypePlugins);
+// Resolve Markdown destinations before Streamdown normalizes relative URLs to
+// browser-root paths. Workspace paths are not browser URLs.
+function embedWorkspaceImages(session: string) {
+  return () => (tree: Root) => {
+    function visit(node: Root | RootContent) {
+      if (node.type === 'element' && node.tagName === 'img') {
+        const src = node.properties.src;
+        const path = typeof src === 'string' ? imagePath(src) : undefined;
+        if (path) node.properties.src = chatImageEndpoint + new URLSearchParams({ session, path });
+        else delete node.properties.src;
+      }
+      if ('children' in node) node.children.forEach(visit);
+    }
+    visit(tree);
+  };
+}
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string }) {
   const source = useMemo(() => {
     let value = text;
     if (capabilities) for (let index = capabilities.length - 1; index >= 0; index--) {
@@ -100,7 +150,11 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     }
     return normalizeMathDelimiters(value);
   }, [capabilities, text]);
+  const rehypePlugins = useMemo(() => imageSession && !streaming
+    ? [embedWorkspaceImages(imageSession), ...standardRehype] : standardRehype, [imageSession, streaming]);
   const components = useMemo<Components>(() => ({
+    img: ({ src, alt, title }) => imageSession && !streaming && src?.startsWith(chatImageEndpoint)
+      ? <EmbeddedImage key={src} src={src} alt={alt ?? ''} title={title} /> : <>{alt}</>,
     a: ({ href, title, children }) => {
       const match = href?.match(/^#canvas-capability-(\d+)$/);
       const tag = match ? capabilities?.[Number(match[1])] : undefined;
@@ -109,7 +163,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
       if (!url) return <>{children}</>;
       return <a href={url.href} title={title ?? url.href} target={url.protocol === 'mailto:' ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>;
     },
-  }), [capabilities]);
+  }), [capabilities, imageSession, streaming]);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!bookmark || !root.current) return;
@@ -118,15 +172,18 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     let frame = 0;
     const addButtons = () => {
       frame = 0;
-      const blocks = [...element.querySelectorAll<HTMLElement>('[data-streamdown="code-block"], [data-streamdown="mermaid-block"]')];
-      blocks.forEach((block, index) => {
-        const kind: Bookmark['kind'] = block.dataset.streamdown === 'mermaid-block' ? 'diagram' : 'code';
+      // Preserve the shared legacy ordinal for code and diagram bookmarks.
+      let legacyIndex = 0, imageIndex = 0, tableIndex = 0;
+      const blocks = element.querySelectorAll<HTMLElement>(bookmarkBlocks);
+      blocks.forEach(block => {
+        const kind = bookmarkKind(block);
+        const index = kind === 'image' ? imageIndex++ : kind === 'table' ? tableIndex++ : legacyIndex++;
         const id = `${bookmark.source}|bookmark:${kind}:${index}`;
         block.dataset.bookmarkId = id;
-        const existing = block.querySelector<HTMLButtonElement>(':scope > .code-bookmark');
+        const existing = block.querySelector<HTMLButtonElement>(':scope > .block-bookmark');
         const marked = bookmark.marked.has(id);
         if (existing) {
-          const ariaLabel = `${marked ? 'Remove' : 'Bookmark'} ${kind === 'diagram' ? 'diagram' : 'code block'}`;
+          const ariaLabel = `${marked ? 'Remove' : 'Bookmark'} ${bookmarkNames[kind]}`;
           const title = marked ? 'Remove bookmark' : 'Bookmark';
           const symbol = marked ? '★' : '☆';
           if (existing.getAttribute('aria-label') !== ariaLabel) existing.setAttribute('aria-label', ariaLabel);
@@ -137,12 +194,12 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
           return;
         }
         const button = document.createElement('button');
-        button.type = 'button'; button.className = 'code-bookmark'; button.dataset.selectionIgnore = '';
-        button.setAttribute('aria-label', `${marked ? 'Remove' : 'Bookmark'} ${kind === 'diagram' ? 'diagram' : 'code block'}`);
+        button.type = 'button'; button.className = 'block-bookmark'; button.dataset.selectionIgnore = '';
+        button.setAttribute('aria-label', `${marked ? 'Remove' : 'Bookmark'} ${bookmarkNames[kind]}`);
         button.title = marked ? 'Remove bookmark' : 'Bookmark'; button.textContent = marked ? '★' : '☆';
         button.addEventListener('click', event => {
           event.preventDefault(); event.stopPropagation();
-          bookmark.onToggle({ id, source: bookmark.source, kind, label: bookmarkLabel(block, kind), updated: Date.now() });
+          bookmark.onToggle({ id: block.dataset.bookmarkId ?? id, source: bookmark.source, kind, label: bookmarkLabel(block, kind), updated: Date.now() });
         });
         block.append(button); buttons.add(button);
       });
@@ -153,7 +210,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" components={components} plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={false} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={false} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 const noAnnotations: Annotation[] = [];
@@ -291,8 +348,8 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite }: {
-  message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
+const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite }: {
+  sessionId?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
   busy: boolean; now: number; canRewrite: boolean; bookmark?: BookmarkControl;
   onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void;
 }) {
@@ -318,16 +375,16 @@ const MessageView = memo(function MessageView({ message, position, messages, off
     {message.role === 'assistant' ? <>
       {entries.map(entry => entry.kind === 'work'
         ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
-        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} bookmark={bookmarkFor(`assistant:${entry.block}`)} /></div>)}
+        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} bookmark={bookmarkFor(`assistant:${entry.block}`)} /></div>)}
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}
     </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{message.command}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
       : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|summary`}><Disclosure className="activity-group status-disclosure" summaryClassName="activity-row" summary={<><span>{message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><Markdown text={message.summary} bookmark={bookmarkFor('summary')} /></ActivityStack>}</Disclosure></ActivityStack>
       : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
-    {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={15} /></button></div>}
-    {finalText && <div className="message-actions assistant-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
+    {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
+    {finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
   </article>;
-}, (previous, next) => previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
+}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
 
 function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?: string; onDequeue: () => void }) {
   return <button type="button" className="message user queued-message" aria-label="Restore pending follow-up message" title={disabled ?? 'Return this follow-up to the composer'} disabled={!!disabled} onClick={onDequeue}>
@@ -335,8 +392,8 @@ function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?:
   </button>;
 }
 
-export function Conversation({ transcript, cwd, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
-  transcript: Transcript; cwd: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
+export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
+  transcript: Transcript; sessionId?: string; cwd: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
   annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
   canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: () => void; onDequeue: (submissionId: string) => void; dequeueDisabled?: string;
@@ -537,7 +594,7 @@ export function Conversation({ transcript, cwd, history, onLoadEarlier, annotati
       {visible.map((message, index) => {
         const turn = plan.byMessage.get(index)!;
         const isCurrent = turn === current;
-        return <MessageView key={messageKey(message, offset + index)} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} />;
+        return <MessageView key={messageKey(message, offset + index)} sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} />;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}

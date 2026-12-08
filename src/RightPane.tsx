@@ -43,9 +43,9 @@ export function RightPane({ contexts, bookmarks, onRemoveContext, onToggleBookma
       <summary><Icon name="bookmark" size={16} /><span>Bookmarks</span><span className="right-pane-count">{bookmarks.length || ''}</span><Icon name="chevron" size={12} /></summary>
       <div className="right-pane-body">
         {bookmarks.length ? <ul className="bookmark-list">{bookmarks.map(bookmark => <li key={bookmark.id}>
-          <button className="bookmark-target" type="button" title="Show in conversation" onClick={() => onOpenBookmark(bookmark)}><Icon name={bookmark.kind === 'diagram' ? 'diagram' : 'code'} size={14} />{bookmark.label}</button>
+          <button className="bookmark-target" type="button" title="Show in conversation" onClick={() => onOpenBookmark(bookmark)}><Icon name={bookmark.kind} size={14} />{bookmark.label}</button>
           <button type="button" aria-label={`Remove bookmark: ${bookmark.label}`} title="Remove bookmark" onClick={() => onToggleBookmark(bookmark)}><Icon name="bookmark" size={15} /></button>
-        </li>)}</ul> : <p className="right-pane-empty">Bookmark code blocks and diagrams from the conversation.</p>}
+        </li>)}</ul> : <p className="right-pane-empty">Bookmark code blocks, diagrams, images, and tables from the conversation.</p>}
       </div>
     </details>
   </aside>;
