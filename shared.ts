@@ -71,7 +71,7 @@ export type SessionActivity = { completed: number; read: number };
 export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumption'; text: string };
 export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram' | 'image' | 'table'; label: string; updated: number };
 export type Preferences = {
-  groups: Folder[]; sessionGroups: Record<string, string>; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean;
+  groups: Folder[]; sessionGroups: Record<string, string>; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean;
 };
 export type Metadata = Preferences & {
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;

@@ -3,12 +3,13 @@ import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
   annotatedPrompt, emptyTranscript, messageText, reduceTranscript, visibleMessages,
-  type Assistant, type AssistantMessageEvent, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
+  type Assistant, type AssistantMessageEvent, type CanvasCommand, type ContextItem, type DisplayBlock, type HistoryPage, type ImageBlock, type Message,
   type Model, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
 import { UNSORTED } from '../folders.ts';
-import { inferredContexts, mergeContexts } from '../contexts.ts';
+import { CanvasBackground } from './background.ts';
+import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
 import { expandPath, Sessions } from './sessions.ts';
 import type { CodexNotification, CodexRpc } from './codex.ts';
@@ -28,7 +29,7 @@ type NativeModel = Native & { id: string; model?: string; displayName?: string; 
 type QueuedSubmission = Native & { id: string; input: unknown[]; clientUserMessageId?: string };
 
 type LocalAssistant = { message: Assistant; sealed?: boolean; blocks: Map<string, number>; textBlocks: Map<string, number>; thinkingBlocks: Map<string, number> };
-type LocalUser = { message: UserMessage; displayed: boolean };
+type LocalUser = { message: UserMessage; displayed: boolean; queuedContext?: boolean };
 type Run = {
   key: string;
   thread: NativeThread;
@@ -60,6 +61,9 @@ type Run = {
   queueWaitTimer?: ReturnType<typeof setTimeout>;
   preventQueueStart: boolean;
   settling: boolean;
+  contextEpoch: number;
+  sentContext?: { enabled: boolean; epoch: number; entries: ContextItem[] };
+  contextSending?: Promise<void>;
 };
 
 type ToolShape = { group?: ToolGroupInfo; name: string; args: unknown; output: string; details: unknown; status?: string; durationMs?: number; isError: boolean };
@@ -127,6 +131,9 @@ export class Agent {
   private readonly publish: (event: string, value: unknown) => void;
   private readonly codex: CodexRpc;
   private readonly attachmentsDir: string;
+  private readonly textWorker: CanvasBackground;
+  private readonly contextJobs = new Map<string, { messages: string[]; controller: AbortController }>();
+  private contextSettingEpoch = 0;
   private readonly usage: CodexUsageService;
   private readonly unsubscribeNotification: () => void;
   private readonly unsubscribeNotice: () => void;
@@ -140,6 +147,7 @@ export class Agent {
     this.codex = codex;
     this.publish = publish;
     this.attachmentsDir = options.attachmentsDir;
+    this.textWorker = new CanvasBackground(codex);
     this.view = this.blank(sessions.cwd);
     this.usage = new CodexUsageService(codex, lines => this.publish('usage', lines ?? null), sessions.cwd);
     this.unsubscribeNotification = codex.onNotification(notification => this.notification(notification));
@@ -307,7 +315,7 @@ export class Agent {
       key, thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), disposed: false, hydrating: true, deferred: [],
       modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), assistants: new Map(), assistantItems: new Map(), itemTurns: new Map(),
       itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], restoring: new Set(), queueVersion: 0, goalVersion: 0,
-      awaitingQueuedTurn: false, preventQueueStart: false, settling: false,
+      awaitingQueuedTurn: false, preventQueueStart: false, settling: false, contextEpoch: 0,
     };
   }
   private async makeRun(thread: NativeThread, cwd: string, details: Native = {}, key = thread.id): Promise<Run> {
@@ -586,7 +594,10 @@ export class Agent {
         if (this.active?.view.transcript.busy) this.detachRunning();
         else await this.retireActive();
         const response = await this.codex.request<{ thread?: unknown }>('thread/start', { cwd });
-        this.activate(await this.makeRun(nativeThread(response.thread), cwd, record(response) ?? {}));
+        const run = await this.makeRun(nativeThread(response.thread), cwd, record(response) ?? {});
+        // This new native history has no stale Canvas entries to clear.
+        run.sentContext = { enabled: this.sessions.metadata.get().contextEnabled === true, epoch: run.contextEpoch, entries: [] };
+        this.activate(run);
       }
       await this.rememberActive();
       this.publish('sessions-changed', null);
@@ -639,7 +650,18 @@ export class Agent {
         run.awaitingQueuedTurn = false;
         this.clearQueuedTurnWait(run);
       }
+      // Keep Context out of user input. A failed optional history RPC must not
+      // drop or duplicate their actual prompt; retry synchronization later.
+      let contextTimer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        await Promise.race([this.syncContext(run), new Promise<void>(resolve => {
+          contextTimer = setTimeout(resolve, 800);
+          contextTimer.unref();
+        })]);
+      } catch { /* Keep sending even if this Codex version cannot append Context. */ }
+      finally { clearTimeout(contextTimer); }
       if (busy && command.streamingBehavior === 'followUp') {
+        run.localUsers.get(clientUserMessageId)!.queuedContext = true;
         await this.codex.request('thread/queue/add', { threadId: run.thread.id, input: value.input, clientUserMessageId });
         // Codex owns advancement of this queue at the turn boundary. Retain
         // the run through its short idle handoff until turn/started arrives.
@@ -673,13 +695,71 @@ export class Agent {
       this.submitting.delete(run);
     }
   }
-  private async recordContexts(run: Run, message: string) {
-    const additions = inferredContexts(message), path = run.key;
-    if (!additions.length) return;
-    const next = await this.sessions.metadata.update(metadata => ({ ...metadata, sessionContexts: {
-      ...metadata.sessionContexts, [path]: mergeContexts(metadata.sessionContexts[path], additions),
-    } }));
-    this.publish('metadata', next);
+  contextSettingChanged() {
+    ++this.contextSettingEpoch;
+    for (const job of this.contextJobs.values()) job.controller.abort();
+    this.contextJobs.clear();
+    if (this.active) this.active.contextEpoch++;
+    this.contextChanged();
+  }
+  contextChanged(path?: string) {
+    const run = this.active;
+    if (run && (!path || path === run.key) && !this.submitting.has(run)) void this.syncContext(run).catch(() => {});
+  }
+  private syncContext(run: Run): Promise<void> {
+    if (run.disposed) return Promise.resolve();
+    if (run.contextSending) return run.contextSending.then(() => this.syncContext(run));
+    const metadata = this.sessions.metadata.get();
+    const enabled = metadata.contextEnabled === true;
+    const entries = metadata.sessionContexts[run.key] ?? [];
+    const epoch = run.contextEpoch, previous = run.sentContext;
+    if (!previous && metadata.contextEnabled === undefined) return Promise.resolve();
+    const reason = !enabled ? 'disabled' : !previous?.enabled || previous.epoch !== epoch ? 'snapshot' : 'delta';
+    if (!enabled && previous?.enabled === false && previous.epoch === epoch) return Promise.resolve();
+    const value = contextUpdate(previous?.entries, entries, reason);
+    if (!value) return Promise.resolve();
+    const request = this.codex.request('thread/inject_items', {
+      threadId: run.thread.id, items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: value }] }],
+    }).then(() => { run.sentContext = { enabled, epoch, entries }; }).finally(() => { run.contextSending = undefined; });
+    run.contextSending = request;
+    return request;
+  }
+  private recordContexts(run: Run, message: string) {
+    if (!message.trim() || this.sessions.metadata.get().contextEnabled !== true) return;
+    const path = run.key, existing = this.contextJobs.get(path);
+    if (existing) { if (existing.messages.length < 16) existing.messages.push(message); return; }
+    const job = { messages: [message], controller: new AbortController() };
+    this.contextJobs.set(path, job);
+    const settingEpoch = this.contextSettingEpoch;
+    const active = () => this.contextJobs.get(path) === job && settingEpoch === this.contextSettingEpoch;
+    void (async () => {
+      try {
+        while (active() && job.messages.length) {
+          const source = job.messages.shift()!;
+          const before = this.sessions.metadata.get().sessionContexts[path] ?? [];
+          let next: ContextItem[];
+          try { next = await inferContext((prompt, schema) => this.textWorker.run(prompt, schema, job.controller.signal), before, source); }
+          catch { continue; }
+          if (!active() || next === before) continue;
+          let changed = false;
+          const metadata = await this.sessions.metadata.update(current => {
+            if (!active() || current.contextEnabled !== true || current.archivedSessions?.includes(path) ||
+                JSON.stringify(current.sessionContexts[path] ?? []) !== JSON.stringify(before)) return current;
+            changed = true;
+            return { ...current, sessionContexts: { ...current.sessionContexts, [path]: next } };
+          });
+          if (changed) {
+            this.publish('metadata', metadata);
+            this.contextChanged(path);
+          }
+        }
+      } finally {
+        if (active()) this.contextJobs.delete(path);
+      }
+    })().catch(() => {});
+  }
+  async polishNotes(text: string, signal: AbortSignal) {
+    return polishNote((prompt, schema) => this.textWorker.run(prompt, schema, signal), text);
   }
 
   private applyGoal(run: Run, goal: ThreadGoal | null) {
@@ -720,7 +800,7 @@ export class Agent {
     if (command.type === 'prompt') {
       if (this.submitting.has(run)) throw new Conflict('A prompt is already being submitted.');
       const result = await this.submit(run, command);
-      await this.recordContexts(run, command.message);
+      if (result.disposition !== 'followUp') this.recordContexts(run, splitAnnotatedPrompt(command.message).message);
       return result;
     }
     switch (command.type) {
@@ -939,7 +1019,7 @@ export class Agent {
       this.activate(candidate);
       this.publish('metadata', next);
       if (!candidate.view.transcript.busy) await this.complete(key).catch(error => this.error(error));
-      await this.recordContexts(candidate, replacement).catch(error => this.error(error));
+      this.recordContexts(candidate, replacement);
       return { cwd: this.view.cwd, state: this.view.state };
     } finally {
       if (!committed && candidateId) {
@@ -1002,6 +1082,8 @@ export class Agent {
     try {
       const { id } = await this.sessions.requireKnown(path);
       this.deleting = id;
+      this.contextJobs.get(path)?.controller.abort();
+      this.contextJobs.delete(path);
       const run = this.runs.get(id);
       if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active')) {
         throw new Conflict('Stop the chat, clear queued prompts, and pause any active goal before deleting it.');
@@ -1033,7 +1115,7 @@ export class Agent {
 
   private notification(notification: CodexNotification) {
     const threadId = text(notification.params.threadId);
-    if (!threadId) return;
+    if (!threadId || this.textWorker.owns(threadId)) return;
     const run = this.runs.get(threadId);
     if (!run) {
       if (notification.method.startsWith('thread/')) this.publish('sessions-changed', null);
@@ -1065,7 +1147,9 @@ export class Agent {
       }
       case 'thread/queue/changed': void this.refreshQueue(run).catch(error => this.error(error)); break;
       case 'thread/compacted':
+        run.contextEpoch++;
         if (run.view.transcript.activity !== 'Compacting context') this.dispatch(run, { type: 'compaction_start' });
+        this.contextChanged(run.key);
         break;
       case 'turn/started': {
         const turn = nativeTurn(params.turn);
@@ -1149,6 +1233,7 @@ export class Agent {
     if (item.type === 'userMessage') {
       const clientId = text(item.clientId), local = clientId ? run.localUsers.get(clientId) : undefined;
       if (local) {
+        if (local.queuedContext) { local.queuedContext = false; this.recordContexts(run, messageText(local.message)); }
         const message = { ...local.message, entryId: item.id };
         if (local.displayed) this.dispatch(run, { type: 'message_end', message });
         else { this.sealAssistant(run, turnId); local.displayed = true; this.dispatch(run, { type: 'message_start', message }); this.dispatch(run, { type: 'message_end', message }); }
@@ -1199,7 +1284,9 @@ export class Agent {
     run.itemTurns.set(item.id, turnId);
     if (!run.seenItems.has(item.id)) this.itemStarted(run, { ...params, item });
     if (item.type === 'contextCompaction') {
+      run.contextEpoch++;
       this.dispatch(run, { type: 'compaction_end' });
+      this.contextChanged(run.key);
       return;
     }
     if (item.type === 'reasoning' || item.type === 'plan' || item.type === 'hookPrompt') {
@@ -1330,6 +1417,9 @@ export class Agent {
 
   async stop() {
     this.usage.stop();
+    for (const job of this.contextJobs.values()) job.controller.abort();
+    this.contextJobs.clear();
+    this.textWorker.close();
     this.unsubscribeNotification(); this.unsubscribeNotice(); this.unsubscribeDisconnect();
     const runs = [...new Set([this.active, ...this.background.values()].filter((run): run is Run => !!run))];
     this.active = undefined; this.background.clear(); this.runs.clear();

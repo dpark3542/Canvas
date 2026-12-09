@@ -11,6 +11,7 @@ import { expandPath, MetadataStore, Sessions, validatePreferences, validateSessi
 import { listCapabilities } from './capabilities.ts';
 import { workspaceImage } from './images.ts';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
+import { NOTE_LIMIT } from './context-worker.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
 function dirnameOf(url: string) { return fileURLToPath(new URL('.', url)); }
@@ -108,6 +109,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const codex = options.codex ?? new CodexAppServer({ cwd, ...(options.codexCommand ? { command: options.codexCommand } : {}) });
   const sessions = new Sessions(cwd, metadata, codex);
   const clients = new Set<ServerResponse>();
+  const noteRequests = new Set<AbortController>();
   const approvalsFor = (key?: string) => {
     const native = agent.approvalThreadId(key);
     return native ? (codex.getApprovals?.(native) ?? []).map(approval => ({ ...approval, threadId: key! })) : [];
@@ -185,7 +187,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           return;
         }
         if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
-        const input = await body(req, path === '/api/command' ? PROMPT_REQUEST_BYTES : undefined);
+        const input = await body(req, path === '/api/command' ? PROMPT_REQUEST_BYTES : path === '/api/notes/polish' ? 100_000 : undefined);
         switch (path) {
           case '/api/new': return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory') }));
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'conversation id') }));
@@ -208,17 +210,53 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/rename': await agent.rename(text(input.path, 'conversation id'), text(input.name, 'name')); return json(res, 200, {});
           case '/api/ui': {
             const preferences = validatePreferences(input);
-            const next = await metadata.update(m => ({ ...m, ...preferences }));
+            let contextChanged = false;
+            const next = await metadata.update(m => {
+              contextChanged = preferences.contextEnabled !== undefined && (m.contextEnabled === true) !== preferences.contextEnabled;
+              return { ...m, ...preferences };
+            });
+            if (contextChanged) agent.contextSettingChanged();
+            if (preferences.notePolishEnabled === false) for (const request of noteRequests) request.abort();
             publish('metadata', next);
             return json(res, 200, next);
           }
           case '/api/context': {
             const path = text(input.path, 'conversation id');
             await sessions.requireKnown(path);
-            const contexts = validateSessionContexts({ [path]: input.contexts })[path];
-            const next = await metadata.update(m => ({ ...m, sessionContexts: { ...m.sessionContexts, [path]: contexts } }));
+            const operation = input.operation as Record<string, unknown> | undefined;
+            const next = await metadata.update(m => {
+              const current = m.sessionContexts[path] ?? [];
+              let contexts = current;
+              if (operation !== undefined) {
+                if (!operation || typeof operation !== 'object' || typeof operation.id !== 'string' ||
+                    !['remove', 'replace'].includes(String(operation.type))) throw new Error('Invalid Context edit.');
+                if (!current.some(item => item.id === operation.id)) throw new Conflict('This Context entry has changed.');
+                if (operation.type === 'remove') contexts = current.filter(item => item.id !== operation.id);
+                else {
+                  const value = text(operation.text, 'Context text').trim();
+                  contexts = current.map(item => item.id === operation.id ? { ...item, text: value } : item);
+                }
+              } else contexts = validateSessionContexts({ [path]: input.contexts })[path];
+              return { ...m, sessionContexts: { ...m.sessionContexts, [path]: contexts } };
+            });
             publish('metadata', next);
+            agent.contextChanged(path);
             return json(res, 200, next);
+          }
+          case '/api/notes/polish': {
+            if (metadata.get().notePolishEnabled !== true) throw new Conflict('Auto-polish notes is turned off.');
+            const note = text(input.text, 'note');
+            if (!note.trim() || note.length > NOTE_LIMIT) throw new Error('Invalid note text.');
+            const controller = new AbortController();
+            const abort = () => controller.abort();
+            res.once('close', abort);
+            noteRequests.add(controller);
+            try {
+              const polished = await agent.polishNotes(note, controller.signal);
+              if (res.destroyed) return;
+              if (controller.signal.aborted) throw new Conflict('Auto-polish notes was stopped.');
+              return json(res, 200, { text: polished });
+            } finally { res.off('close', abort); noteRequests.delete(controller); }
           }
           case '/api/bookmarks': {
             const path = text(input.path, 'conversation id');

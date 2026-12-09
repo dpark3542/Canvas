@@ -15,6 +15,7 @@ test('Codex adapter preserves images, annotations, steering, follow-ups, in-plac
     const end = Date.now() + 10_000;
     while (!predicate()) { if (Date.now() > end) assert.fail('operation did not settle'); await new Promise(done => setTimeout(done, 10)); }
   }
+  await app.metadata.update(value => ({ ...value, contextEnabled: true }));
   const state = (await app.agent.open({ cwd: fixture.cwd })).state!;
   const command = <T = unknown>(value: Record<string, unknown>, status?: number) => app.agent.command(state.sessionId, value as never).then(result => {
     if (status) assert.fail(`Expected status ${status}`); return result as T;
@@ -29,7 +30,7 @@ test('Codex adapter preserves images, annotations, steering, follow-ups, in-plac
   const user = visibleMessages(app.agent.view.transcript.messages).find(message => message.role === 'user')!;
   assert.equal(user.role, 'user');
   assert(typeof user.content !== 'string' && user.content.some(block => block.type === 'image'));
-  assert(app.metadata.get().sessionContexts[original]?.some(value => value.kind === 'focus'));
+  await wait(() => !!app.metadata.get().sessionContexts[original]?.some(value => value.kind === 'focus'));
 
   // Change the setting after the original prompt; a branch must use what
   // is selected today, not what the source turn or app startup used.
@@ -76,6 +77,7 @@ test('Codex adapter preserves images, annotations, steering, follow-ups, in-plac
   assert.deepEqual((await restoredSessions.list()).map(item => [item.path, item.id]), [[original, branch]]);
   assert.equal((await restoredSessions.requireKnown(original)).id, branch);
   await assert.rejects(() => restoredSessions.requireKnown(branch), /not available/);
+  await app.metadata.flush(); // Completion receipts are written asynchronously.
   const receipt = app.metadata.get().sessionActivity?.[original];
   assert(receipt && receipt.completed > 0);
   await app.agent.markRead(original, receipt.completed);

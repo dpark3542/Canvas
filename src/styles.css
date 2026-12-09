@@ -21,10 +21,13 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 ::selection { background: #d5e6fc; color: #111; }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .icon-button { display: inline-grid; place-items: center; width: 30px; height: 30px; padding: 4px; color: var(--muted); flex-shrink: 0; }
-.app { --right-pane-width: 0px; position: fixed; inset: 0; display: grid; grid-template-columns: var(--sidebar-width, 284px) minmax(0, 1fr) var(--right-pane-width); grid-template-rows: minmax(0, 1fr); height: 100dvh; overflow: hidden; background: var(--sidebar); transition: grid-template-columns var(--motion-pane) var(--motion-ease); }
+.app { --rail-width: 48px; --right-pane-width: var(--rail-width); position: fixed; inset: 0; display: grid; grid-template-columns: var(--sidebar-width, 284px) minmax(0, 1fr) var(--right-pane-width); grid-template-rows: minmax(0, 1fr); height: 100dvh; overflow: hidden; background: var(--sidebar); transition: grid-template-columns var(--motion-pane) var(--motion-ease); }
 .app.right-pane-open { --right-pane-width: 276px; }
-.app.sidebar-hidden { grid-template-columns: 0px minmax(0, 1fr) var(--right-pane-width); }
-.sidebar-slot { min-width: 0; min-height: 0; overflow: hidden; }
+.app.sidebar-hidden { grid-template-columns: var(--rail-width) minmax(0, 1fr) var(--right-pane-width); }
+.sidebar-rail { display: flex; justify-content: center; align-items: flex-start; padding-top: 12px; background: var(--sidebar); }
+.sidebar-rail-left { grid-area: 1 / 1; }
+.sidebar-rail-right { grid-area: 1 / 3; border-left: 1px solid var(--border); }
+.sidebar-slot { grid-area: 1 / 1; min-width: 0; min-height: 0; overflow: hidden; }
 .sidebar-resize { position: absolute; z-index: 12; top: 0; bottom: 0; left: calc(var(--sidebar-width, 284px) - 4px); width: 8px; cursor: col-resize; touch-action: none; }
 .sidebar-resize:hover, .sidebar-resize:focus-visible, .sidebar-resize[data-resizing] { background: color-mix(in srgb, var(--muted), transparent 75%); }
 .app:has(.sidebar-resize[data-resizing]) { transition: none; user-select: none; }
@@ -103,9 +106,20 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .usage-row { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .usage-row > span:first-child { color: var(--text); }
 .usage-reset { flex-shrink: 0; }
-main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--surface); border-left: 1px solid var(--border); border-radius: 12px 0 0 12px; }
-.sidebar-hidden main { border-left: 0; border-radius: 0; }
-.right-pane { min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--sidebar); border-left: 1px solid var(--border); padding: 12px 10px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
+.sidebar-settings { position: relative; margin: 1px 0 -3px; }
+.usage-panel + .sidebar-settings { margin-top: 7px; }
+.sidebar-settings > summary { list-style: none; border-radius: 7px; cursor: pointer; }
+.sidebar-settings > summary::-webkit-details-marker { display: none; }
+.sidebar-settings > summary:hover, .sidebar-settings[open] > summary { background: var(--hover); }
+.sidebar-settings-panel { position: absolute; z-index: 13; inset: auto 0 calc(100% + 5px) 0; max-width: 236px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 24px #00000012; }
+.context-switch { width: 100%; padding: 7px 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; color: var(--text); }
+.context-switch-track { position: relative; width: 25px; height: 15px; flex: none; border: 1px solid var(--muted); border-radius: 999px; }
+.context-switch-track::before { content: ''; position: absolute; inset: 2px auto auto 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.context-switch[aria-checked="true"] .context-switch-track { background: var(--button); border-color: var(--button); }
+.context-switch[aria-checked="true"] .context-switch-track::before { transform: translateX(10px); background: var(--button-text); }
+.sidebar-settings-panel p { margin: 2px 8px 5px; line-height: 1.45; }
+main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--surface); border-left: 1px solid var(--border); border-radius: 12px 0 0 12px; }
+.right-pane { grid-area: 1 / 3; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--sidebar); border-left: 1px solid var(--border); padding: 12px 10px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .right-pane-header { display: flex; align-items: center; justify-content: space-between; min-height: 34px; padding: 0 1px 5px 7px; }
 .right-pane-header strong { font-size: 14px; font-weight: 550; }
 .right-pane-section { border-bottom: 1px solid var(--border); padding: 3px 0; }
@@ -116,6 +130,7 @@ main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overf
 .right-pane-count { color: var(--muted); font-size: 12px; font-weight: 400; }
 .right-pane-body { padding: 3px 1px 12px; }
 .right-pane-empty { color: var(--muted); font-size: 12px; line-height: 1.55; margin: 4px 0; }
+.private-notes { display: block; width: 100%; min-height: 72px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--surface); font-size: 13px; line-height: 1.5; }
 .right-pane-copy { color: var(--muted); font-size: 12px; padding: 5px 6px; margin: 0 0 5px; }
 .context-list, .bookmark-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
 .context-list li, .bookmark-list li { display: flex; align-items: flex-start; gap: 7px; min-width: 0; padding: 7px; border-radius: 7px; color: var(--activity-text); font-size: 13px; line-height: 1.45; }
@@ -125,6 +140,12 @@ main { min-height: 0; display: flex; flex-direction: column; min-width: 0; overf
 .bookmark-target:hover { color: var(--text); }
 .bookmark-list li svg { flex-shrink: 0; margin-top: 2px; }
 .context-list li > button, .bookmark-list li > button:not(.bookmark-target) { flex: 0 0 auto; display: grid; place-items: center; width: 24px; height: 24px; padding: 3px; color: var(--muted); }
+.context-list li > button + button { margin-left: -5px; }
+.context-editor { width: 100%; min-width: 0; }
+.context-editor input { width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--surface); }
+.context-editor-actions { display: flex; justify-content: flex-end; gap: 3px; margin-top: 5px; }
+.context-editor-actions button { padding: 4px 8px; font-size: 12px; }
+.context-editor-actions button[type="submit"] { background: var(--button); color: var(--button-text); }
 .bookmark-list li > button:not(.bookmark-target) { color: var(--text); }
 .session-header { display: flex; align-items: center; padding: 10px 20px; gap: 8px; min-height: 52px; font-size: 14px; flex-shrink: 0; }
 .session-header > strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -367,7 +388,7 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
   .sidebar-hidden .sidebar { transform: translateX(-100%); transition-property: transform, visibility; }
   .sidebar-backdrop, .details-backdrop { display: block; position: fixed; inset: 0; background: #0003; border-radius: 0; z-index: 19; }
   .sidebar-backdrop:hover, .details-backdrop:hover { background: #0003; }
-  main { border-left: 0; border-radius: 0; }
+  main { grid-area: 1 / 1; border-left: 0; border-radius: 0; }
   .session-header { padding: 10px 16px; }
   .conversation { padding: 12px 18px 24px; }
   .composer-area { width: calc(100% - 28px); }
@@ -398,3 +419,6 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 .markdown .embedded-image-block[data-bookmark-id] > .image-unavailable { padding-right: 38px; }
 .markdown .embedded-image { display: block; max-width: 100%; max-height: 65vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; }
 .markdown .image-unavailable { color: var(--muted); }
+
+.private-notes-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-top: 8px; min-height: 25px; }
+.private-notes-undo { color: var(--muted); padding: 3px 5px; font-size: 12px; }

@@ -1,4 +1,5 @@
 import type { GoalStatus, ThreadGoal } from '../goals.ts';
+import { inferredContexts } from '../contexts.ts';
 import { randomUUID } from 'node:crypto';
 import type { CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexNoticeListener, CodexRpc } from '../server/codex.ts';
 
@@ -30,6 +31,14 @@ export class FakeCodex implements CodexRpc {
   private readonly held = new Map<string, Held>();
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
+  readonly backgroundRequests: Array<{ method: string; params: unknown }> = [];
+  readonly contextInjections: Array<{ threadId: string; items: unknown[] }> = [];
+  private ephemeralThreads = new Set<string>();
+  backgroundTransform?: (input: Record<string, unknown>) => unknown | Promise<unknown>;
+
+  compact(threadId: string) {
+    this.emit('thread/compacted', { threadId });
+  }
   ignoreForkSettings = false;
   private sequence = 0;
   private started = false;
@@ -65,8 +74,34 @@ export class FakeCodex implements CodexRpc {
 
   async request<T = unknown>(method: string, raw: unknown = {}): Promise<T> {
     const params = record(raw);
+    if (method === 'thread/start' && params.ephemeral === true) {
+      const id = this.id('ephemeral');
+      this.ephemeralThreads.add(id);
+      this.backgroundRequests.push({ method, params: copy(params) });
+      return { thread: { id } } as T;
+    }
+    if (typeof params.threadId === 'string' && this.ephemeralThreads.has(params.threadId)) {
+      this.backgroundRequests.push({ method, params: copy(params) });
+      if (method === 'turn/start') {
+        const source = inputText(Array.isArray(params.input) ? params.input : []);
+        const data = record(JSON.parse(source.split('\n\n').at(-1)!));
+        const answer = this.backgroundTransform ? await this.backgroundTransform(data) :
+          typeof data.sourceMessage === 'string'
+            ? { changes: inferredContexts(data.sourceMessage).map(item => ({ op: 'add', id: '', quote: data.sourceMessage, kind: item.kind, text: item.text })) }
+            : { text: data.note };
+        return { turn: { id: this.id('background-turn'), status: 'completed', items: [{ type: 'agentMessage', id: this.id('background-item'), text: JSON.stringify(answer) }] } } as T;
+      }
+      if (method === 'thread/unsubscribe') this.ephemeralThreads.delete(params.threadId);
+      return {} as T;
+    }
+    if (method === 'thread/inject_items') {
+      const thread = this.requireThread(params);
+      this.contextInjections.push({ threadId: thread.id, items: copy(Array.isArray(params.items) ? params.items : []) });
+      return {} as T;
+    }
     this.requests.push({ method, params: copy(params) });
     switch (method) {
+      case 'config/read': return { config: {} } as T;
       case 'model/list': return {
         data: [
           { id: 'fixture', model: 'fixture', displayName: 'Fixture', inputModalities: ['text', 'image'], supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'medium', isDefault: true },

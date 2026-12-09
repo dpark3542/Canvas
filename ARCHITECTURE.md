@@ -16,6 +16,8 @@ Codex owns conversations and native storage. Canvas uses opaque Codex thread IDs
 
 Canvas-owned metadata remains `.canvas/ui.json`: folders, folder assignments, drafts, inferred context, bookmarks, UI preferences, and unread completion receipts. A message edit atomically swaps the native thread behind a stable Canvas chat key. Superseded threads are preserved and filtered from Canvas discovery; a failed edit leaves the current version in place. Image inputs are written privately under `.canvas/attachments` and passed to Codex as local-image inputs so Canvas-created images survive reopening and branch rewrites.
 
+A shared background worker runs isolated ephemeral Codex jobs for Context extraction and optional Notes copyediting. Context takes only the latest user text and saved rules; edits and deletions retain stable IDs, and revision checks prevent stale background writes. Canvas sends changes via `thread/inject_items` and sends an authoritative snapshot after compaction, leaving visible prompt input unchanged. Notes live in browser storage and are not included in Canvas metadata or the native conversation; only explicitly opted-in note text is sent for copyediting.
+
 ## Browser transport
 
 The loopback HTTP server uses a launch-token-to-HttpOnly-cookie handshake and same-origin mutation checks. A single SSE stream sends snapshots, state, transcript events, sessions, metadata, usage, notices, and running-thread updates. The browser reducer in `shared.ts` stays transport-neutral so live Codex notifications and hydrated history render identically.

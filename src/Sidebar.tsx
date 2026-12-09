@@ -26,6 +26,8 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
   onFolder: (folder?: Folder) => void; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
+  const contextEnabled = metadata.contextEnabled === true;
+  const notePolishEnabled = metadata.notePolishEnabled === true;
   const [dragged, setDragged] = useState<string>();
   const [draggedFolder, setDraggedFolder] = useState<string>();
   const [dropTarget, setDropTarget] = useState<string>();
@@ -34,6 +36,10 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
   useEffect(() => {
     const close = (event: Event) => {
       for (const menu of sidebar.current?.querySelectorAll('details[open]') ?? []) {
+        if (menu.classList.contains('sidebar-settings') && event instanceof KeyboardEvent) {
+          if (event.key !== 'Escape') continue;
+          if (menu.contains(document.activeElement)) menu.querySelector('summary')?.focus();
+        }
         if (!menu.contains(event.target as Node) || (event instanceof KeyboardEvent && event.key === 'Escape')) {
           menu.removeAttribute('open');
           // Escape dismisses a menu; it must not also interrupt a Codex run.
@@ -159,13 +165,28 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
         {folderChildren(metadata.groups).map(folder => folderView(folder))}
         {!sessions.length && <p className="sidebar-empty">Your conversations will appear here.</p>}
       </nav>
-      {usage && <div className="sidebar-footer">
-        <div className="usage-panel" role="status" aria-label="Usage"><strong>Usage</strong>{usage.map((line, index) => {
+      <div className="sidebar-footer">
+        {usage && <div className="usage-panel" role="status" aria-label="Usage"><strong>Usage</strong>{usage.map((line, index) => {
           const [quota, reset] = line.split(' · Reset ');
           if (line.startsWith('Reset ')) return <div className="usage-row usage-manual-reset" key={index} title="Manual usage reset availability and expiry"><span>Reset </span><span className="usage-reset">{line.slice(6)}</span></div>;
           return reset === undefined ? <div key={index}>{line}</div> : <div className="usage-row" key={index}><span>{quota} </span><span className="usage-reset">Reset {reset}</span></div>;
-        })}</div>
-      </div>}
+        })}</div>}
+        <details className="sidebar-settings">
+          <summary className="icon-button" role="button" aria-label="Settings" title="Settings"><Icon name="settings" size={17} /></summary>
+          <div className="sidebar-settings-panel" aria-label="Canvas settings">
+            <button type="button" className="context-switch" role="switch" aria-checked={contextEnabled} aria-describedby="context-setting-description"
+              onClick={() => onSave({ ...metadata, contextEnabled: !contextEnabled })}>
+              <span>Context</span><span className="context-switch-track" aria-hidden="true" />
+            </button>
+            <p id="context-setting-description">Collect and carry your instructions across turns.</p>
+            <button type="button" className="context-switch" role="switch" aria-checked={notePolishEnabled} aria-describedby="note-polish-setting-description"
+              onClick={() => onSave({ ...metadata, notePolishEnabled: !notePolishEnabled })}>
+              <span>Auto-polish notes</span><span className="context-switch-track" aria-hidden="true" />
+            </button>
+            <p id="note-polish-setting-description">Send notes you edit to a separate model for grammar and formatting, never to your chat.</p>
+          </div>
+        </details>
+      </div>
     </aside>
   </>;
 }
