@@ -14,7 +14,6 @@
 .capability-kind { font-size: 11px; text-transform: capitalize; }
 .capability-status { padding: 6px 8px; }
 :root { --skill-text: #784da2; --skill-fill: #efe3f8; }
-@media (prefers-color-scheme: dark) { :root { --skill-text: #e2c7f9; --skill-fill: #443355; } }
 .capability-chip {
   display: inline-flex; align-items: center; gap: 3px; vertical-align: baseline;
   border-radius: 5px; padding-inline: 4px; white-space: nowrap;

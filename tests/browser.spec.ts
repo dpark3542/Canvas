@@ -22,6 +22,28 @@ async function createChat(page: Page) {
   await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeEnabled();
 }
 
+test('Canvas uses light colors even when the OS prefers dark', async ({ page }) => {
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await connect(page); await createChat(page);
+  await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+  const colors = () => page.locator('html').evaluate(root => {
+    const style = getComputedStyle(root);
+    return {
+      scheme: style.colorScheme.split(' ').sort(),
+      foreground: style.color,
+      sidebar: style.getPropertyValue('--sidebar').trim(),
+      skill: style.getPropertyValue('--skill-fill').trim(),
+      code: style.getPropertyValue('--code').trim(),
+    };
+  });
+  const darkPreference = await colors();
+  expect(darkPreference).toEqual({
+    scheme: ['light', 'only'], foreground: 'rgb(38, 38, 38)', sidebar: '#fafafa', skill: '#efe3f8', code: '#fafafa',
+  });
+  await page.emulateMedia({ colorScheme: 'light' });
+  expect(await colors()).toEqual(darkPreference);
+});
+
 test('Canvas renders a Codex conversation, tool activity, rename and interruption', async ({ page }) => {
   await connect(page); await createChat(page);
   await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('use-tool');

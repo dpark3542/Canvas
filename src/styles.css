@@ -1,6 +1,6 @@
 :root {
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: var(--text); background: var(--surface); font-synthesis: none;
+  color-scheme: only light; color: var(--text); background: var(--surface); font-synthesis: none;
   --text: #262626; --surface: #fff; --sidebar: #fafafa; --muted: #858585;
   --hover: #ededed; --active: #e9e9e9; --border: #e6e6e6; --bubble: #f3f3f3; --user-bubble: #000; --user-text: #fff;
   --link: #245aa5; --code: #fafafa; --button: #242424; --button-text: #fff; --error: #ad3838;
@@ -108,9 +108,9 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .usage-reset { flex-shrink: 0; }
 .sidebar-footer-controls { display: flex; align-items: center; gap: 6px; position: relative; margin: 1px 0 -3px; }
 .usage-panel + .sidebar-footer-controls { margin-top: 7px; }
-.sidebar-settings > summary { list-style: none; border-radius: 7px; cursor: pointer; }
-.sidebar-settings > summary::-webkit-details-marker { display: none; }
-.sidebar-settings > summary:hover, .sidebar-settings[open] > summary { background: var(--hover); }
+.sidebar-footer-controls > details > summary { display: flex; align-items: center; gap: 6px; min-width: 30px; height: 30px; padding: 0 6px; list-style: none; border-radius: 7px; color: var(--text); cursor: pointer; }
+.sidebar-footer-controls > details > summary::-webkit-details-marker { display: none; }
+.sidebar-footer-controls > details > summary:hover, .sidebar-footer-controls > details[open] > summary { background: var(--hover); }
 .sidebar-settings-panel { position: absolute; z-index: 13; inset: auto 0 calc(100% + 5px) 0; max-width: 236px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 24px #00000012; }
 .context-switch { width: 100%; padding: 7px 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; color: var(--text); }
 .context-switch-track { position: relative; width: 25px; height: 15px; flex: none; border: 1px solid var(--muted); border-radius: 999px; }
@@ -118,9 +118,6 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .context-switch[aria-checked="true"] .context-switch-track { background: var(--button); border-color: var(--button); }
 .context-switch[aria-checked="true"] .context-switch-track::before { transform: translateX(10px); background: var(--button-text); }
 .sidebar-settings-panel p { margin: 2px 8px 5px; line-height: 1.45; }
-.sidebar-hooks > summary { display: flex; align-items: center; gap: 6px; padding: 5px 8px; list-style: none; border-radius: 7px; color: var(--text); cursor: pointer; }
-.sidebar-hooks > summary::-webkit-details-marker { display: none; }
-.sidebar-hooks > summary:hover, .sidebar-hooks[open] > summary { background: var(--hover); }
 .hook-count { padding: 1px 5px; border-radius: 9px; background: color-mix(in srgb, var(--sidebar-running) 14%, var(--surface)); color: var(--sidebar-running); font-size: 11px; }
 .hooks-popover { position: fixed; z-index: 55; width: min(430px, calc(100vw - 16px)); max-height: min(460px, 62vh); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); color: var(--text); box-shadow: 0 8px 25px #0002; overflow: hidden; }
 .hooks-popover > header { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
@@ -402,11 +399,6 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
   .activity-shimmer { background: none; color: var(--activity-text); }
 }
 @media (forced-colors: active) { .activity-shimmer { background: none; color: CanvasText; } }
-@media (prefers-color-scheme: dark) {
-  :root { --text: #e8e8e8; --surface: #202020; --sidebar: #191919; --muted: #a0a0a0; --hover: #303030; --active: #333; --border: #3b3b3b; --bubble: #2c2c2c; --link: #9bc4ff; --code: #252525; --button: #ededed; --button-text: #202020; --error: #e68484; }
-  :root { --activity-text: #aaa; --sidebar-read: #73d5a1; --sidebar-unread: #91bfff; --sidebar-running: #ffc36b; }
-  .markdown [data-streamdown="code-block-body"] span[style] { color: var(--shiki-dark, inherit) !important; background-color: transparent !important; }
-}
 @media (max-width: 760px) {
   .app, .app.sidebar-hidden { grid-template-columns: minmax(0, 1fr); }
   .sidebar-resize { display: none; }

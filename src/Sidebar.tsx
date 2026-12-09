@@ -278,7 +278,7 @@ export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, sessi
           return reset === undefined ? <div key={index}>{line}</div> : <div className="usage-row" key={index}><span>{quota} </span><span className="usage-reset">Reset {reset}</span></div>;
         })}</div>}
         <div className="sidebar-footer-controls"><details className="sidebar-settings">
-          <summary className="icon-button" role="button" aria-label="Settings" title="Settings"><Icon name="settings" size={17} /></summary>
+          <summary role="button" aria-label="Settings" title="Settings"><Icon name="settings" /></summary>
           <div className="sidebar-settings-panel" aria-label="Canvas settings">
             <button type="button" className="context-switch" role="switch" aria-checked={contextEnabled} aria-describedby="context-setting-description"
               onClick={() => onSave({ ...metadata, contextEnabled: !contextEnabled })}>

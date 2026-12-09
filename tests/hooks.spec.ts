@@ -30,6 +30,15 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     const trigger = page.getByRole('button', { name: 'Hooks, 1 needs review', exact: true });
     await expect(trigger.locator('svg')).toBeVisible();
     await expect(trigger).toHaveText('1');
+    const settings = page.getByRole('button', { name: 'Settings', exact: true }).locator('svg');
+    const hookIcon = trigger.locator('svg');
+    for (const colorScheme of ['light', 'dark'] as const) {
+      await page.emulateMedia({ colorScheme });
+      await expect(hookIcon).toHaveCSS('color', await settings.evaluate(el => getComputedStyle(el).color));
+      const [gear, hook] = await Promise.all([settings.boundingBox(), hookIcon.boundingBox()]);
+      expect(hook?.y).toBe(gear?.y);
+      expect(hook?.height).toBe(gear?.height);
+    }
     await trigger.focus();
     await trigger.press('Enter');
     const panel = page.locator('.hooks-popover');
