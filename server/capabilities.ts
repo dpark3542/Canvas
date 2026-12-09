@@ -1,4 +1,4 @@
-import { capabilitySelections, capabilityToken, matchSkillMentions, skillMentions, validName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
+import { capabilityMentions, capabilitySelections, capabilityToken, matchCapabilityMentions, reservedCapabilityName, validName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
 import type { CodexRpc } from './codex.ts';
 
 type RecordValue = Record<string, unknown>;
@@ -16,7 +16,7 @@ export async function listCapabilities(codex: CodexRpc, cwd: string): Promise<Ca
   if (skills.status === 'fulfilled') for (const entry of objects(object(skills.value).data)) {
     for (const skill of objects(entry.skills)) {
       const { name, path: id } = skill;
-      if (skill.enabled !== true || !validName(name) || typeof id !== 'string' || !id) continue;
+      if (skill.enabled !== true || !validName(name) || reservedCapabilityName(name) || typeof id !== 'string' || !id) continue;
       const info = object(skill.interface);
       items.set('skill:' + id, { id, kind: 'skill', name, label: string(info.displayName) || name, description: string(info.shortDescription) || string(skill.shortDescription) || string(skill.description) });
     }
@@ -24,7 +24,7 @@ export async function listCapabilities(codex: CodexRpc, cwd: string): Promise<Ca
   if (plugins.status === 'fulfilled') for (const market of objects(object(plugins.value).marketplaces)) {
     for (const plugin of objects(market.plugins)) {
       const { name, id } = plugin;
-      if (plugin.installed !== true || plugin.enabled !== true || !validName(name) || typeof id !== 'string' || !/^[\w.-]+@[\w.-]+$/.test(id)) continue;
+      if (plugin.installed !== true || plugin.enabled !== true || !validName(name) || reservedCapabilityName(name) || typeof id !== 'string' || !/^[\w.-]+@[\w.-]+$/.test(id)) continue;
       const info = object(plugin.interface);
       items.set('plugin:' + id, { id, kind: 'plugin', name, label: string(info.displayName) || name, description: string(info.shortDescription) });
     }
@@ -37,17 +37,17 @@ const empty = { tags: [], elements: [], inputs: [] };
 
 export async function resolveCapabilities(codex: CodexRpc, cwd: string, message: string, requested?: CapabilitySelection[]) {
   const picks = capabilitySelections(requested, message);
-  const mentions = skillMentions(message);
+  const mentions = capabilityMentions(message);
   if (!picks.length && !mentions.length) return empty;
   // If discovery isn't supported, ordinary prompts still reach Codex. Explicit
   // selections instead fail visibly, since silently dropping them is misleading.
   const catalog = await listCapabilities(codex, cwd).catch(error => { if (picks.length) throw error; return []; });
   const tags: CapabilityTag[] = picks.map(pick => {
     const known = catalog.find(item => item.kind === pick.kind && item.id === pick.id && item.name === pick.name);
-    if (!known) throw new Error(`$${pick.name} is no longer available in Codex. Remove it or pick it again.`);
+    if (!known) throw new Error(`${capabilityToken(pick.name)} is no longer available in Codex. Remove it or pick it again.`);
     return { ...pick, label: known.label };
   });
-  tags.push(...matchSkillMentions(mentions, catalog, picks));
+  tags.push(...matchCapabilityMentions(mentions, catalog, picks));
   tags.sort((a, b) => a.start - b.start);
   const elements = tags.map(tag => {
     const start = Buffer.byteLength(message.slice(0, tag.start));
@@ -71,10 +71,11 @@ export function restoreCapabilities(input: RecordValue, text: string): Capabilit
       typeof end !== 'number' || !Number.isSafeInteger(end) || end <= start || end > bytes.length) return [];
     try {
       const tag = object(JSON.parse(placeholder.slice(marker.length)));
-      if (typeof tag.label !== 'string' || !tag.label || tag.label.length > 300 ||
-        !validName(tag.name) || bytes.subarray(start, end).toString() !== capabilityToken(tag.name)) return [];
+      if (typeof tag.label !== 'string' || !tag.label || tag.label.length > 300 || !validName(tag.name)) return [];
+      const token = bytes.subarray(start, end).toString();
+      if (token !== capabilityToken(tag.name) && token !== capabilityToken(tag.name, '$')) return [];
       return [{ ...tag, start: bytes.subarray(0, start).toString().length }];
     } catch { return []; }
   });
-  return capabilitySelections<CapabilityTag>(raw, text);
+  return capabilitySelections<CapabilityTag>(raw, text, true);
 }

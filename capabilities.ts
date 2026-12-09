@@ -2,25 +2,32 @@ export type Capability = { id: string; kind: 'skill' | 'plugin'; name: string; l
 export type CapabilitySelection = Pick<Capability, 'id' | 'name' | 'kind'> & { start: number };
 export type CapabilityTag = CapabilitySelection & { label: string };
 
-export function capabilityToken(name: string) { return '$' + name; }
+export function capabilityToken(name: string, trigger: '/' | '$' = '/') { return trigger + name; }
+
+export function reservedCapabilityName(name: string) { return name.toLowerCase() === 'goal'; }
 
 export function validName(name: unknown): name is string {
   return typeof name === 'string' && /^[\p{L}\p{N}_-]{1,160}$/u.test(name);
 }
 
-export function capabilityAt(text: string, selection: Pick<CapabilitySelection, 'name' | 'start'>) {
-  const token = capabilityToken(selection.name), { start } = selection;
+export function capabilityAt(text: string, selection: Pick<CapabilitySelection, 'name' | 'start'>, trigger: '/' | '$' = '/') {
+  const token = capabilityToken(selection.name, trigger), { start } = selection;
+  const next = text[start + token.length] ?? '';
+  if (trigger === '/' && (reservedCapabilityName(selection.name) ||
+    (start > 0 && !/[\s([{]/u.test(text[start - 1])) ||
+    /[/\\]/u.test(next) || (next === '.' && /[\p{L}\p{N}_-]/u.test(text[start + token.length + 1] ?? '')))) return false;
   return text.slice(start, start + token.length) === token &&
-    (!start || !/[\p{L}\p{N}_$\\-]/u.test(text[start - 1])) &&
-    !/[\p{L}\p{N}_-]/u.test(text[start + token.length] ?? '');
+    (trigger !== '$' || !start || !/[\p{L}\p{N}_$\\-]/u.test(text[start - 1])) &&
+    !/[\p{L}\p{N}_-]/u.test(next);
 }
 
-export function capabilitySelections<T extends CapabilitySelection>(value: unknown, text: string): T[] {
-  if (!Array.isArray(value)) return [];
+export function capabilitySelections<T extends CapabilitySelection>(value: unknown, text: string, allowLegacy = false): T[] {
+  if (!Array.isArray(value) || !value.length) return [];
+  const mentions = new Map(capabilityMentions(text).map(item => [item.start, item.name]));
   const sorted = value.slice(0, 24).filter(item => item && ['skill', 'plugin'].includes(item.kind) &&
     typeof item.id === 'string' && item.id.length > 0 && item.id.length <= 4096 &&
     validName(item.name) && Number.isSafeInteger(item.start) && item.start >= 0 &&
-    capabilityAt(text, item)).sort((a, b) => a.start - b.start);
+    (mentions.get(item.start) === item.name || (allowLegacy && capabilityAt(text, item, '$')))).sort((a, b) => a.start - b.start);
   return sorted.filter((item, index) => !index || item.start >= sorted[index - 1].start + capabilityToken(sorted[index - 1].name).length);
 }
 
@@ -35,33 +42,45 @@ export function moveCapabilities<T extends CapabilitySelection>(items: T[] | und
     item.start + capabilityToken(item.name).length <= start ? [item] : []), after);
 }
 
-export function skillMentions(message: string) {
-  // Keep shell snippets as text, not invocations. Longer fences may contain
-  // shorter delimiters, and backticks inside a fence don't close it.
+export function capabilityMentions(message: string, includeEmpty = false) {
+  // Code and math are literal content. Keep the picker out of unfinished
+  // formulas too; a single-dollar delimiter cannot span lines.
   const mentions: { name: string; start: number }[] = [];
-  let fence = '', inline = 0;
-  for (const match of message.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)|(`+)|\$([\p{L}\p{N}_-]{1,160})/gmu)) {
-    const [, marker, suffix, ticks, name] = match;
+  let fence = '', inline = 0, math = '';
+  for (const match of message.matchAll(/^ {0,3}(`{3,}|~{3,})([^\r\n]*)|(`+)|(\$+)|(\\[()[\]\\$])|(\r?\n)|\/([\p{L}\p{N}_-]{0,160})/gmu)) {
+    const [, marker, suffix, ticks, dollars, escaped, newline, name] = match;
     if (marker) {
-      if (!fence) { fence = marker; inline = 0; }
+      if (!fence && !math) { fence = marker; inline = 0; }
       else if (marker[0] === fence[0] && marker.length >= fence.length && !suffix.trim()) fence = '';
       continue;
     }
     if (fence) continue;
-    if (ticks) { inline = inline === ticks.length ? 0 : inline || ticks.length; continue; }
     const start = match.index;
-    if (!inline && name && capabilityAt(message, { name, start })) mentions.push({ name, start });
+    if (newline) { if (math === '$' || math === '\\)') math = ''; continue; }
+    if (ticks && !math) { inline = inline === ticks.length ? 0 : inline || ticks.length; continue; }
+    if (inline) continue;
+    if (dollars) {
+      if (math === dollars && (dollars !== '$' || (/\S/u.test(message[start - 1] ?? '') && !/\d/u.test(message[start + 1] ?? '')))) math = '';
+      else if (!math && (dollars === '$$' || (dollars === '$' && /\S/u.test(message[start + 1] ?? '')))) math = dollars;
+      continue;
+    }
+    if (escaped) {
+      if (escaped === math) math = '';
+      else if (!math && (escaped === '\\(' || escaped === '\\[')) math = escaped === '\\(' ? '\\)' : '\\]';
+      continue;
+    }
+    if (!math && name !== undefined && (name || includeEmpty) && capabilityAt(message, { name, start })) mentions.push({ name, start });
   }
   return mentions;
 }
 
-export function matchSkillMentions(mentions: ReturnType<typeof skillMentions>, catalog: Capability[], selected: CapabilitySelection[]): CapabilityTag[] {
-  const skills = new Map<string, Capability | null>();
-  for (const item of catalog) if (item.kind === 'skill') skills.set(item.name, skills.has(item.name) ? null : item);
+export function matchCapabilityMentions(mentions: ReturnType<typeof capabilityMentions>, catalog: Capability[], selected: CapabilitySelection[]): CapabilityTag[] {
+  const unique = new Map<string, Capability | null>();
+  for (const item of catalog) if (!reservedCapabilityName(item.name)) unique.set(item.name, unique.has(item.name) ? null : item);
   const found: CapabilityTag[] = [];
   for (const { name, start } of mentions) {
     if (found.length + selected.length >= 24) break;
-    const match = skills.get(name);
+    const match = unique.get(name);
     if (match && !selected.some(tag => tag.start === start)) {
       const { id, kind, label } = match;
       found.push({ id, kind, label, name, start });

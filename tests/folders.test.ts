@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
-import { UNSORTED, dropFolder, folderAncestors, orderedFolders, relocateFolder, removeFolder } from '../folders.ts';
+import { UNSORTED, dropFolder, folderAncestors, orderedFolders, orderedSessions, placeSession, relocateFolder, removeFolder } from '../folders.ts';
 import { MetadataStore, validatePreferences } from '../server/sessions.ts';
 import type { Folder } from '../shared.ts';
 const preferences = { groups: [] as Folder[], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false };
@@ -25,6 +25,15 @@ test('folder reordering, nesting, top-level moves and removal retain descendants
   assert.equal(removeFolder(nested, UNSORTED), nested, 'The automatic destination cannot disappear.');
   assert.equal(relocateFolder(nested, 'b').find(f => f.id === 'b')!.parentId, undefined);
   assert.equal(dropFolder(groups, UNSORTED, 'a', 'before')[0].id, UNSORTED, 'Unsorted is a real, reorderable folder.');
+});
+
+test('session order preserves unarranged chats and other folders', () => {
+  const sessions = ['recent', 'a', 'b', 'c'].map(path => ({ path }));
+  assert.deepEqual(orderedSessions(sessions, ['c', 'a', 'b']).map(row => row.path), ['recent', 'c', 'a', 'b']);
+  assert.deepEqual(placeSession(['other', 'c', 'a', 'b'], ['recent', 'c', 'a', 'b'], 'a', 'b', 'after'), ['other', 'recent', 'c', 'b', 'a']);
+  assert.equal(placeSession([], ['a', 'b'], 'a', 'b', 'before'), undefined);
+  assert.deepEqual(validatePreferences({ ...preferences, sessionOrder: ['a', 'a', 'b'] }).sessionOrder, ['a', 'b']);
+  assert.throws(() => validatePreferences({ ...preferences, sessionOrder: [42] }), /chat order/);
 });
 
 test('folder hierarchy validation rejects cycles, missing parents and invalid values', () => {

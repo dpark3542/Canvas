@@ -57,7 +57,9 @@ test('only submitted notes are polished, with explicit opt-in and undo', async (
     await page.waitForTimeout(1050); // A draft must never auto-polish, even while enabled.
     expect(requests).toEqual([]);
     await submit(page);
-    await expect(saved(page)).toContainText(edited);
+    await expect(saved(page)).toContainText('Check the costs using');
+    await expect(saved(page).locator('.katex')).toBeVisible();
+    await expect.poll(() => page.evaluate(id => JSON.parse(localStorage.getItem(`canvas.notes.list.${id}`) ?? '[]').at(-1)?.text, first)).toBe(edited);
     await expect(note(page)).toHaveValue('');
     expect(requests).toEqual([{ text: original }]);
     expect(JSON.stringify(fixture.requests)).not.toContain(original);
@@ -65,12 +67,17 @@ test('only submitted notes are polished, with explicit opt-in and undo', async (
     await app.agent.open({ cwd: fixture.cwd });
     await expect(saved(page)).toHaveCount(0);
     await app.agent.open({ path: first });
-    await expect(saved(page)).toContainText(edited);
+    await expect(saved(page)).toContainText('Check the costs using');
+    await expect(saved(page).locator('.katex')).toBeVisible();
+    await expect.poll(() => page.evaluate(id => JSON.parse(localStorage.getItem(`canvas.notes.list.${id}`) ?? '[]').at(-1)?.text, first)).toBe(edited);
     await page.reload();
     await page.getByRole('button', { name: 'Open conversation details' }).click();
-    await expect(saved(page)).toContainText(edited);
+    await expect(saved(page)).toContainText('Check the costs using');
+    await expect(saved(page).locator('.katex')).toBeVisible();
+    await expect.poll(() => page.evaluate(id => JSON.parse(localStorage.getItem(`canvas.notes.list.${id}`) ?? '[]').at(-1)?.text, first)).toBe(edited);
     await undo(page).click();
-    await expect(saved(page)).toContainText(original);
+    await expect(saved(page)).toContainText('check the costs using');
+    await expect.poll(() => page.evaluate(id => JSON.parse(localStorage.getItem(`canvas.notes.list.${id}`) ?? '[]').at(-1)?.text, first)).toBe(original);
     expect(requests).toEqual([{ text: original }]); // Switching, reload, and undo do not start another request.
   });
 });
@@ -118,5 +125,24 @@ test('a late polish preserves notes submitted in another tab or chat', async ({ 
     await app.agent.open({ path: first });
     await expect(saved(page).getByRole('listitem').last()).toContainText('first chat note');
     expect(requests).toEqual(['earlier note', 'later note', 'first chat note']);
+  });
+});
+
+test('deleting a note during polish does not restore it', async ({ page }) => {
+  await withNotes(page, async (_app, _fixture, first) => {
+    let release: (() => void) | undefined;
+    await page.route('**/api/notes/polish', async route => {
+      await new Promise<void>(resolve => { release = resolve; });
+      await route.fulfill({ json: { text: 'Stale polished note.' } }).catch(() => {});
+    });
+    await setPolish(page, true);
+    await note(page).fill('note to delete');
+    await submit(page);
+    await expect.poll(() => Boolean(release)).toBe(true);
+    try {
+      await saved(page).getByRole('button', { name: 'Delete note' }).click();
+      await expect(saved(page)).toHaveCount(0);
+    } finally { release?.(); }
+    expect(await page.evaluate(id => localStorage.getItem(`canvas.notes.list.${id}`), first)).toBe('[]');
   });
 });

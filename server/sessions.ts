@@ -56,7 +56,9 @@ export function validatePreferences(input: unknown): Preferences {
     if (!path || typeof id !== 'string' || !ids.has(id)) throw new Error('Unknown session folder.');
     return [path, id];
   }));
-  return { groups, sessionGroups, ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
+  if (p.sessionOrder !== undefined && (!Array.isArray(p.sessionOrder) || p.sessionOrder.length > 5_000 ||
+      p.sessionOrder.some(path => typeof path !== 'string' || !path || path.length > 256))) throw new Error('Invalid chat order.');
+  return { groups, sessionGroups, ...(p.sessionOrder !== undefined ? { sessionOrder: [...new Set(p.sessionOrder)] } : {}), ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
 // This width is persisted independently from the full sidebar preference form.

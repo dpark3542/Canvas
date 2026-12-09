@@ -1,3 +1,4 @@
+import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
@@ -30,6 +31,10 @@ export async function api<T>(path: string, input?: unknown): Promise<T> {
     return value;
   } finally { if (input !== undefined) pendingWrites--; }
 }
+const loadHooks = () => api<HooksView>('/api/hooks');
+const changeHook = (action: HookAction, hook: CanvasHook, sessionId: string | null) =>
+  api<HooksView>('/api/hooks', { action, sessionId, key: hook.key, hash: hook.currentHash });
+
 type Modal = { kind: 'new' } | { kind:'goal'; initial?:string; sessionId?:string } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder: Folder } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
 const blankView: Snapshot = { state: null, cwd: '', transcript: emptyTranscript(), history: { revision: 'empty', offset: 0 }, runningSessions: [] };
 type SessionPreview = Pick<Snapshot, 'cwd' | 'transcript' | 'history'> & { path: string };
@@ -462,7 +467,7 @@ export function App() {
   const rightWidth = Math.min(rightMax, rightResizeWidth ?? metadata?.rightPaneWidth ?? sidebarSizes.right);
   return <><div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px`, '--right-pane-open-width': `${rightWidth}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
-      {metadata && <Sidebar metadata={metadata} autoUpdateAvailable={boot?.autoUpdateAvailable} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      {metadata && <Sidebar metadata={metadata} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>

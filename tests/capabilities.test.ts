@@ -1,20 +1,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { moveCapabilities, type CapabilitySelection } from '../capabilities.ts';
+import { capabilityMentions, matchCapabilityMentions, moveCapabilities, type CapabilitySelection } from '../capabilities.ts';
 import { resolveCapabilities, restoreCapabilities } from '../server/capabilities.ts';
 import { FakeCodex } from './fake-codex.ts';
 
 const skill: CapabilitySelection = { kind: 'skill', id: '/fixture/.agents/skills/imagegen/SKILL.md', name: 'imagegen', start: 0 };
 
 test('keeps the selected capability attached to the same token as the draft is edited', () => {
-  assert.deepEqual(moveCapabilities([skill], '$imagegen hello', '✨ $imagegen hello'), [{ ...skill, start: 2 }]);
-  assert.deepEqual(moveCapabilities([skill], '$imagegen hello', '$imagegen-new hello'), []);
-  assert.deepEqual(moveCapabilities([skill], '$imagegen hello', 'hello'), []);
+  assert.deepEqual(moveCapabilities([skill], '/imagegen hello', '✨ /imagegen hello'), [{ ...skill, start: 2 }]);
+  assert.deepEqual(moveCapabilities([skill], '/imagegen hello', '/imagegen-new hello'), []);
+  assert.deepEqual(moveCapabilities([skill], '/imagegen hello', 'hello'), []);
 });
 
 test('uses Codex byte ranges and rejects unlisted skill paths', async () => {
   const codex = new FakeCodex();
-  const message = '✨ $imagegen hello';
+  const message = '✨ /imagegen hello';
   const resolved = await resolveCapabilities(codex, '/fixture', message, [{ ...skill, start: 2 }]);
   assert.deepEqual(resolved.inputs, [{ type: 'skill', name: 'imagegen', path: skill.id }]);
   assert.deepEqual(resolved.elements[0].byteRange, { start: 4, end: 13 });
@@ -22,10 +22,38 @@ test('uses Codex byte ranges and rejects unlisted skill paths', async () => {
   await assert.rejects(resolveCapabilities(codex, '/fixture', message, [{ ...skill, id: '/outside/SKILL.md', start: 2 }]), /no longer available/);
 });
 
-test('automatically resolves complete installed skill names without touching literals or prefixes', async () => {
+test('resolves exact skill and plugin names, but not goal, paths, code or math', async () => {
   const codex = new FakeCodex();
-  const message = ['Use $imagegen.', '$imagege $imagegen-off `$imagegen` $$imagegen', '\\$imagegen', '```sh', 'echo `date` $imagegen', '```', '~~~sh', 'echo ``date`` $imagegen', '~~~'].join('\n');
+  const message = [
+    'Use /imagegen. Then /fixture-docs.',
+    '/imagege /imagegen-off /goal /imagegen/config /imagegen.md https://imagegen',
+    '`/imagegen` \\/imagegen',
+    '```sh', 'echo /imagegen', '```', '~~~sh', 'echo /imagegen', '~~~',
+    '$imagegen$ $x /imagegen$ $$ /imagegen $$ \\(x /imagegen\\) \\[ /imagegen \\]',
+  ].join('\n');
   const resolved = await resolveCapabilities(codex, '/fixture', message);
-  assert.deepEqual(resolved.tags, [{ ...skill, start: 4, label: 'Image Gen' }]);
-  assert.deepEqual(resolved.inputs, [{ type: 'skill', name: 'imagegen', path: skill.id }]);
+  assert.deepEqual(resolved.tags.map(tag => [tag.name, tag.start]), [['imagegen', 4], ['fixture-docs', 20]]);
+  assert.deepEqual(resolved.inputs, [{ type: 'skill', name: 'imagegen', path: skill.id },
+    { type: 'mention', name: 'fixture-docs', path: 'plugin://fixture-docs@fixture' }]);
+  assert.deepEqual(capabilityMentions('Working through $x /', true), []);
+});
+
+test('an ambiguous slash token needs a choice, and goal cannot be used as a capability', () => {
+  const catalog = [
+    { ...skill, label: 'Image Gen', description: '' },
+    { kind: 'plugin' as const, id: 'imagegen@fixture', name: 'imagegen', label: 'Image Plugin', description: '' },
+    { kind: 'skill' as const, id: 'goal', name: 'goal', label: 'Goal Skill', description: '' },
+  ];
+  assert.deepEqual(matchCapabilityMentions(capabilityMentions('/imagegen /goal'), catalog, []), []);
+});
+
+test('retains legacy dollar metadata only when restoring existing messages', async () => {
+  const codex = new FakeCodex();
+  const message = '✨ $imagegen';
+  const tag = { ...skill, start: 2, label: 'Image Gen' };
+  const element = { byteRange: { start: 4, end: 13 }, placeholder: 'canvas-capability:' + JSON.stringify(tag) };
+  assert.deepEqual(restoreCapabilities({ text_elements: [element] }, message), [tag]);
+  const none = await resolveCapabilities(codex, '/fixture', message, [tag]);
+  assert.deepEqual(none.inputs, []);
+  assert.equal(codex.requests.length, 0);
 });

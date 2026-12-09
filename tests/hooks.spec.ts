@@ -1,0 +1,56 @@
+import { test, expect } from '@playwright/test';
+import { join } from 'node:path';
+import { createCanvasServer } from '../server/index.ts';
+import { createFixture } from './fixture.ts';
+
+test('Hooks lists review state and offers Trust and Remove, without Create or managed changes', async ({ page }) => {
+  const fixture = await createFixture();
+  const request = fixture.codex.request.bind(fixture.codex);
+  const hash = 'sha256:' + '0'.repeat(64);
+  const project = { key: 'C:\\work\\a.b\\.codex\\hooks.json:stop:0:0', currentHash: hash, enabled: true,
+    eventName: 'stop', source: 'project', sourcePath: 'C:\\work\\a.b\\.codex\\hooks.json', isManaged: false, trustStatus: 'untrusted',
+    handlerType: 'command', command: './scripts/check-build.sh', timeoutSec: 60 };
+  const managed = { ...project, key: 'fixture-managed', eventName: 'sessionStart', source: 'system', isManaged: true, trustStatus: 'managed' };
+  const writes: { edits: { keyPath: string; value: unknown }[]; reloadUserConfig: boolean; filePath?: string }[] = [];
+  fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+    if (method === 'hooks/list') return { data: [{ cwd: fixture.cwd, hooks: [project, managed] }] } as T;
+    if (method === 'config/batchWrite') {
+      const input = params as typeof writes[number];
+      writes.push(input);
+      if (input.edits[0].value === false) project.enabled = false;
+      else project.trustStatus = 'trusted';
+      return {} as T;
+    }
+    return request<T>(method, params);
+  };
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    const sessionId = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.getByRole('button', { name: /^Hooks/ }).click();
+    const panel = page.locator('.hooks-popover');
+    const row = panel.getByRole('region', { name: 'Stop hook' });
+    await expect(row.getByText('Needs review · Skipped')).toBeVisible();
+    await expect(row.getByText(project.command, { exact: true })).toBeVisible();
+    await expect(panel.getByRole('button', { name: /Create/i })).toHaveCount(0);
+    await expect(panel.getByRole('region', { name: 'SessionStart hook' }).getByRole('button')).toHaveCount(0);
+    async function post(body: object) {
+      return page.evaluate(async input => {
+        const r = await fetch('/api/hooks', { method: 'POST', headers: { 'X-Canvas-Request': '1', 'Content-Type': 'application/json' }, body: JSON.stringify(input) });
+        return r.status;
+      }, body);
+    }
+    expect(await post({ sessionId, key: project.key, hash: 'sha256:' + 'f'.repeat(64), action: 'trust' })).toBe(409);
+    expect(await post({ sessionId, key: managed.key, hash, action: 'remove' })).toBe(409);
+    expect(await post({ sessionId: 'stale-chat', key: project.key, hash, action: 'trust' })).toBe(409);
+    expect(writes).toHaveLength(0);
+    await row.getByRole('button', { name: 'Trust', exact: true }).click();
+    await expect(row.getByText('Trusted', { exact: true })).toBeVisible();
+    expect(writes[0]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.trusted_hash`, mergeStrategy: 'upsert', value: hash }], reloadUserConfig: true });
+    await row.getByRole('button', { name: 'Remove', exact: true }).click();
+    await expect(row).toHaveCount(0);
+    expect(writes[1]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.enabled`, mergeStrategy: 'upsert', value: false }], reloadUserConfig: true });
+    await page.keyboard.press('Escape');
+    await expect(panel).toBeHidden();
+  } finally { await app.close(); await fixture.close(); }
+});

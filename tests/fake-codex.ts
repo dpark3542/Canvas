@@ -54,15 +54,15 @@ export class FakeCodex implements CodexRpc {
   }
   private id(prefix: string) { this.sequence++; return `${prefix}-${this.sequence}-${randomUUID().slice(0, 8)}`; }
   private now() { return Date.now(); }
-  private response(thread: Thread) {
-    return { thread: this.publicThread(thread), model: thread.model, modelProvider: thread.modelProvider, reasoningEffort: thread.reasoningEffort };
+  private response(thread: Thread, excludeTurns = false) {
+    return { thread: this.publicThread(thread, excludeTurns), model: thread.model, modelProvider: thread.modelProvider, reasoningEffort: thread.reasoningEffort };
   }
-  private publicThread(thread: Thread) {
+  private publicThread(thread: Thread, excludeTurns = false) {
     const first = thread.turns.flatMap(turn => turn.items).find(item => item.type === 'userMessage');
     return {
       id: thread.id, cwd: thread.cwd, name: thread.name, model: thread.model, modelProvider: thread.modelProvider, reasoningEffort: thread.reasoningEffort,
       createdAt: thread.createdAt / 1000, updatedAt: thread.updatedAt / 1000, recencyAt: thread.recencyAt / 1000, status: copy(thread.status),
-      preview: first ? inputText(Array.isArray(first.content) ? first.content : []) : '', forkedFromId: thread.forkedFromId, turns: copy(thread.turns),
+      preview: first ? inputText(Array.isArray(first.content) ? first.content : []) : '', forkedFromId: thread.forkedFromId, turns: excludeTurns ? [] : copy(thread.turns),
       sessionId: thread.id, path: null, ephemeral: false,
     };
   }
@@ -138,7 +138,13 @@ export class FakeCodex implements CodexRpc {
         { name: 'fixture-off', id: 'fixture-off@fixture', enabled: true, installed: false },
       ] }] } as T;
       case 'thread/read': return { thread: this.publicThread(this.requireThread(params)) } as T;
-      case 'thread/resume': return this.response(this.requireThread(params)) as T;
+      case 'thread/resume': return this.response(this.requireThread(params), params.excludeTurns === true) as T;
+      case 'thread/turns/list': {
+        const turns = [...this.requireThread(params).turns].reverse();
+        const start = typeof params.cursor === 'string' ? turns.findIndex(turn => turn.id === params.cursor) + 1 : 0;
+        const data = turns.slice(start, start + Number(params.limit ?? 20));
+        return { data: copy(data), nextCursor: start + data.length < turns.length ? data.at(-1)?.id : null } as T;
+      }
       case 'thread/goal/get': return { goal: copy(this.goals.get(this.requireThread(params).id) ?? null) } as T;
       case 'thread/goal/set': {
         const threadId = this.requireThread(params).id, previous = this.goals.get(threadId);

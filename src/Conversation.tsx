@@ -10,6 +10,7 @@ import { ActivityStack, Disclosure, ToolBlock, ToolOutput } from './ToolActivity
 import { activityDuration, toolDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { Annotations } from './Annotations.tsx';
+import { AnnotationMath } from './AnnotationMath.tsx';
 import type { Annotation } from './annotations.ts';
 import { assistantStatus, conversationTurns, messageKey, rendersToolResult, workState, type ActivityGroup, type ActivityStep, type AssistantEntry, type ConversationWork, type WorkState } from './turns.ts';
 import { Icon } from './Icon.tsx';
@@ -26,7 +27,8 @@ const mermaidConfig = {
     lineColor: '#77739d', edgeLabelBackground: '#f0eff7',
   },
 };
-const plugins = { code, math: createMathPlugin({ singleDollarTextMath: true }), mermaid: createMermaidPlugin({ config: mermaidConfig }) };
+const textPlugins = { code, math: createMathPlugin({ singleDollarTextMath: true }) };
+const plugins = { ...textPlugins, mermaid: createMermaidPlugin({ config: mermaidConfig }) };
 const mermaidOptions = { config: mermaidConfig };
 const markdownControls = { code: false, table: false, image: false, mermaid: { copy: false, download: false, fullscreen: false, panZoom: true } } as const;
 export type BookmarkControl = { source: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
@@ -56,10 +58,11 @@ function normalizeMathSegment(value: string) {
       if (end < 0) return result + value.slice(index);
       result += value.slice(index, end + length); index = end + length; continue;
     }
-    const display = value.startsWith('\\[', index) && !escaped(value, index);
+    const dollars = value.startsWith('$$', index) && value[index - 1] !== '$' && value[index + 2] !== '$' && !escaped(value, index);
+    const display = dollars || (value.startsWith('\\[', index) && !escaped(value, index));
     const inline = value.startsWith('\\(', index) && !escaped(value, index);
     if (!display && !inline) { result += value[index++]; continue; }
-    const delimiter = display ? '\\]' : '\\)';
+    const delimiter = dollars ? '$$' : display ? '\\]' : '\\)';
     const end = closingDelimiter(value, index + 2, delimiter);
     if (end < 0) { result += value[index++]; continue; }
     const source = value.slice(index + 2, end).trim();
@@ -159,12 +162,12 @@ function embedWorkspaceMedia(session: string) {
     visit(tree);
   };
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, diagrams = true }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; diagrams?: boolean }) {
   const source = useMemo(() => {
     let value = text;
     if (capabilities) for (let index = capabilities.length - 1; index >= 0; index--) {
-      const tag = capabilities[index], token = capabilityToken(tag.name);
-      value = value.slice(0, tag.start) + `[\\$${tag.name}](#canvas-capability-${index})` + value.slice(tag.start + token.length);
+      const tag = capabilities[index], trigger = text[tag.start] === '$' ? '$' : '/', token = capabilityToken(tag.name, trigger);
+      value = value.slice(0, tag.start) + `[${trigger === '$' ? '\\' : ''}${token}](#canvas-capability-${index})` + value.slice(tag.start + token.length);
     }
     return normalizeMathDelimiters(value);
   }, [capabilities, text]);
@@ -185,12 +188,12 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     a: ({ href, title, children }) => {
       const match = href?.match(/^#canvas-capability-(\d+)$/);
       const tag = match ? capabilities?.[Number(match[1])] : undefined;
-      if (tag) return <span className="capability-chip" title={capabilityToken(tag.name)}><Icon name="sparkles" size={12} />{tag.label}</span>;
+      if (tag) return <span className="capability-chip" title={capabilityToken(tag.name, text[tag.start] === '$' ? '$' : '/')}><Icon name="sparkles" size={12} />{tag.label}</span>;
       const url = transcriptLink(href);
       if (!url) return <>{children}</>;
       return <a href={url.href} title={title ?? url.href} target={url.protocol === 'mailto:' ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>;
     },
-  }), [capabilities, imageSession, streaming]);
+  }), [capabilities, imageSession, streaming, text]);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!bookmark || !root.current) return;
@@ -237,7 +240,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} mermaid={diagrams ? mermaidOptions : undefined} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 const noAnnotations: Annotation[] = [];
@@ -396,8 +399,8 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
     {!!sentNotes?.length && <ul className="sent-annotations" role="list" aria-label="Sent annotations">
       {sentNotes.map((note, index) => <li key={index}>
         <button type="button" className="sent-annotation" title="Jump to annotated text" onClick={() => onJumpAnnotation(note)}>
-          <span className="sent-annotation-quote"><Icon name="comment" size={14} /><span>{note.quote}</span></span>
-          <span>{note.comment}</span>
+          <span className="sent-annotation-quote"><Icon name="comment" size={14} /><span><AnnotationMath text={note.quote} /></span></span>
+          <span><AnnotationMath text={note.comment} /></span>
         </button>
       </li>)}
     </ul>}
@@ -590,15 +593,21 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
   }
   function prepareSent(note: PromptAnnotation) {
     const key = note.anchor?.sourceKey.split('|')[0];
-    const position = Number(note.source.match(/ · (\d+)$/)?.[1] ?? NaN);
+    const position = Number(note.source.match(/ · (-?\d+)$/)?.[1] ?? NaN);
     const exact = visible.findIndex((message, index) => messageKey(message, offset + index) === key);
-    const fallback = position >= offset ? visible[position - offset] : undefined;
+    // Numeric links from before native paging are absolute positions. Their
+    // index is only meaningful once the beginning of the history is loaded.
+    const legacy = key?.match(/^([^:]+):(\d+):-?\d+$/);
+    const matches = legacy ? visible.flatMap((message, index) =>
+      message.role === legacy[1] && message.timestamp === Number(legacy[2]) ? [index] : []) : [];
+    const fallback = !before && position >= 0 ? visible[position] : undefined;
     const label = fallback?.role === 'assistant' ? 'Codex' : fallback?.role === 'user' ? 'You' : fallback?.role;
-    const source = exact >= 0 ? key! : fallback && note.source === `${label} message · ${position}` ? messageKey(fallback, position) : undefined;
-    if (!source) {
-      if ((key || position < offset) && before && !loading && !error) void loadEarlier('read');
-      return { ready: !before || !!error || (!key && !(position < offset)) };
+    const index = exact >= 0 ? exact : matches.length === 1 ? matches[0] : fallback && note.source === `${label} message · ${position}` ? position : -1;
+    if (index < 0) {
+      if (before && (key || Number.isFinite(position)) && !loading && !error) void loadEarlier('read');
+      return { ready: !before || !!error || (!key && !Number.isFinite(position)) };
     }
+    const source = messageKey(visible[index], offset + index);
     const anchored = note.anchor ? source + note.anchor.sourceKey.slice(key!.length) : undefined;
     return { source, anchored, ready: prepare(anchored ?? source) };
   }
@@ -645,6 +654,6 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
       {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
-    <Annotations root={scroller} annotations={annotations} focus={annotationFocus} sentJump={sentJump} onPrepareSent={prepareSent} onAdd={onAddAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
+    <Annotations root={scroller} annotations={annotations} focus={annotationFocus} sentJump={sentJump} historyStatus={`${before}:${loading}:${error}`} onPrepareSent={prepareSent} onAdd={onAddAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
   </div>;
 }

@@ -3,7 +3,7 @@ import { visibleMessages, type HistoryPage, type Transcript } from '../shared.ts
 export const HISTORY_PAGE_SIZE = 40;
 export const HISTORY_PAGE_BYTES = 256 * 1024;
 
-// This pages only the browser's view. Codex owns and loads the complete native conversation.
+// This pages the turns Canvas has fetched. Codex owns the underlying conversation.
 // A call and its results travel together, even across large parallel-tool batches.
 export function historyPage(transcript: Transcript, revision: string, before?: number): HistoryPage {
   const visible = visibleMessages(transcript.messages);

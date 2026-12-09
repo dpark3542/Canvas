@@ -2,11 +2,14 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { Model, SessionState } from '../shared.ts';
 import type { Annotation } from './annotations.ts';
 import { readImages, type Draft } from './drafts.ts';
-import { capabilitySelections, capabilityToken, matchSkillMentions, moveCapabilities, skillMentions, type Capability, type CapabilityTag } from '../capabilities.ts';
+import { capabilityMentions, capabilitySelections, capabilityToken, matchCapabilityMentions, moveCapabilities, reservedCapabilityName, type Capability, type CapabilityTag } from '../capabilities.ts';
 import { DraftSkillChips } from './DraftSkillChips.tsx';
 import './capability.css';
+import { AnnotationMath } from './AnnotationMath.tsx';
 import { Icon } from './Icon.tsx';
 import { matches, shortcuts } from './shortcuts.ts';
+
+const goalOption = { id: 'goal', kind: 'command', name: 'goal', label: 'Goal', description: '' } as const;
 
 export function Composer({ draft, update, busy, pending, connected, hasMessages, state, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities }: {
   draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; connected: boolean; hasMessages: boolean;
@@ -20,34 +23,37 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   const mounted = useRef(true);
   const [reading, setReading] = useState(false);
   const menuId = useId();
-  const [query, setQuery] = useState<{ start: number; end: number; name: string }>();
+  const [typedQuery, setQuery] = useState<{ start: number; end: number; name: string }>();
   const [catalog, setCatalog] = useState<Capability[]>();
   const [loadFailed, setLoadFailed] = useState(false);
   const [selected, setSelected] = useState(0);
   const requested = useRef(false);
   const caret = useRef<number | undefined>(undefined);
-  const mentions = useMemo(() => skillMentions(draft.text), [draft.text]);
+  const mentions = useMemo(() => capabilityMentions(draft.text), [draft.text]);
   const draftTags = useMemo(() => {
     const picked = capabilitySelections<CapabilityTag>(draft.capabilities, draft.text);
     if (!catalog) return picked;
-    return [...picked, ...matchSkillMentions(mentions, catalog, picked).filter(tag => tag.start !== query?.start)];
-  }, [catalog, draft.capabilities, draft.text, mentions, query?.start]);
-  const options = query ? (catalog ?? []).filter(item => {
+    return [...picked, ...matchCapabilityMentions(mentions, catalog, picked)];
+  }, [catalog, draft.capabilities, draft.text, mentions]);
+  const query = typedQuery && !draftTags.some(tag => tag.start === typedQuery.start) ? typedQuery : undefined;
+  const candidates = query && !draft.text.slice(0, query.start).trim() ? [goalOption, ...catalog ?? []] : catalog ?? [];
+  const options = query ? candidates.filter(item => {
     const name = query.name.toLowerCase();
-    return item.name.toLowerCase().includes(name) || item.label.toLowerCase().includes(name);
+    return (item.kind === 'command' || !reservedCapabilityName(item.name)) &&
+      (item.name.toLowerCase().includes(name) || item.label.toLowerCase().includes(name));
   }).sort((a, b) => Number(b.name.toLowerCase() === query.name.toLowerCase()) - Number(a.name.toLowerCase() === query.name.toLowerCase())).slice(0, 8) : [];
   const highlighted = Math.min(selected, Math.max(0, options.length - 1));
   function syncQuery(input: HTMLTextAreaElement) {
     const { selectionStart: end, selectionEnd, value } = input;
-    const match = end === selectionEnd && value.slice(0, end).match(/(?:^|[\s([{])\$([\p{L}\p{N}_-]*)$/u);
-    if (!match || !connected || restoring || /[\p{L}\p{N}_-]/u.test(value[end] ?? '')) { setQuery(undefined); return; }
-    const start = end - match[1].length - 1;
-    if (draft.capabilities?.some(item => item.start === start && capabilityToken(item.name) === value.slice(start, end))) {
+    const match = connected && !restoring && end === selectionEnd &&
+      capabilityMentions(value, true).find(item => item.start + item.name.length + 1 === end);
+    if (!match || draft.capabilities?.some(item => item.start === match.start && capabilityToken(item.name) === value.slice(match.start, end))) {
       setQuery(undefined); return;
     }
+    const { start, name } = match;
     setQuery(previous => {
-      if (previous?.start === start && previous.end === end && previous.name === match[1]) return previous;
-      return { start, end, name: match[1] };
+      if (previous?.start === start && previous.end === end && previous.name === name) return previous;
+      return { start, end, name };
     });
   }
   useEffect(() => {
@@ -63,14 +69,17 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   function edit(value: string) {
     update(old => ({ ...old, text: value, capabilities: moveCapabilities(old.capabilities, old.text, value) }));
   }
-  function pick(item: Capability) {
+  function pick(item: Capability | typeof goalOption) {
     if (!query || !textarea.current) return;
     const { start, end } = query;
     const token = capabilityToken(item.name), insertion = token + (draft.text[end] === ' ' ? '' : ' ');
     const text = draft.text.slice(0, start) + insertion + draft.text.slice(end);
     caret.current = start + token.length + 1;
     setQuery(undefined);
-    update(old => ({ ...old, text, capabilities: [...moveCapabilities(old.capabilities, old.text, text), { start, id: item.id, name: item.name, kind: item.kind, label: item.label }] }));
+    update(old => {
+      const capabilities = moveCapabilities(old.capabilities, old.text, text);
+      return { ...old, text, capabilities: item.kind === 'command' ? capabilities : [...capabilities, { start, id: item.id, name: item.name, kind: item.kind, label: item.label }] };
+    });
     textarea.current.focus();
   }
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
@@ -98,7 +107,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   }
   return <>
     {draft.annotations.length > 0 && <div className="annotation-list" aria-label="Pending annotations">{draft.annotations.map((note, index) => <div className="annotation-card" key={note.id}>
-      <button type="button" className="annotation-jump" aria-label={`Go to annotation ${index + 1}: ${note.comment}`} onClick={() => onAnnotation(note)} title={`${note.quote}\n\n${note.comment}`}><span className="annotation-card-quote"><Icon name="comment" size={14} />{note.quote}</span><span>{note.comment}</span></button>
+      <button type="button" className="annotation-jump" aria-label={`Go to annotation ${index + 1}: ${note.comment}`} onClick={() => onAnnotation(note)} title={`${note.quote}\n\n${note.comment}`}><span className="annotation-card-quote"><Icon name="comment" size={14} /><span><AnnotationMath text={note.quote} /></span></span><span><AnnotationMath text={note.comment} /></span></button>
       <button type="button" className="annotation-remove" aria-label={`Delete annotation ${index + 1}`} onClick={() => update(old => ({ ...old, annotations: old.annotations.filter(a => a.id !== note.id) }))}><Icon name="close" size={14} /></button>
     </div>)}</div>}
     {draft.images.length > 0 && <div className="attachment-list" aria-label="Image attachments">{draft.images.map(image => <div className="attachment" key={image.id}><img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} /><button type="button" aria-label={`Remove image ${image.name}`} onClick={() => update(old => ({ ...old, images: old.images.filter(i => i.id !== image.id) }))}><Icon name="close" size={13} /></button></div>)}</div>}
@@ -133,7 +142,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
         <div id={menuId} role="listbox" aria-label="Skills and plugins">{options.map((item, index) =>
           <div key={item.kind + ':' + item.id} id={`${menuId}-${index}`} role="option" aria-selected={highlighted === index}
             onPointerMove={() => setSelected(index)} onPointerDown={event => event.preventDefault()} onClick={() => pick(item)}>
-            <Icon name="sparkles" size={15} /><span><strong>{item.label}</strong>{(item.label !== item.name || item.description) && <small>{[item.label !== item.name ? `$${item.name}` : '', item.description].filter(Boolean).join(' · ')}</small>}</span>
+            <Icon name="sparkles" size={15} /><span><strong>{item.label}</strong>{item.label !== item.name && <small>{capabilityToken(item.name)}</small>}</span>
             <span className="capability-kind">{item.kind}</span>
           </div>)}</div>
       </div>}

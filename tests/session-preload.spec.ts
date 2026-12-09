@@ -15,9 +15,8 @@ test('preloads only the first five chats per folder in bounded pages without ope
     reads.push(page);
     concurrent = Math.max(concurrent, ++inFlight);
     try {
-      const result = await request<{ thread: { turns: unknown[] } }>('thread/read', { threadId: page.threadId });
       await new Promise(resolve => setTimeout(resolve, 25));
-      return { data: result.thread.turns.slice(-page.limit).reverse() } as T;
+      return await request<T>(method, params);
     } finally { inFlight--; }
   };
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex });
@@ -37,7 +36,7 @@ test('preloads only the first five chats per folder in bounded pages without ope
     const desired = [...ordered.filter(row => left.includes(row.path)).slice(0, 5), ...ordered.filter(row => right.includes(row.path)).slice(0, 5)];
     await expect.poll(() => reads.length).toBe(10);
     expect(reads.map(read => read.threadId).sort()).toEqual(desired.map(row => row.id).sort());
-    expect(reads.every(read => read.limit === 24 && read.sortDirection === 'desc')).toBe(true);
+    expect(reads.every(read => read.limit === 20 && read.sortDirection === 'desc')).toBe(true);
     expect(concurrent).toBeLessThanOrEqual(2);
     expect(app.agent.view.state).toBeNull();
     expect(app.metadata.get().sessionActivity?.[right[0]]).toEqual({ completed: 10, read: 0 });
@@ -57,11 +56,11 @@ test('shows a warmed page before hydration finishes and discards it on failed ac
   let rejectNext = false;
   let release: (() => void) | undefined;
   codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
-    const { threadId, limit } = (params ?? {}) as { threadId: string; limit: number };
+    const { threadId } = (params ?? {}) as { threadId: string };
     if (method === 'thread/turns/list') {
-      const result = await request<{ thread: { turns: unknown[] } }>('thread/read', { threadId });
+      const result = await request<T>(method, params);
       warmed.add(threadId);
-      return { data: result.thread.turns.slice(-limit).reverse() } as T;
+      return result;
     }
     if (method === 'thread/resume' && (threadId === target.id || threadId === failTarget.id)) {
       await new Promise<void>(resolve => { release = resolve; });
@@ -94,4 +93,41 @@ test('shows a warmed page before hydration finishes and discards it on failed ac
     await expect(page.getByText('History reply 64', { exact: true })).toBeVisible();
     expect(app.agent.view.state?.sessionId).toBe(target.id);
   } finally { release?.(); await app.close(); await fixture.close(); }
+});
+
+test('warm switches reuse the first page and request older native turns only on scroll', async ({ page }) => {
+  const fixture = await createFixture();
+  const codex = fixture.codex;
+  const old = codex.seedHistory(fixture.cwd, 1);
+  const target = codex.seedHistory(fixture.cwd, 76);
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex });
+  try {
+    await app.agent.open({ path: old.id });
+    const requests = (method: string) => codex.requests.filter(call => call.method === method &&
+      (call.params as { threadId?: string }).threadId === target.id);
+    await expect.poll(() => requests('thread/turns/list').length).toBe(1);
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.locator(`[data-session-path="${target.id}"]`).click();
+    const transcript = page.getByLabel('Conversation', { exact: true });
+    await expect(transcript.getByText('History reply 75', { exact: true })).toBeInViewport();
+    await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toBeEditable();
+    expect(requests('thread/resume').map(call => call.params)).toEqual([{ threadId: target.id, excludeTurns: true }]);
+    expect(requests('thread/turns/list')).toHaveLength(1);
+    expect(app.agent.view.transcript.messages).toHaveLength(40);
+    await expect(transcript.getByText('History reply 55', { exact: true })).toHaveCount(0);
+    await transcript.hover();
+    await page.mouse.wheel(0, -10000);
+    await expect(transcript.getByText('History reply 55', { exact: true })).toHaveCount(1);
+    await expect(transcript.getByText('History reply 56', { exact: true })).toHaveCount(1);
+    await expect(transcript.getByText('History reply 0', { exact: true })).toHaveCount(0);
+    expect(requests('thread/turns/list')).toHaveLength(2);
+    expect(requests('thread/turns/list')[1].params).toEqual(expect.objectContaining({ limit: 20, cursor: expect.any(String) }));
+
+    await page.locator(`[data-session-path="${old.id}"]`).click();
+    await page.locator(`[data-session-path="${target.id}"]`).click();
+    await expect(transcript.getByText('History reply 75', { exact: true })).toBeInViewport();
+    await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toBeEditable();
+    await expect(transcript.getByText('History reply 55', { exact: true })).toHaveCount(0);
+    expect(requests('thread/turns/list')).toHaveLength(2);
+  } finally { await app.close(); await fixture.close(); }
 });

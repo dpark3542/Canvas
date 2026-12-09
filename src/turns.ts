@@ -1,6 +1,6 @@
 import type { Message, Transcript } from '../shared.ts';
 
-export const messageKey = (message: Message, position: number) => `${message.role}:${message.timestamp}:${position}`;
+export const messageKey = (message: Message, position: number) => message.entryId ? `${message.role}:id:${encodeURIComponent(message.entryId)}` : `${message.role}:${message.timestamp}:${position}`;
 export type ActivityStep = { key: string; message: number; block: number };
 type Working = { kind: 'working'; latest?: ActivityStep; note?: string };
 export type WorkState = { kind: 'worked' } | Working;

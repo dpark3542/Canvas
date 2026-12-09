@@ -39,3 +39,21 @@ export function removeFolder(groups: Folder[], id: string): Folder[] {
   // creation/reordering left the flat storage array in non-preorder form.
   return orderedFolders(groups).filter(f => f.id !== id).map(f => f.parentId === id ? { ...f, parentId: folder.parentId } : f);
 }
+
+
+// The recorded order applies only within each folder. Newly discovered chats
+// keep their default order above the explicitly arranged chats.
+export function orderedSessions<T extends { path: string }>(sessions: T[], order: readonly string[] | undefined): T[] {
+  if (!order?.length) return sessions;
+  const positions = new Map(order.map((path, index) => [path, index]));
+  return [...sessions].sort((a, b) => (positions.get(a.path) ?? -1) - (positions.get(b.path) ?? -1));
+}
+
+export function placeSession(order: readonly string[] | undefined, destination: readonly string[], source: string, target: string, position: 'before' | 'after'): string[] | undefined {
+  if (source === target || !destination.includes(target)) return;
+  const arranged = destination.filter(path => path !== source);
+  arranged.splice(arranged.indexOf(target) + Number(position === 'after'), 0, source);
+  if (arranged.length === destination.length && arranged.every((path, index) => path === destination[index])) return;
+  const moved = new Set(arranged);
+  return [...(order ?? []).filter(path => !moved.has(path)), ...arranged];
+}

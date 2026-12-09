@@ -1,15 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { PromptAnnotation } from '../shared.ts';
 import { matches } from './shortcuts.ts';
+import { AnnotationMath } from './AnnotationMath.tsx';
 import { Icon } from './Icon.tsx';
 import { annotationRange, scrollToAnnotation, selectedAnnotation, type Annotation } from './annotations.ts';
 
 type SelectionNote = NonNullable<ReturnType<typeof selectedAnnotation>>;
 type SentTarget = { source?: string; anchored?: string; ready: boolean };
 
-export function Annotations({ root, annotations, focus, sentJump, onAdd, onInspect, onPrepare, onPrepareSent, onUnavailable }: {
+export function Annotations({ root, annotations, focus, sentJump, historyStatus, onAdd, onInspect, onPrepare, onPrepareSent, onUnavailable }: {
   root: RefObject<HTMLDivElement | null>; annotations: Annotation[]; focus?: { id: string; request: number };
   sentJump?: { note: PromptAnnotation };
+  historyStatus?: string;
   onAdd: (annotation: Annotation) => void; onInspect: (sourceKey: string) => void;
   onPrepare: (sourceKey: string) => boolean; onPrepareSent: (note: PromptAnnotation) => SentTarget; onUnavailable: (sent?: boolean) => void;
 }) {
@@ -67,6 +69,7 @@ export function Annotations({ root, annotations, focus, sentJump, onAdd, onInspe
     rebuild();
     return () => { observer.disconnect(); resize.disconnect(); cancelAnimationFrame(frame); clearTimeout(unavailable); ranges.current.clear(); if ('highlights' in CSS) { CSS.highlights.delete('canvas-annotations'); CSS.highlights.delete('canvas-annotation-focus'); } };
   }, [annotations, focus, root]);
+  const retrySent = useRef<(() => void) | undefined>(undefined);
   useLayoutEffect(() => {
     const container = root.current;
     if (!sentJump || !container) return;
@@ -75,7 +78,10 @@ export function Annotations({ root, annotations, focus, sentJump, onAdd, onInspe
     const name = 'canvas-sent-annotation', alpha = '--sent-annotation-alpha';
     let frame = 0, fade = 0, expiry: ReturnType<typeof setTimeout> | undefined;
     let unavailable: ReturnType<typeof setTimeout> | undefined;
-    const observer = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(find); });
+    const schedule = () => { if (!frame && !finished) frame = requestAnimationFrame(find); };
+    let finished = false;
+    const observer = new MutationObserver(schedule);
+    retrySent.current = schedule;
     const clearHighlight = () => {
       if ('highlights' in CSS) CSS.highlights.delete(name);
       container.style.removeProperty(alpha);
@@ -124,9 +130,9 @@ export function Annotations({ root, annotations, focus, sentJump, onAdd, onInspe
           .map(element => annotationRange(element, { quote: note.quote, start: 0, end: note.quote.length, prefix: '', suffix: '' }))
           .find(Boolean);
       if (range) {
-        observer.disconnect(); clearTimeout(unavailable); reveal(range);
+        finished = true; observer.disconnect(); clearTimeout(unavailable); reveal(range);
       } else if (ready && !unavailable) {
-        unavailable = setTimeout(() => { observer.disconnect(); callbacks.current.onUnavailable(true); }, 1500);
+        unavailable = setTimeout(() => { finished = true; observer.disconnect(); callbacks.current.onUnavailable(true); }, 1500);
       } else if (!ready) {
         clearTimeout(unavailable); unavailable = undefined;
       }
@@ -134,10 +140,12 @@ export function Annotations({ root, annotations, focus, sentJump, onAdd, onInspe
     observer.observe(container, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open', 'hidden'] });
     find();
     return () => {
+      retrySent.current = undefined;
       observer.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(fade);
       clearTimeout(expiry); clearTimeout(unavailable); clearHighlight();
     };
   }, [root, sentJump]);
+  useLayoutEffect(() => { retrySent.current?.(); }, [historyStatus]);
   useEffect(() => {
     const container = root.current!;
     function changed() {
@@ -235,12 +243,12 @@ export function Annotations({ root, annotations, focus, sentJump, onAdd, onInspe
   const selectionTop = selected && bounds ? (selected.rect.top - 40 >= bounds.top ? selected.rect.top - 40 : selected.rect.bottom + 6) : 8;
   return <>
     {selected && !draft && annotations.length < 32 && <button type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" style={{ left: Math.max((bounds?.left ?? 0) + 4, Math.min(selected.rect.right - 105, innerWidth - 150)), top: Math.max(8, Math.min(selectionTop, (bounds?.bottom ?? innerHeight) - 36)) }} onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); }}><Icon name="comment" size={15} />Comment</button>}
-    {hover && !draft && <div className="annotation-tooltip" role="tooltip" style={{ left: hover.x, top: hover.y, maxHeight: Math.min(300, innerHeight * .45, Math.max(60, (bounds?.height ?? innerHeight) - 16)) }}>{hover.note.comment}</div>}
+    {hover && !draft && <div className="annotation-tooltip" role="tooltip" style={{ left: hover.x, top: hover.y, maxHeight: Math.min(300, innerHeight * .45, Math.max(60, (bounds?.height ?? innerHeight) - 16)) }}><AnnotationMath text={hover.note.comment} /></div>}
     {draft && <form ref={editor} className="annotation-editor" role="dialog" aria-label="Add annotation" onSubmit={event => { event.preventDefault(); addAnnotation(); }} onKeyDown={event => {
       if (event.key !== 'Escape') return;
       event.preventDefault(); event.stopPropagation(); closeEditor(); root.current?.focus({ preventScroll: true });
     }}>
-      <blockquote className="annotation-quote" title={draft.anchor.quote}>{draft.anchor.quote}</blockquote>
+      <blockquote className="annotation-quote" title={draft.anchor.quote}><AnnotationMath text={draft.anchor.quote} /></blockquote>
       <textarea ref={textarea} aria-label="Comment" aria-description="Enter adds the annotation. Shift+Enter inserts a new line." placeholder="Write a comment…" rows={2} maxLength={8000} value={comment} onChange={event => setComment(event.target.value)} onKeyDown={event => {
         if (event.key === 'Escape') return; // Handled by the editor form.
         event.stopPropagation();

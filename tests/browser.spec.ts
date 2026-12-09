@@ -120,7 +120,7 @@ test('switching back to a compacted conversation shows the latest reply without 
   await expect(conversation.getByText('History prompt 0', { exact: true })).toHaveCount(0);
   await expect(conversation.getByText('History reply 78', { exact: true })).toHaveCount(1);
   await expect(conversation.getByText('History reply 79', { exact: true })).toHaveCount(1);
-  await expect.poll(() => historyRequests).toBe(4); // two bounded pages on each open
+  await expect.poll(() => historyRequests).toBe(4); // the compact tail needs two bounded browser pages per open
   await expect.poll(() => conversation.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
 });
 

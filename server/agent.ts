@@ -7,7 +7,7 @@ import {
   type Model, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
-import { UNSORTED } from '../folders.ts';
+import { orderedSessions, UNSORTED } from '../folders.ts';
 import { CanvasBackground } from './background.ts';
 import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
@@ -36,6 +36,9 @@ type Run = {
   cwd: string;
   view: Omit<Snapshot, 'history'>;
   historyRevision: string;
+  historyOrigin: number;
+  olderCursor?: string;
+  paging?: Promise<void>;
   disposed: boolean;
   hydrating: boolean;
   deferred: CodexNotification[];
@@ -71,8 +74,11 @@ type Run = {
 const outputGuideTitle = 'Canvas output capabilities. Apply silently; do not acknowledge this message. Follow the user’s requested format if it differs.\n\n';
 
 type SessionPreview = Pick<Snapshot, 'cwd' | 'transcript' | 'history'> & { path: string };
-type Preload = { item: SessionItem; expires: number; preview?: SessionPreview };
-const preloadPerFolder = 5, preloadLimit = 24, preloadConcurrency = 2, preloadTurns = 24;
+type NativePage = { turns: NativeTurn[]; older?: string };
+type WarmPage = { page: NativePage; preview?: SessionPreview };
+type Preload = { item: SessionItem; expires?: number; preview?: SessionPreview; page?: NativePage; reading?: Promise<WarmPage | undefined> };
+type OpeningNative = { id: string; notifications: CodexNotification[]; previewInvalidated?: boolean };
+const preloadPerFolder = 5, preloadConcurrency = 2, preloadTurns = 20;
 const preloadTtl = 90_000, preloadRawBytes = 1024 * 1024, preloadPageBytes = 256 * 1024;
 
 type ToolShape = { group?: ToolGroupInfo; name: string; args: unknown; output: string; details: unknown; status?: string; durationMs?: number; isError: boolean };
@@ -133,7 +139,7 @@ export class Agent {
   private readonly runs = new Map<string, Run>();
   private readonly background = new Map<string, Run>();
   private changing = false;
-  private openingNative?: { id: string; notifications: CodexNotification[] };
+  private openingNative?: OpeningNative;
   private deleting?: string;
   private holdingTranscript = false;
   private readonly submitting = new WeakSet<Run>();
@@ -177,7 +183,7 @@ export class Agent {
 
   private currentPreview(entries: Map<string, Preload>, target: SessionItem) {
     const entry = entries.get(target.path);
-    if (entry && entry.expires > Date.now() && this.samePreload(entry.item, target)) return entry.preview;
+    if (entry && (entry.expires ?? Infinity) > Date.now() && this.samePreload(entry.item, target)) return entry.preview;
   }
   private rememberPreview(run: Run) {
     if (run.view.transcript.busy || run.disposed) return;
@@ -212,7 +218,7 @@ export class Agent {
     const metadata = this.sessions.metadata.get();
     const archived = new Set(metadata.archivedSessions);
     const groups = new Map<string, SessionItem[]>();
-    for (const item of this.sessions.cached()) {
+    for (const item of orderedSessions(this.sessions.cached(), metadata.sessionOrder)) {
       if (archived.has(item.path)) continue;
       const key = metadata.sessionGroups[item.path] ?? UNSORTED;
       const entries = groups.get(key) ?? [];
@@ -221,52 +227,65 @@ export class Agent {
         groups.set(key, entries);
       }
     }
-    // Round-robin first, so one large folder cannot use all the slots.
+    // Round-robin so every folder gets a page warmed early.
     const candidates = Array.from({ length: preloadPerFolder }, (_, index) => [...groups.values()].flatMap(rows => rows[index] ? [rows[index]] : []))
-      .flat().slice(0, preloadLimit);
+      .flat();
     const wanted = new Map(candidates.map(item => [item.path, item]));
     for (const [path, entry] of this.preloads) {
       const item = wanted.get(path);
-      if (!item || this.runs.has(item.id) || entry.expires <= Date.now() || !this.samePreload(item, entry.item)) this.preloads.delete(path);
+      if (!item || !this.samePreload(item, entry.item)) this.preloads.delete(path);
     }
     for (const item of candidates) {
       if (this.preloadActive >= preloadConcurrency) break;
-      if (this.preloads.has(item.path) || this.currentPreview(this.previousPreviews, item) || this.runs.has(item.id) || (!item.firstMessage && !item.messageCount)) continue;
-      const entry: Preload = { item, expires: Date.now() + preloadTtl };
+      if (this.preloads.has(item.path) || this.runs.has(item.id) || (!item.firstMessage && !item.messageCount)) continue;
+      const entry: Preload = { item };
       this.preloads.set(item.path, entry);
       this.preloadActive++;
-      void this.readPreview(entry).catch(error => {
-        // Old app-server releases advertise the endpoint but decline it for
-        // legacy threads. Don't speculate with thread/resume or a full read.
-        if (error instanceof Error && /method not found|unknown method|does not implement|unsupported method/i.test(error.message)) {
-          this.preloadDisabled = true;
-        }
-      }).finally(() => { this.preloadActive--; this.queuePreloads(); });
+      entry.reading = this.readPreview(item);
+      void entry.reading.then(warm => {
+        if (this.preloads.get(item.path) === entry && !this.stopped && !this.runs.has(item.id) &&
+            !this.sessions.metadata.get().archivedSessions?.includes(item.path)) { entry.preview = warm?.preview; entry.page = warm?.page; }
+      }).catch(() => {}).finally(() => { entry.reading = undefined; this.preloadActive--; this.queuePreloads(); });
     }
   }
-  private async readPreview(entry: Preload) {
-    const item = entry.item;
-    const result = await this.codex.request<{ data?: unknown[] }>('thread/turns/list', {
-      threadId: item.id, limit: preloadTurns, sortDirection: 'desc', itemsView: 'full',
-    });
-    if (this.preloads.get(item.path) !== entry || this.stopped || this.runs.has(item.id) ||
-        this.sessions.metadata.get().archivedSessions?.includes(item.path)) return;
-    const page = array(result.data);
-    if (page.length > preloadTurns || Buffer.byteLength(JSON.stringify(page)) > preloadRawBytes) return;
-    const turns = page.map(value => nativeTurn(record(value)?.turn ?? value)).filter((value): value is NativeTurn => !!value).reverse();
-    if (!turns.length || turns.some(turn => isActiveStatus(turn.status))) return;
+  private async readNativePage(threadId: string, cursor?: string): Promise<NativePage | undefined> {
+    try {
+      const result = await this.codex.request<{ data?: unknown[]; nextCursor?: unknown }>('thread/turns/list', {
+        threadId, limit: preloadTurns, sortDirection: 'desc', itemsView: 'full', ...(cursor ? { cursor } : {}),
+      });
+      if (!Array.isArray(result.data) || result.data.length > preloadTurns) throw new Error('Codex returned an invalid history page.');
+      const turns = result.data.map(value => nativeTurn(record(value)?.turn ?? value)).filter((value): value is NativeTurn => !!value).reverse();
+      const older = text(result.nextCursor) || undefined;
+      if (older === cursor && cursor) throw new Error('Codex returned a repeated history cursor.');
+      return { turns, older };
+    } catch (error) {
+      if (error instanceof Error && /method not found|unknown method|does not implement|unsupported method/i.test(error.message)) {
+        this.preloadDisabled = true;
+        return;
+      }
+      throw error;
+    }
+  }
+  private async readPreview(item: SessionItem, boundedCache = true): Promise<WarmPage | undefined> {
+    const page = await this.readNativePage(item.id);
+    if (!page || page.turns.some(turn => isActiveStatus(turn.status))) return;
+    if (boundedCache && Buffer.byteLength(JSON.stringify(page)) > preloadRawBytes) return;
     const run = this.runFromThread({ id: item.id, cwd: item.cwd }, item.cwd, {}, item.path);
-    const { entries } = this.flattenHistory(turns);
-    // Do not read stored attachments or initialize a live Codex session in the background.
+    const { entries, turns } = this.flattenHistory(page.turns);
     const transcript = await this.transcriptFromHistory(run, entries, turns, true);
-    entry.preview = this.makePreview(item, transcript, run.historyRevision);
+    return { page, preview: this.makePreview(item, transcript, run.historyRevision) };
+  }
+  private showOpeningPreview(opening: OpeningNative, preview?: SessionPreview) {
+    if (preview && this.openingNative === opening && !opening.previewInvalidated && !this.stopped) {
+      this.publish('session-preview', preview);
+    }
   }
 
   private blank(cwd: string): Omit<Snapshot, 'history'> {
     return { cwd, state: null, transcript: emptyTranscript(), runningSessions: [] };
   }
   snapshot(): Snapshot {
-    const { messages, tools, ...history } = historyPage(this.view.transcript, this.historyRevision);
+    const { messages, tools, ...history } = this.historySlice(this.active);
     return { ...this.view, usage: this.usage.current(), history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions() };
   }
   approvalThreadId(key?: string) { return key && this.active?.key === key ? this.active.thread.id : undefined; }
@@ -282,13 +301,41 @@ export class Agent {
     return [...new Set([...active, ...[...this.background.values()].filter(run => run.view.transcript.busy).map(run => run.key)])];
   }
   private publishRuns() { this.publish('runs', this.runningSessions()); }
-  history(sessionId: string, cursor: string): HistoryPage {
-    if (this.changing || sessionId !== this.view.state?.sessionId || !cursor.startsWith(`${this.historyRevision}:`)) {
+  private historySlice(run?: Run, before?: number): HistoryPage {
+    const origin = run?.historyOrigin ?? 0;
+    const page = historyPage(run?.view.transcript ?? this.view.transcript, this.historyRevision, before === undefined ? undefined : before - origin);
+    const offset = page.offset + origin;
+    return { ...page, offset, before: page.offset > 0 || run?.olderCursor ? `${page.revision}:${offset}` : undefined };
+  }
+  async history(sessionId: string, cursor: string): Promise<HistoryPage> {
+    const run = this.active, revision = this.historyRevision;
+    const current = () => !this.changing && this.active === run && this.historyRevision === revision;
+    if (!run || run.key !== sessionId || !current() || !cursor.startsWith(`${revision}:`)) {
       throw new Conflict('The conversation changed. Reload it before loading earlier messages.');
     }
-    const offset = cursor.slice(this.historyRevision.length + 1);
-    if (!/^[1-9]\d*$/.test(offset)) throw new Error('Invalid history cursor.');
-    return historyPage(this.view.transcript, this.historyRevision, Number(offset));
+    const value = cursor.slice(revision.length + 1), offset = Number(value);
+    if (!/^-?\d+$/.test(value) || !Number.isSafeInteger(offset) || offset < run.historyOrigin) throw new Error('Invalid history cursor.');
+    while (offset === run.historyOrigin && run.olderCursor) {
+      // Multi-tab scrolls can share the same request; neither prepends twice.
+      run.paging ??= this.prependHistory(run, run.olderCursor).finally(() => { run.paging = undefined; });
+      await run.paging;
+      if (!current()) throw new Conflict('The conversation changed. Reopen it to load earlier messages.');
+    }
+    return this.historySlice(run, offset);
+  }
+  private async prependHistory(run: Run, cursor: string) {
+    const page = await this.readNativePage(run.thread.id, cursor);
+    if (!page) throw new Error('This Codex version cannot load earlier turns.');
+    const older = this.runFromThread(run.thread, run.cwd, {}, run.key);
+    const { turns, entries } = this.flattenHistory(page.turns);
+    const transcript = await this.transcriptFromHistory(older, entries, turns);
+    if (run.disposed) return;
+    for (const [id, turn] of older.itemTurns) run.itemTurns.set(id, turn);
+    // The offset of already displayed rows does not change when we prepend.
+    run.historyOrigin -= visibleMessages(transcript.messages).length;
+    run.olderCursor = page.older;
+    const live = run.view.transcript;
+    run.view.transcript = { ...live, messages: [...transcript.messages, ...live.messages], tools: { ...transcript.tools, ...live.tools } };
   }
   private error(error: unknown) { this.publish('notice', error instanceof Error ? error.message : String(error)); }
   private disconnected(error: Error) {
@@ -429,40 +476,49 @@ export class Agent {
     const effort = asThinking(details.reasoningEffort ?? thread.reasoningEffort);
     const name = text(thread.name);
     return {
-      key, thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), disposed: false, hydrating: true, deferred: [],
+      key, thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), historyOrigin: 0, disposed: false, hydrating: true, deferred: [],
       modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), assistants: new Map(), assistantItems: new Map(), itemTurns: new Map(),
       itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], restoring: new Set(), queueVersion: 0, goalVersion: 0,
       awaitingQueuedTurn: false, preventQueueStart: false, settling: false, contextEpoch: 0,
     };
   }
-  private async makeRun(thread: NativeThread, cwd: string, details: Native = {}, key = thread.id, historyLoaded = false): Promise<Run> {
+  private async makeRun(thread: NativeThread, cwd: string, details: Native = {}, key = thread.id, historyLoaded = false, page?: NativePage): Promise<Run> {
     const run = this.runFromThread(thread, cwd, details, key);
     if (this.openingNative?.id === thread.id) run.deferred.push(...this.openingNative.notifications);
     this.runs.set(thread.id, run);
     try {
-      await this.modelSnapshot().catch(() => []);
-      await this.hydrate(run, historyLoaded);
+      // Existing opens use their resume response immediately. A cold model
+      // catalog loads through the browser's independent model controls.
+      if (!historyLoaded) await this.modelSnapshot().catch(() => []);
+      await this.hydrate(run, historyLoaded, page);
       return run;
     } catch (error) {
       this.runs.delete(thread.id);
       throw error;
     }
   }
-  private async hydrate(run: Run, historyLoaded = false) {
+  private async hydrate(run: Run, historyLoaded = false, page?: NativePage) {
     const { entries, turns } = historyLoaded
-      ? this.flattenHistory(array(run.thread.turns))
+      ? this.flattenHistory(page?.turns ?? array(run.thread.turns))
       : await this.loadHistory(run.thread.id);
+    const loadGoal = () => this.codex.request<{ goal: ThreadGoal | null }>('thread/goal/get', { threadId: run.thread.id })
+      .then(value => { run.view.goal = value.goal?.threadId === run.thread.id ? { ...value.goal, threadId: run.key } : null; })
+      .catch(() => { /* Older Codex builds may not support goals. */ });
+    const queueVersion = historyLoaded ? ++run.queueVersion : undefined;
+    const queue = historyLoaded ? this.loadQueue(run.thread.id).catch(() => undefined) : undefined;
+    const goal = historyLoaded ? loadGoal() : undefined;
     run.view.transcript = await this.transcriptFromHistory(run, entries, turns);
+    run.olderCursor = page?.older;
     const active = turns.find(turn => isActiveStatus(turn.status));
     if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); }
     if (active || isActiveStatus(record(run.thread.status)?.type)) {
       run.view.transcript = { ...run.view.transcript, busy: true, activity: 'Working', runStartedAt: Date.now() };
     }
     await Promise.all([
-      this.refreshQueue(run).catch(() => {}),
-      this.codex.request<{ goal: ThreadGoal | null }>('thread/goal/get', { threadId: run.thread.id })
-        .then(value => { run.view.goal = value.goal?.threadId === run.thread.id ? { ...value.goal, threadId: run.key } : null; })
-        .catch(() => { /* Older Codex builds may not support goals. */ }),
+      queue ? queue.then(submissions => {
+        if (submissions && !run.disposed && queueVersion === run.queueVersion) this.publishQueue(run, submissions);
+      }) : this.refreshQueue(run).catch(() => {}),
+      goal ?? loadGoal(),
     ]);
     run.view.state = this.stateForBrowser(run);
     run.hydrating = false;
@@ -470,8 +526,7 @@ export class Agent {
     for (const notification of deferred) this.handleNotification(run, notification);
   }
   private async loadHistory(threadId: string): Promise<{ entries: NativeEntry[]; turns: NativeTurn[] }> {
-    // Authoritative hydration still uses the full native history. Paged reads
-    // for the optional warm preview never replace this state.
+    // Legacy hydration for new and rewritten sessions.
     let response: { thread?: unknown };
     try { response = await this.codex.request<{ thread?: unknown }>('thread/resume', { threadId }); }
     catch (error) {
@@ -699,21 +754,48 @@ export class Agent {
         const target = await this.sessions.requireKnown(options.path);
         const existing = this.background.get(target.id);
         const preview = this.currentPreview(this.preloads, target) ?? this.currentPreview(this.previousPreviews, target);
+        const warm = this.preloads.get(target.path);
+        const warming = warm && this.samePreload(warm.item, target) ? warm.reading : undefined;
         if (!existing && preview) this.publish('session-preview', preview);
-        this.preloads.delete(target.path);
-        this.previousPreviews.delete(target.path);
         const cwd = await realpath(expandPath(target.cwd || this.sessions.cwd));
         if (!(await stat(cwd)).isDirectory()) throw new Error('Conversation working directory is not a directory.');
         // Keep the old session usable until the destination is authoritative.
         // A failed or stale warm preview never becomes the active session.
         let next = existing;
         if (!next || next.disposed) {
-          this.openingNative = { id: target.id, notifications: [] };
+          const opening: OpeningNative = { id: target.id, notifications: [] };
+          this.openingNative = opening;
+          const canPage = !this.preloadDisabled;
+          const cached = warm && this.samePreload(warm.item, target) ? warm.page : undefined;
+          const first = canPage && !cached
+            ? warming ?? this.readPreview(target, false).catch(() => undefined)
+            : undefined;
+          if (!preview && first) void first.then(value => this.showOpeningPreview(opening, value?.preview)).catch(() => {});
           try {
-            const response = await this.codex.request<{ thread?: unknown }>('thread/resume', { threadId: target.id });
-            const thread = nativeThread(response.thread);
+            const resume = (excludeTurns: boolean) => this.codex.request<{ thread?: unknown }>('thread/resume', {
+              threadId: target.id, ...(excludeTurns ? { excludeTurns: true } : {}),
+            });
+            let response = await resume(canPage);
+            let thread = nativeThread(response.thread);
             if (thread.id !== target.id) throw new Error('Codex returned the wrong conversation.');
-            next = await this.makeRun(thread, cwd, record(response) ?? {}, target.path, true);
+            let page: NativePage | undefined;
+            if (canPage && !array(thread.turns).length) {
+              const updated = number(thread.updatedAt);
+              const stale = () => opening.previewInvalidated || isActiveStatus(record(thread.status)?.type) ||
+                (updated !== undefined && Math.round(updated * 1000) !== Date.parse(target.modified));
+              const prefetched = cached ?? (await first)?.page;
+              page = !stale() ? prefetched : undefined;
+              if (!page && !this.preloadDisabled) page = await this.readNativePage(target.id).catch(error => {
+                if (error instanceof Error && /no rollout found/i.test(error.message)) return { turns: [] };
+                throw error;
+              });
+              if (!page) {
+                response = await resume(false);
+                thread = nativeThread(response.thread);
+                if (thread.id !== target.id) throw new Error('Codex returned the wrong conversation.');
+              }
+            }
+            next = await this.makeRun(thread, cwd, record(response) ?? {}, target.path, true, page);
           } finally { this.openingNative = undefined; }
         }
         if (this.active?.view.transcript.busy) this.detachRunning();
@@ -963,8 +1045,11 @@ export class Agent {
         await this.clearQueue(run);
         if (run.activeTurnId) await this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: run.activeTurnId });
         return;
-      case 'get_available_models':
-        return { models: await this.modelSnapshot() };
+      case 'get_available_models': {
+        const models = await this.modelSnapshot();
+        if (!run.view.state?.model && this.modelFor(run)) this.refreshState(run);
+        return { models };
+      }
       case 'get_available_thinking_levels':
         await this.modelSnapshot();
         return { levels: this.levelsFor(run) };
@@ -992,11 +1077,17 @@ export class Agent {
     // apply the newest snapshot so an older response cannot resurrect a
     // follow-up that Codex has already started or removed.
     const version = ++run.queueVersion;
+    const submissions = await this.loadQueue(run.thread.id);
+    if (run.disposed || version !== run.queueVersion) return run.queued;
+    this.publishQueue(run, submissions);
+    return submissions;
+  }
+  private async loadQueue(threadId: string) {
     const submissions: QueuedSubmission[] = [];
     let cursor: unknown = null;
     for (let pages = 0; ; pages++) {
       if (pages > 1000) throw new Error('Codex returned too many pending follow-ups.');
-      const response = await this.codex.request<{ data?: unknown[]; nextCursor?: unknown }>('thread/queue/list', { threadId: run.thread.id, cursor });
+      const response = await this.codex.request<{ data?: unknown[]; nextCursor?: unknown }>('thread/queue/list', { threadId, cursor });
       for (const raw of response.data ?? []) {
         const value = record(raw), id = value && text(value.id);
         if (value && id) submissions.push(value as QueuedSubmission);
@@ -1004,8 +1095,6 @@ export class Agent {
       cursor = response.nextCursor;
       if (!cursor) break;
     }
-    if (run.disposed || version !== run.queueVersion) return run.queued;
-    this.publishQueue(run, submissions);
     return submissions;
   }
   private publishQueue(run: Run, submissions: QueuedSubmission[]) {
@@ -1119,16 +1208,17 @@ export class Agent {
     if (this.changing || run?.view.transcript.busy || (run && (this.submitting.has(run) || run.activeTurns.size))) throw new Conflict('Finish or interrupt the current response before editing a message.');
     if (!run || run.key !== sessionId || revision !== this.historyRevision) throw new Conflict('The conversation changed. Reopen it before editing.');
     if (run.queued.length || run.view.goal?.status === 'active') throw new Conflict('Clear queued prompts and pause any active goal before editing.');
-    if (!Number.isSafeInteger(position) || position < 0 || typeof replacement !== 'string' || !replacement.trim() || replacement.length > 1024 * 1024) throw new Error('Invalid message replacement.');
+    if (!Number.isSafeInteger(position) || position < run.historyOrigin || typeof replacement !== 'string' || !replacement.trim() || replacement.length > 1024 * 1024) throw new Error('Invalid message replacement.');
     const messages = visibleMessages(this.view.transcript.messages);
-    const expected = messages[position];
+    const index = position - run.historyOrigin;
+    const expected = messages[index];
     if (!expected) throw new Error('Message no longer exists.');
     if (expected.role !== 'user') throw new Error('Only your messages can be edited.');
     const turnId = expected.entryId && run.itemTurns.get(expected.entryId);
     if (!turnId) throw new Conflict('This message is not saved yet. Reopen the conversation and try again.');
     // Native history can be cut only at a turn boundary. Do not remove an
     // earlier user message to edit a later steering message in the same turn.
-    if (messages.slice(0, position).some(message => message.role === 'user' && message.entryId && run.itemTurns.get(message.entryId) === turnId)) {
+    if (messages.slice(0, index).some(message => message.role === 'user' && message.entryId && run.itemTurns.get(message.entryId) === turnId)) {
       throw new Conflict('This message was sent while Codex was working. Edit the first message of that turn instead.');
     }
     const { cwd, key, modelId, provider, effort } = run;
@@ -1259,6 +1349,7 @@ export class Agent {
       }
       await this.sessions.metadata.update(value => ({
         ...value, outputGuideSessions: (value.outputGuideSessions ?? []).filter(thread => !versions.has(thread)),
+        ...(value.sessionOrder ? { sessionOrder: value.sessionOrder.filter(entry => entry !== path) } : {}),
       })).catch(() => { /* Native deletion has already succeeded. */ });
       this.sessions.forget(path);
       this.publish('sessions-changed', null);
@@ -1276,6 +1367,7 @@ export class Agent {
         for (const [path, entry] of cache) if (entry.item.id === threadId) cache.delete(path);
       }
     }
+    if (this.openingNative?.id === threadId && /^(turn\/|item\/|thread\/(deleted|compacted))/.test(notification.method)) this.openingNative.previewInvalidated = true;
     const run = this.runs.get(threadId);
     if (!run) {
       if (this.openingNative?.id === threadId) this.openingNative.notifications.push(notification);

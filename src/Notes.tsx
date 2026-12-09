@@ -1,12 +1,16 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Markdown } from './Conversation.tsx';
 import { Icon } from './Icon.tsx';
 
 const legacyKey = (sessionId: string) => `canvas.notes.${sessionId}`;
 const notesKey = (sessionId: string) => `canvas.notes.list.${sessionId}`;
 const draftPrefix = 'canvas.notes.draft.';
 const draftKey = (sessionId: string) => draftPrefix + sessionId;
+const editPrefix = 'canvas.notes.edit.';
+const editKey = (sessionId: string) => editPrefix + sessionId;
 const polishLimit = 16_000;
 type Note = { id: string; text: string; original?: string };
+type NoteEdit = { id: string; previous: string; text: string };
 type NoteState = { notes: Note[]; draft: string };
 
 function readStoredNotes(sessionId: string): Note[] | undefined {
@@ -28,12 +32,27 @@ function readNotes(sessionId: string): NoteState {
   return { notes: readStoredNotes(sessionId) ?? [], draft };
 }
 
+function readEdit(sessionId: string): NoteEdit | undefined {
+  try {
+    const edit = JSON.parse(localStorage.getItem(editKey(sessionId)) ?? 'null');
+    if (edit && typeof edit.id === 'string' && typeof edit.previous === 'string' && typeof edit.text === 'string') return edit;
+  } catch { /* Storage may be disabled. */ }
+}
+
 export function hasUnsentNoteDraft(sessionId?: string, excludedSessionIds: readonly string[] = []): boolean {
   try {
-    if (sessionId) return !excludedSessionIds.includes(sessionId) && Boolean(localStorage.getItem(draftKey(sessionId))?.trim());
+    const editing = (id: string) => {
+      const edit = readEdit(id);
+      return !!edit && edit.previous !== edit.text && !!readStoredNotes(id)?.some(note => note.id === edit.id);
+    };
+    if (sessionId) return !excludedSessionIds.includes(sessionId) && (Boolean(localStorage.getItem(draftKey(sessionId))?.trim()) || editing(sessionId));
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index);
       if (key?.startsWith(draftPrefix) && !excludedSessionIds.includes(key.slice(draftPrefix.length)) && localStorage.getItem(key)?.trim()) return true;
+      if (key?.startsWith(editPrefix)) {
+        const id = key.slice(editPrefix.length);
+        if (!excludedSessionIds.includes(id) && editing(id)) return true;
+      }
     }
   } catch { /* Storage may be disabled. */ }
   return false;
@@ -43,13 +62,22 @@ export function removeNote(sessionId: string) {
   try {
     localStorage.removeItem(notesKey(sessionId));
     localStorage.removeItem(draftKey(sessionId));
+    localStorage.removeItem(editKey(sessionId));
     localStorage.removeItem(legacyKey(sessionId));
   } catch { /* Storage may be disabled. */ }
 }
 
+function plainEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
+  return event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
+    && !event.nativeEvent.isComposing && event.keyCode !== 229;
+}
+
 function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: boolean }) {
   const [state, setState] = useState(() => readNotes(sessionId));
+  const [edit, setEdit] = useState(() => readEdit(sessionId));
+  const [editError, setEditError] = useState('');
   const latest = useRef(state);
+  const input = useRef<HTMLTextAreaElement>(null);
   const [saveFailed, setSaveFailed] = useState(false);
   const [statuses, setStatuses] = useState<Record<string, 'working' | 'failed' | 'too-long'>>({});
   const active = useRef(new Map<string, AbortController>());
@@ -82,8 +110,9 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
     } catch { setSaveFailed(true); }
   }
 
-  function saveNotes(change: (previous: Note[]) => Note[]) {
+  function saveNotes(change: (previous: Note[]) => Note[] | undefined) {
     const notes = change(readStoredNotes(sessionId) ?? latest.current.notes);
+    if (!notes) return false;
     try { localStorage.setItem(notesKey(sessionId), JSON.stringify(notes)); }
     catch {
       setSaveFailed(true);
@@ -130,6 +159,53 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
     }
   }
 
+  function stopPolish(id: string) {
+    const request = active.current.get(id);
+    active.current.delete(id);
+    request?.abort();
+    setStatuses(previous => {
+      const next = { ...previous };
+      delete next[id];
+      return next;
+    });
+  }
+
+  function changeEdit(next: NoteEdit | undefined) {
+    setEdit(next);
+    setEditError('');
+    try {
+      if (next && next.text !== next.previous) localStorage.setItem(editKey(sessionId), JSON.stringify(next));
+      else localStorage.removeItem(editKey(sessionId));
+      setSaveFailed(false);
+    } catch { setSaveFailed(true); }
+  }
+
+  function finishEdit(card: HTMLElement) {
+    changeEdit(undefined);
+    requestAnimationFrame(() => card.querySelector<HTMLButtonElement>('.private-notes-edit')?.focus({ preventScroll: true }));
+  }
+
+  function saveEdit(card: HTMLElement) {
+    if (!edit?.text.trim()) return;
+    if (edit.text === edit.previous) { finishEdit(card); return; }
+    let found = false;
+    const saved = saveNotes(previous => {
+      found = previous.some(note => note.id === edit.id && note.text === edit.previous);
+      if (found) return previous.map(note => note.id === edit.id ? { id: note.id, text: edit.text } : note);
+    });
+    if (!found) { setEditError('The note changed in another tab.'); return; }
+    if (!saved) return;
+    stopPolish(edit.id);
+    finishEdit(card);
+  }
+
+  function deleteNote(id: string) {
+    if (!saveNotes(previous => previous.filter(note => note.id !== id))) return;
+    if (edit?.id === id) changeEdit(undefined);
+    stopPolish(id);
+    input.current?.focus({ preventScroll: true });
+  }
+
   function submit() {
     const text = latest.current.draft;
     if (!text.trim()) return;
@@ -141,8 +217,34 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
 
   return <>
     {state.notes.length > 0 && <ul className="private-notes-list" aria-label="Saved notes">
-      {state.notes.map(note => <li key={note.id}>
-        <p className="private-note-text">{note.text}</p>
+      {state.notes.map(note => <li key={note.id} className={edit?.id === note.id ? 'private-note-editing' : undefined}>
+        {edit?.id === note.id ? <form className="private-note-editor" onSubmit={event => {
+          event.preventDefault();
+          saveEdit(event.currentTarget.parentElement!);
+        }}>
+          <textarea autoFocus aria-label="Edit note" className="private-notes" rows={3} value={edit.text}
+            onChange={event => changeEdit({ ...edit, text: event.currentTarget.value })}
+            onKeyDown={event => {
+              if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+                event.preventDefault(); event.stopPropagation();
+                finishEdit(event.currentTarget.closest('li')!);
+              } else if (plainEnter(event)) {
+                event.preventDefault();
+                saveEdit(event.currentTarget.closest('li')!);
+              }
+            }} />
+          {editError && <span className="right-pane-status" role="alert">{editError}</span>}
+          <div className="private-note-editor-actions">
+            <button type="button" onClick={event => finishEdit(event.currentTarget.closest('li')!)}>Cancel</button>
+            <button className="private-notes-add" type="submit" disabled={!edit.text.trim()}>Save</button>
+          </div>
+        </form> : <>
+        <div className="private-note-text"><Markdown text={note.text} diagrams={false} /></div>
+        <button className="private-notes-edit" type="button" disabled={!!edit && state.notes.some(other => other.id === edit.id)} aria-label="Edit note" title="Edit note" onClick={() => {
+          stopPolish(note.id);
+          changeEdit({ id: note.id, previous: note.text, text: note.text });
+        }}><Icon name="edit" size={14} /></button>
+        <button className="private-notes-delete" type="button" aria-label="Delete note" title="Delete note" onClick={() => deleteNote(note.id)}><Icon name="trash" size={14} /></button>
         {note.original !== undefined && <button className="private-notes-undo" type="button" onClick={() => {
           saveNotes(previous => previous.map(current =>
             current.id === note.id && current.original !== undefined ? { id: current.id, text: current.original } : current));
@@ -151,13 +253,13 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
           {statuses[note.id] === 'working' ? 'Polishing…' : statuses[note.id] === 'failed'
             ? 'Couldn’t polish your note.' : 'Note too long to polish.'}
         </p>}
+        </>}
       </li>)}
     </ul>}
     <form className="private-notes-form" onSubmit={event => { event.preventDefault(); submit(); }}>
-      <textarea aria-label="Private notes" className="private-notes" rows={3} value={state.draft}
+      <textarea ref={input} aria-label="Private notes" className="private-notes" rows={3} value={state.draft}
         onChange={event => saveDraft(event.currentTarget.value)} onKeyDown={event => {
-          if (event.key !== 'Enter' || event.shiftKey || event.altKey || event.ctrlKey || event.metaKey
-            || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (!plainEnter(event)) return;
           event.preventDefault();
           submit();
         }} />

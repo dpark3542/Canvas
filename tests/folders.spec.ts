@@ -74,3 +74,38 @@ test('creates folders at the top level and lets users drag them into a parent', 
     await fixture.close();
   }
 });
+
+test('grips reorder chats within a folder and the order survives a reload', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    const ids = Array.from({ length: 4 }, () => fixture.codex.seedHistory(fixture.cwd, 1).id);
+    await app.metadata.update(value => ({
+      ...value,
+      groups: [...value.groups, { id: 'project', name: 'Project', collapsed: false }, { id: 'other', name: 'Other', collapsed: false }],
+      sessionGroups: Object.fromEntries(ids.map((id, index) => [id, index === 3 ? 'other' : 'project'])),
+    }));
+    await app.agent.open({ path: ids[0] });
+    await page.goto(`${app.url}/#${app.token}`);
+    const folder = page.getByRole('region', { name: 'Folder Project', exact: true });
+    const rows = folder.locator('[data-session-path]');
+    const order = () => rows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.sessionPath));
+    const row = (id: string) => page.locator(`[data-session-path="${id}"]`);
+    const grip = (id: string) => row(id).locator('..').locator('.session-grip');
+    await expect(rows).toHaveCount(3);
+    const [a, b, c] = await order();
+    await grip(c!).dragTo(row(a!), { targetPosition: { x: 9, y: 3 } });
+    await expect.poll(order).toEqual([c, a, b]);
+    await expect(row(ids[0])).toHaveAttribute('aria-current', 'page');
+    await expect.poll(() => app.metadata.get().sessionOrder).toEqual([c, a, b]);
+
+    await page.reload();
+    await expect.poll(order).toEqual([c, a, b]);
+    const target = row(c!);
+    const height = (await target.boundingBox())!.height;
+    await grip(ids[3]).dragTo(target, { targetPosition: { x: 9, y: height - 3 } });
+    await expect.poll(order).toEqual([c, ids[3], a, b]);
+    await expect(page.getByRole('region', { name: 'Folder Other', exact: true }).locator('[data-session-path]')).toHaveCount(0);
+    await expect(row(ids[0])).toHaveAttribute('aria-current', 'page');
+  } finally { await app.close(); await fixture.close(); }
+});

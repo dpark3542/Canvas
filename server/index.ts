@@ -14,6 +14,7 @@ import { workspaceImage } from './images.ts';
 import { openWorkspaceVideo, videoRange } from './videos.ts';
 import { pipeline } from 'node:stream/promises';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
+import { listHooks, setHookState } from './hooks.ts';
 import { NOTE_LIMIT } from './context-worker.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
@@ -255,6 +256,10 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             return;
           } finally { await video.handle.close().catch(() => {}); }
         }
+        if (path === '/api/hooks' && req.method === 'GET') {
+          const threadId = agent.approvalThreadId(agent.view.state?.sessionFile);
+          return json(res, 200, await listHooks(codex, threadId ? { threadId } : { cwds: [agent.view.cwd || cwd] }));
+        }
         if (path === '/api/capabilities' && req.method === 'GET') return json(res, 200, await listCapabilities(codex, agent.view.cwd || cwd));
         if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }
         if (path === '/api/events' && req.method === 'GET') {
@@ -280,7 +285,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         switch (path) {
           case '/api/new': return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory') }));
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'conversation id') }));
-          case '/api/history': return json(res, 200, agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
+          case '/api/history': return json(res, 200, await agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
           case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id'), text(input.submissionId, 'submission id')));
           case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement')));
@@ -293,6 +298,27 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
               throw new Conflict('This tool approval is no longer available in the active chat.');
             }
             return json(res, 200, {});
+          }
+          case '/api/hooks': {
+            const key = text(input.key, 'hook key'), hash = text(input.hash, 'hook version');
+            const action = input.action;
+            if (action !== 'trust' && action !== 'remove') throw new Error('Invalid hook action.');
+            const sessionId = agent.view.state?.sessionId;
+            if (input.sessionId !== (sessionId ?? null)) throw new Conflict('The conversation changed.');
+            const threadId = agent.approvalThreadId(agent.view.state?.sessionFile);
+            const scope = threadId ? { threadId } : { cwds: [agent.view.cwd || cwd] };
+            const current = await listHooks(codex, scope);
+            const matches = current.hooks.filter(hook => hook.key === key && hook.currentHash === hash);
+            if (agent.view.state?.sessionId !== sessionId || matches.length !== 1) throw new Conflict('The hook changed. Review it again.');
+            const [hook] = matches;
+            if (hook.trust === 'managed' || (action === 'trust' && !hook.canTrust)) throw new Conflict('This hook cannot be changed here.');
+            await setHookState(codex, hook, action);
+            const next = await listHooks(codex, scope);
+            const updated = next.hooks.find(item => item.key === key);
+            if (!next.available || (action === 'remove' ? !!updated : updated?.trust !== 'trusted' || updated.currentHash !== hash)) {
+              throw new Conflict('Codex did not confirm the change.');
+            }
+            return json(res, 200, next);
           }
           case '/api/archive-chat': await agent.archiveChat(text(input.path, 'conversation id')); return json(res, 200, {});
           case '/api/delete-chat': await agent.deleteChat(text(input.path, 'conversation id')); return json(res, 200, {});

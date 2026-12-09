@@ -32,7 +32,7 @@ npm run dev
 - Select a Codex model and reasoning effort; attach PNG, JPEG, GIF, or WebP images (six max, 8 MiB each, 16 MiB total).
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.
 - Editing a sent message replaces that turn and later replies in the same Canvas chat. The edited message keeps its images and uses the current model and thinking level. Earlier versions are retained in Codex, not shown as extra Canvas chats.
-- Canvas pages browser history and preloads a bounded recent page for up to five chats per folder when Codex supports paged reads. It supports background runs while switching conversations, and retains folders, drafts, Context, bookmarks, unread receipts, and preferences.
+- Canvas preloads one recent page for up to five chats per folder. Opening an existing chat reuses that page and resumes with metadata only; older pages load as needed to fill the pane or on scroll. Older Codex versions without paged reads use full resume. It supports background runs while switching conversations, and retains folders, drafts, Context, bookmarks, unread receipts, and preferences.
 - Click selectable text or use Ctrl/⌘+. to grow a text selection; Ctrl/⌘+Shift+. shrinks it. Mouse back and forward buttons revisit chats in the current tab.
 - Sidebar usage is shown only when the Codex home directory contains an `auth.json` file. Canvas checks only file metadata; Codex reads the credentials and reports usage via its app server.
 - Details → Context collects only explicit assumptions and hard limits on agent actions in the background and silently carries them across turns. Edit or remove entries in Details; use the gear below Usage to enable Context (off by default) or pause it without deleting the list.
@@ -45,11 +45,19 @@ Canvas sends the [output guide](./canvas-agent-output.md) as hidden guidance on 
 ## Images and videos in agent replies
 To show a screenshot or plot inline, save it inside the chat’s working directory and reference it in the reply with Markdown, for example `![Build screenshot](./screenshots/build.png)`. PNG, JPEG, GIF, and WebP files up to 12 MiB are supported. Use the same syntax for a video, for example `![Demo](./recordings/demo.webm)`. Workspace MP4 and WebM videos play inline with playback controls and no autoplay. Files outside the workspace and remote embeds aren’t loaded.
 
+## Skills and plugins
+
+Type `/` in the composer to find installed Codex skills and plugins. A complete, unique name such as `/imagegen` works without selecting it. Canvas shows these mentions as purple chips; dollar signs are available for LaTeX. At the start of a message, the same picker offers the built-in `/goal` command.
+
 ## Goals
 
 Type `/goal <objective>` in the composer to set a native Codex goal, or type `/goal` to open goal controls. The goal card above the composer shows Codex's current status; its menu can edit, pause, resume, or clear the goal. `/goal pause`, `/goal resume`, and `/goal clear` work from the composer too.
 
 Goals belong to the Codex thread, not to Canvas UI storage. Codex owns continuation, sandboxing, and approvals. If your Codex build has Goals disabled, run `codex features enable goals` and restart Canvas.
+
+## Version
+
+The header version is derived from the Git revision at build or dev startup. Its patch number counts first-parent commits after Canvas’s first commit; full history is required to compute it.
 
 ## Storage
 

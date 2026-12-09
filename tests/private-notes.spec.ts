@@ -96,3 +96,94 @@ test('empty Details sections show headings without instructional copy', async ({
     await fixture.close();
   }
 });
+
+test('notes share chat Markdown and math, leave diagrams as source, and can be deleted', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.agent.open({ cwd: fixture.cwd });
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.getByRole('button', { name: 'Open conversation details' }).click();
+    const input = page.getByRole('textbox', { name: 'Private notes' });
+    const add = page.getByRole('button', { name: 'Add note' });
+    await expect(add).toBeDisabled();
+    await expect(add).toHaveCSS('opacity', '1');
+    await input.fill([
+      '**A formula** with $x^2$.', '',
+      '| Name | Value |', '| --- | --- |', '| n | 4 |', '',
+      '```js', 'const n = 4;', '```', '',
+      '```mermaid', 'flowchart LR', '  A --> B', '```',
+    ].join('\n'));
+    await add.hover();
+    await expect(add).toHaveCSS('opacity', '1');
+    await add.click();
+    const notes = page.getByRole('list', { name: 'Saved notes' }).getByRole('listitem');
+    await expect(notes.first().locator('[data-streamdown="strong"]')).toHaveText('A formula');
+    await expect(notes.first().locator('[data-streamdown="strong"]')).toHaveCSS('font-weight', '600');
+    await expect(notes.first().locator('.katex')).toBeVisible();
+    await expect(notes.first().getByRole('table').getByRole('cell', { name: '4' })).toBeVisible();
+    await expect(notes.first().locator('[data-streamdown="code-block-body"]').first()).toContainText('const n = 4;');
+    await expect(notes.first()).toContainText('flowchart LR');
+    await expect(notes.first().locator('[data-streamdown="mermaid-block"]')).toHaveCount(0);
+    await input.fill('Keep this note.');
+    await input.press('Enter');
+    await input.fill('Keep this draft.');
+    await notes.first().getByRole('button', { name: 'Delete note' }).click();
+    await expect(notes).toHaveCount(1);
+    await expect(notes.first()).toHaveText('Keep this note.');
+    await expect(input).toHaveValue('Keep this draft.');
+    await page.reload();
+    await page.getByRole('button', { name: 'Open conversation details' }).click();
+    await expect(notes).toHaveCount(1);
+    await expect(notes.first()).toHaveText('Keep this note.');
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('edits one saved note in place, preserves Markdown and keeps the add draft untouched', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.agent.open({ cwd: fixture.cwd });
+    await page.goto(`${app.url}/#${app.token}`);
+    const details = page.getByRole('button', { name: 'Open conversation details' });
+    await details.click();
+    const input = page.getByRole('textbox', { name: 'Private notes' });
+    const notes = page.getByRole('list', { name: 'Saved notes' }).getByRole('listitem');
+    await input.fill('Number of edges: $m$.');
+    await input.press('Enter');
+    await input.fill('A different saved note');
+    await input.press('Enter');
+    await input.fill('Unsubmitted note');
+    await notes.first().getByRole('button', { name: 'Edit note', exact: true }).click();
+    const edit = page.getByRole('textbox', { name: 'Edit note' });
+    await expect(edit).toBeFocused();
+    await expect(edit).toHaveValue('Number of edges: $m$.');
+    await edit.fill('**Updated**: $m+1$.');
+    await edit.press('Shift+Enter');
+    await expect(edit).toHaveValue('**Updated**: $m+1$.\n');
+    await page.reload();
+    await details.click();
+    await expect(edit).toHaveValue('**Updated**: $m+1$.\n');
+    await edit.press('Enter');
+    await expect(edit).toHaveCount(0);
+    await expect(notes.first().locator('[data-streamdown="strong"]')).toHaveText('Updated');
+    await expect(notes.first().locator('.katex')).toBeVisible();
+    await expect(notes).toHaveCount(2);
+    await expect(notes.last()).toHaveText('A different saved note');
+    await expect(input).toHaveValue('Unsubmitted note');
+    await notes.first().getByRole('button', { name: 'Edit note', exact: true }).click();
+    await edit.fill('Discard this edit.');
+    await edit.press('Escape');
+    await expect(notes.first()).toContainText('Updated');
+    await page.reload();
+    await details.click();
+    await expect(edit).toHaveCount(0);
+    await expect(notes.first()).toContainText('Updated');
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
