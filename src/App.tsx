@@ -11,18 +11,24 @@ import { Composer } from './Composer.tsx';
 import { ToolApprovalCard } from './ToolApproval.tsx';
 import type { ToolApproval } from '../approvals.ts';
 import { getDraft, loadDraft, saveDraft, type Draft } from './drafts.ts';
+import { hasUnsentDraft, takeUpdateResume, Updater } from './Updater.tsx';
 import { GoalCard, GoalDialog } from './Goal.tsx';
 import { goalSlashCommand, type GoalAction, type ThreadGoal } from '../goals.ts';
 import { TextDialog, FolderDialog, RewriteDialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
 import { SelectionExpansion } from './selection.ts';
 import { matches, shortcuts } from './shortcuts.ts';
+import { listenForSessionMouseButtons, SessionHistory } from './sessionHistory.ts';
 
+let pendingWrites = 0;
 export async function api<T>(path: string, input?: unknown): Promise<T> {
-  const response = await fetch(path, input === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1' }, body: JSON.stringify(input) });
-  const value = await response.json();
-  if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
-  return value;
+  if (input !== undefined) pendingWrites++;
+  try {
+    const response = await fetch(path, input === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1' }, body: JSON.stringify(input) });
+    const value = await response.json();
+    if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
+    return value;
+  } finally { if (input !== undefined) pendingWrites--; }
 }
 type Modal = { kind: 'new' } | { kind:'goal'; initial?:string; sessionId?:string } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder?: Folder } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
 const blankView: Snapshot = { state: null, cwd: '', transcript: emptyTranscript(), history: { revision: 'empty', offset: 0 }, runningSessions: [] };
@@ -54,6 +60,7 @@ export function App() {
   const readLatest = useRef<() => void>(() => {});
   const sending = useRef(false);
   const selection = useRef(new SelectionExpansion());
+  useEffect(() => selection.current.listenForClicks(), []);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
   const detailsToggle = useRef<HTMLButtonElement>(null);
   const desktopFocus = useRef<'sidebar' | 'details'>(undefined);
@@ -131,7 +138,13 @@ export function App() {
       setBoot(initial); setMetadata(initial.metadata); setSessions(initial.sessions);
       events = new EventSource('/api/events');
       function listen<T>(name: string, receive: (data: T) => void) { events!.addEventListener(name, event => { if (!disposed) receive(JSON.parse((event as MessageEvent).data)); }); }
-      listen<Snapshot>('snapshot', setView);
+      listen<Snapshot>('snapshot', snapshot => {
+        setView(snapshot);
+        const resumeSession = takeUpdateResume();
+        if (resumeSession && snapshot.state?.sessionId !== resumeSession) {
+          void api('/api/open', { path: resumeSession }).catch(() => { /* Canvas remains usable if the prior chat was removed. */ });
+        }
+      });
       listen<ToolApproval[]>('approvals', setToolApprovals);
       listen<SessionItem[]>('sessions', setSessions);
       listen<{ threadId: string; goal: ThreadGoal | null }>('goal', ({ threadId, goal }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal } : v));
@@ -226,6 +239,52 @@ export function App() {
     if (!narrow) desktopFocus.current = 'details';
     setRightPaneOpen(open => !open);
   }
+  const sessionHistory = useRef(new SessionHistory());
+  const navigateSession = useRef<(direction: -1 | 1) => void>(() => {});
+  const traversingHistory = useRef<{ path: string; timeout?: ReturnType<typeof setTimeout> }>(undefined);
+  useLayoutEffect(() => {
+    if (!active) return;
+    sessionHistory.current.visit(active);
+    if (traversingHistory.current?.path === active) {
+      clearTimeout(traversingHistory.current.timeout);
+      traversingHistory.current = undefined;
+    }
+  }, [active]);
+  useLayoutEffect(() => {
+    navigateSession.current = direction => {
+      if (!connected || pending || modal || traversingHistory.current || sending.current || restoringRef.current ||
+          document.querySelector<HTMLElement>('.app')?.inert) return;
+      const step = sessionHistory.current.move(direction, path =>
+        path !== active && !metadata?.archivedSessions?.includes(path) && sessions.some(session => session.path === path));
+      if (!step) return;
+      const opening: { path: string; timeout?: ReturnType<typeof setTimeout> } = { path: step.path };
+      traversingHistory.current = opening;
+      perform(async () => {
+        try {
+          await api('/api/open', { path: step.path });
+          if (narrow) setMobileSidebarOpen(false);
+          // The SSE snapshot can arrive before or after the HTTP answer. Do
+          // not accept another traversal until the destination becomes active.
+          if (traversingHistory.current === opening) opening.timeout = setTimeout(() => {
+            if (traversingHistory.current !== opening) return;
+            sessionHistory.current.restore(step);
+            traversingHistory.current = undefined;
+          }, 3000);
+        } catch (error) {
+          if (traversingHistory.current === opening) {
+            sessionHistory.current.restore(step);
+            traversingHistory.current = undefined;
+          }
+          throw error;
+        }
+      });
+    };
+  }, [active, connected, pending, modal, metadata, sessions, narrow]);
+  useEffect(() => {
+    const stop = listenForSessionMouseButtons(direction => navigateSession.current(direction));
+    return () => { stop(); clearTimeout(traversingHistory.current?.timeout); };
+  }, []);
+
   function resume(path: string) {
     if (pending) return;
     if (path === active && (narrow || view.transcript.busy || !sessions.some(s => s.path === path))) {
@@ -344,7 +403,7 @@ export function App() {
     target.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }, [narrow]);
   const width = sidebarWidth ?? metadata?.sidebarWidth ?? 284;
-  return <div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
+  return <><div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
       {metadata && <Sidebar metadata={metadata} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
@@ -387,5 +446,11 @@ export function App() {
       await api('/api/ui', { ...metadata, groups: metadata.groups.map(f => f.id === folder.id ? { ...f, name } : f) });
     }} />}
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
-  </div>;
+  </div>
+    <Updater enabled={!!boot} sessionId={sessionId} isBlocked={() =>
+    !connected || pending || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal ||
+    view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' || toolApprovals.length > 0 ||
+    !!view.state?.pendingMessageCount || hasUnsentDraft(draft, drafts)
+  } />
+  </>;
 }

@@ -5,6 +5,22 @@ import { spawn } from "node:child_process";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
+if (process.argv.includes("--auto-update")) {
+  const portOption = process.argv.indexOf("--port");
+  const portText = portOption < 0 ? process.env.PORT ?? "5173" : process.argv[portOption + 1];
+  if (!/^\d+$/.test(portText ?? "") || Number(portText) > 65535) throw new Error("Canvas port must be between 0 and 65535.");
+  const { startUpdateSupervisor } = await import("./update-supervisor.mjs");
+  const supervisor = await startUpdateSupervisor(projectRoot, { port: Number(portText) });
+  console.log(`\nCanvas · Codex (auto-update on)\n${supervisor.url}/#${supervisor.token}\n\nOpen this private URL. Ctrl+C stops Canvas.\n`);
+  let stopping = false;
+  const stop = async () => {
+    if (stopping) return;
+    stopping = true;
+    try { await supervisor.close(); process.exit(0); }
+    catch (error) { console.error(error); process.exit(1); }
+  };
+  for (const signal of ["SIGINT", "SIGTERM", ...(process.platform === "win32" ? ["SIGBREAK"] : [])]) process.on(signal, stop);
+} else {
 // MSYS2's shared-library Node build makes Rolldown look for a GNU binding,
 // which isn't published. Point it at the installed Windows x64 MSVC binding.
 if (process.platform === "win32" && process.arch === "x64") {
@@ -36,3 +52,5 @@ child.on("exit", (code, signal) => {
   if (signal) process.kill(process.pid, signal);
   else process.exitCode = code ?? 1;
 });
+
+}

@@ -59,6 +59,9 @@ test('centralized shortcuts reject extra modifiers and composing input', () => {
   const period = { ...event, key: '.', altKey: false, shiftKey: false, metaKey: true };
   assert(matches(period, 'expand'));
   assert(matches({ ...period, key: '>', shiftKey: true }, 'shrink'));
+  assert(matches({ ...period, metaKey: false, ctrlKey: true }, 'expand'));
+  assert(matches({ ...period, key: '>', metaKey: false, ctrlKey: true, shiftKey: true }, 'shrink'));
+  assert(matches({ ...period, key: ':', code: 'Period', metaKey: false, ctrlKey: true, shiftKey: true }, 'shrink'));
   assert(!matches({ ...period, altKey: true }, 'expand'));
   assert(!matches({ ...period, ctrlKey: true }, 'expand'));
   assert(!matches({ ...period, isComposing: true }, 'expand'));

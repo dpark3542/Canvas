@@ -163,6 +163,13 @@ export class Agent {
     return { ...this.view, usage: this.usage.current(), history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions() };
   }
   approvalThreadId(key?: string) { return key && this.active?.key === key ? this.active.thread.id : undefined; }
+  idleForUpdate() {
+    if (this.changing || this.contextJobs.size) return false;
+    return [...this.runs.values()].every(run => !run.hydrating && !run.view.transcript.busy &&
+      !run.activeTurnId && !run.activeTurns.size && !this.submitting.has(run) &&
+      !run.queued.length && !run.awaitingQueuedTurn && !run.restoring.size && !run.contextSending &&
+      run.view.goal?.status !== 'active' && !this.codex.getApprovals?.(run.thread.id)?.length);
+  }
   private runningSessions() {
     const active = this.active?.view.transcript.busy ? [this.active.key] : [];
     return [...new Set([...active, ...[...this.background.values()].filter(run => run.view.transcript.busy).map(run => run.key)])];

@@ -1,0 +1,305 @@
+import { execFile, spawn } from 'node:child_process';
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createServer, request } from 'node:http';
+import { join } from 'node:path';
+import { promisify } from 'node:util';
+
+const exec = promisify(execFile);
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const hash = /^[a-f0-9]{40,64}$/;
+const tabId = /^[a-f0-9-]{36}$/i;
+const privatePath = '/api/update/drain';
+const statusPath = '/api/update/status';
+const write = (res, status, value) => {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.end(JSON.stringify(value));
+};
+function sameSecret(a, b) {
+  if (typeof a !== 'string') return false;
+  const actual = Buffer.from(a), expected = Buffer.from(b);
+  return actual.length === expected.length && timingSafeEqual(actual, expected);
+}
+function listen(server, port) {
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => {
+      server.off('error', reject);
+      resolve(server.address().port);
+    });
+  });
+}
+async function body(req) {
+  if (req.headers['content-type']?.split(';', 1)[0] !== 'application/json') throw Error();
+  const chunks = [];
+  let bytes = 0;
+  for await (const chunk of req) {
+    if ((bytes += chunk.length) > 2048) throw Error();
+    chunks.push(chunk);
+  }
+  const value = JSON.parse(Buffer.concat(chunks).toString());
+  if (!value || typeof value.id !== 'string' || !tabId.test(value.id) || typeof value.blocked !== 'boolean' ||
+      (value.locked !== undefined && (typeof value.locked !== 'string' || !tabId.test(value.locked))) ||
+      (value.leaving !== undefined && value.leaving !== true)) throw Error();
+  return value;
+}
+
+export async function startUpdateSupervisor(projectRoot, { port = 5173, interval = 180_000, log = console.log } = {}) {
+  const stopping = new AbortController();
+  const auth = randomBytes(32).toString('hex');
+  const secret = randomBytes(32).toString('hex');
+  const tracking = 'refs/canvas-updater/' + randomUUID();
+  const options = { cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 };
+  const git = async (...args) => (await exec('git', args, { ...options, timeout: 45_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } })).stdout.trim();
+  const origin = await git('remote', 'get-url', 'origin');
+  const startHead = await git('rev-parse', 'HEAD');
+  if (!hash.test(startHead) || await git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('Canvas auto-update runs only from a local main checkout with an origin remote.');
+  const reservation = createServer();
+  const childPort = await listen(reservation, 0);
+  await new Promise(resolve => reservation.close(resolve));
+  const backend = `http://127.0.0.1:${childPort}`;
+  const cookie = `canvas_${childPort}=${auth}`;
+  const roots = new Set();
+  const tabs = new Map();
+  let revision = randomUUID(), phase = 'idle', generation;
+  let working = { root: projectRoot, head: startHead }, child, publicPort, timer, polling;
+  let refused, staged, reportedCheckout = false;
+
+  function trusted(req) {
+    const host = req.headers.host;
+    if (host !== `127.0.0.1:${publicPort}` && host !== `localhost:${publicPort}`) return false;
+    const origin = req.headers.origin;
+    if (origin !== undefined && origin !== `http://${host}`) return false;
+    const site = req.headers['sec-fetch-site'];
+    if (site && site !== 'same-origin' && site !== 'none') return false;
+    return ['GET', 'HEAD'].includes(req.method) || (origin === `http://${host}` && req.headers['x-canvas-request'] === '1');
+  }
+  function prune() {
+    for (const [id, tab] of tabs) {
+      // Retain a known unsent draft until its tab leaves or reports it cleared.
+      if (!tab.blocked && Date.now() - tab.seen > 60_000) tabs.delete(id);
+    }
+  }
+  const snapshot = () => ({ phase, revision, ...(generation ? { generation } : {}) });
+  async function handle(req, res) {
+    if (!trusted(req)) return write(res, 403, { error: 'Untrusted browser request.' });
+    let pathname;
+    try { pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname); }
+    catch { return write(res, 400, { error: 'Invalid request.' }); }
+    if (pathname === statusPath) {
+      if (req.method !== 'POST') return write(res, 405, { error: 'Method not allowed.' });
+      const token = req.headers.cookie?.split(/;\s*/).find(part => part.startsWith(`canvas_${childPort}=`))?.slice(`canvas_${childPort}=`.length);
+      if (!sameSecret(token, auth)) return write(res, 401, { error: 'Connect to Canvas first.' });
+      try {
+        const entry = await body(req);
+        prune();
+        if (entry.leaving) tabs.delete(entry.id);
+        else if (tabs.has(entry.id) || tabs.size < 100) tabs.set(entry.id, { ...entry, seen: Date.now() });
+        else return write(res, 429, { error: 'Too many Canvas tabs.' });
+        return write(res, 200, snapshot());
+      } catch { return write(res, 400, { error: 'Invalid update status.' }); }
+    }
+    if (pathname.startsWith('/api/update/')) return write(res, 404, { error: 'Not found.' });
+    if (!child || phase === 'updating') return write(res, 503, { error: 'Canvas is updating. Try again shortly.' });
+    const headers = { ...req.headers, host: `127.0.0.1:${childPort}` };
+    if (headers.origin !== undefined) headers.origin = backend;
+    delete headers['x-forwarded-host'];
+    delete headers['x-forwarded-for'];
+    const remote = request(backend, { path: req.url, method: req.method, headers }, response => {
+      res.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(res);
+    });
+    remote.on('error', () => {
+      if (res.headersSent) res.destroy();
+      else write(res, 503, { error: 'Canvas is restarting.' });
+    });
+    res.on('close', () => remote.destroy());
+    req.pipe(remote);
+  }
+
+  const server = createServer((req, res) => { void handle(req, res).catch(() => { if (!res.headersSent) write(res, 500, { error: 'Update supervisor error.' }); else res.destroy(); }); });
+  async function drain(action) {
+    return fetch(backend + privatePath, {
+      method: 'POST', signal: AbortSignal.timeout(4_000),
+      headers: { Origin: backend, Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json', 'X-Canvas-Request': '1' },
+      body: JSON.stringify({ action }),
+    });
+  }
+  function spawnApp(root) {
+    const env = { ...process.env, CANVAS_SUPERVISOR_TOKEN: secret, CANVAS_LAUNCH_TOKEN: auth };
+    if (process.platform === 'win32' && process.arch === 'x64') {
+      const binding = join(root, 'node_modules/@rolldown/binding-win32-x64-msvc/rolldown-binding.win32-x64-msvc.node');
+      if (existsSync(binding)) env.NAPI_RS_NATIVE_LIBRARY_PATH ??= binding;
+    }
+    const processChild = spawn(process.execPath, [join(root, 'server/index.ts'), '--dev', '--port', String(childPort)],
+      { cwd: projectRoot, env, stdio: 'inherit', windowsHide: true });
+    const dead = new Promise(resolve => {
+      processChild.once('error', resolve);
+      processChild.once('exit', code => resolve(new Error(`Canvas server stopped (${code ?? 'signal'}).`)));
+    });
+    return { processChild, dead };
+  }
+  async function ready(processChild) {
+    const check = async () => {
+      const deadline = Date.now() + 30_000;
+      while (Date.now() < deadline && !stopping.signal.aborted && processChild.processChild.exitCode === null && processChild.processChild.signalCode === null) {
+        try {
+          const response = await fetch(backend + '/api/bootstrap', { headers: { Cookie: cookie }, signal: AbortSignal.timeout(1000) });
+          if (response.ok && (await response.json()).metadata) return;
+        } catch { /* Wait until Canvas and its app-server connection are ready. */ }
+        await delay(200);
+      }
+      throw new Error('Canvas did not become ready.');
+    };
+    await Promise.race([check(), processChild.dead.then(error => { throw error; })]);
+  }
+  async function stopChild(instance, locked = false) {
+    if (!instance) return;
+    if (locked) {
+      const response = await drain('shutdown');
+      if (response.status === 409) return false;
+      if (!response.ok) throw new Error('Canvas could not shut down safely.');
+    }
+    else instance.processChild.kill('SIGTERM');
+    let timer;
+    try {
+      const didExit = await Promise.race([instance.dead.then(() => true), new Promise(resolve => { timer = setTimeout(() => resolve(false), 4000); })]);
+      if (!didExit) {
+        instance.processChild.kill('SIGKILL');
+        await instance.dead;
+      }
+    } finally { clearTimeout(timer); }
+    return true;
+  }
+  async function removeStage(stage) {
+    if (!stage || stage.root === projectRoot) return;
+    try {
+      await git('worktree', 'remove', '--force', stage.root);
+      roots.delete(stage);
+    } catch { /* Leave Git's record rather than deleting an unexpected path. */ }
+  }
+  async function cleanAt(head) {
+    return await git('symbolic-ref', '--short', 'HEAD') === 'main' && await git('rev-parse', 'HEAD') === head &&
+      await git('remote', 'get-url', 'origin') === origin && !(await git('status', '--porcelain', '--untracked-files=normal'));
+  }
+  async function stage(head) {
+    if (!process.env.npm_execpath) throw new Error('Start auto-update with npm so candidate dependencies can be installed.');
+    const storage = join(projectRoot, '.cache');
+    await mkdir(storage, { recursive: true });
+    const root = await mkdtemp(join(storage, 'update-worktree-'));
+    await rm(root, { recursive: true });
+    const candidate = { root, head };
+    await git('worktree', 'add', '--detach', root, head);
+    roots.add(candidate);
+    try {
+      const runtime = { ...options, cwd: root, signal: stopping.signal, timeout: 180_000 };
+      await exec(process.execPath, [process.env.npm_execpath, 'ci', '--prefer-offline', '--no-audit', '--no-fund'], runtime);
+      await exec(process.execPath, [process.env.npm_execpath, 'run', 'build'], runtime);
+      return candidate;
+    } catch (error) { await removeStage(candidate); throw error; }
+  }
+  async function performUpdate(candidate) {
+    if (stopping.signal.aborted) return false;
+    prune();
+    if ([...tabs.values()].some(tab => tab.blocked) || !(await drain('check')).ok || !(await cleanAt(working.head))) return false;
+    const previous = working;
+    phase = 'prepare'; generation = randomUUID();
+    let locked = false, restarted = false;
+    try {
+      const until = Date.now() + 6500;
+      for (;;) {
+        prune();
+        if ([...tabs.values()].some(tab => tab.blocked) || stopping.signal.aborted || Date.now() > until) return false;
+        if ([...tabs.values()].every(tab => tab.locked === generation)) break;
+        await delay(100);
+      }
+      if (!(await cleanAt(previous.head))) return false;
+      // The set may have changed during Git I/O or the HTTP lock request.
+      if ([...tabs.values()].some(tab => tab.blocked || tab.locked !== generation)) return false;
+      locked = (await drain('lock')).ok;
+      if (!locked || [...tabs.values()].some(tab => tab.blocked || tab.locked !== generation) || stopping.signal.aborted) return false;
+      phase = 'updating';
+      if (!(await stopChild(child, true))) return false;
+      child = undefined; restarted = true;
+      if (stopping.signal.aborted) return false;
+      child = spawnApp(candidate.root);
+      await ready(child);
+      if (!(await cleanAt(previous.head))) throw new Error('Checkout changed during the update.');
+      await git('merge', '--ff-only', '--no-edit', candidate.head);
+      working = candidate; staged = undefined;
+      revision = randomUUID(); phase = 'ready';
+      log(`Canvas updated to ${candidate.head.slice(0, 8)}.`);
+      void removeStage(previous);
+      return true;
+    } catch (error) {
+      refused = candidate.head;
+      log(`Canvas update skipped: ${String(error.message).split('\n')[0]}`);
+      if (restarted && !stopping.signal.aborted) {
+        await stopChild(child);
+        child = spawnApp(previous.root);
+        await ready(child);
+        revision = randomUUID(); phase = 'ready';
+        log('Canvas restored the previous version.');
+      }
+      return false;
+    } finally {
+      if (locked && !restarted) await drain('unlock').catch(() => {});
+      if (phase !== 'ready') phase = 'idle';
+      generation = undefined;
+    }
+  }
+  let lastFetch = 0;
+  async function tick() {
+    if (stopping.signal.aborted || (!staged && Date.now() - lastFetch < interval)) return;
+    if (Date.now() - lastFetch >= interval) {
+      if (!(await cleanAt(working.head))) {
+        if (!reportedCheckout) log('Canvas auto-update is waiting for an unchanged, clean main checkout.');
+        reportedCheckout = true;
+        return;
+      }
+      reportedCheckout = false;
+      lastFetch = Date.now();
+      await git('fetch', '--no-tags', 'origin', '+refs/heads/main:' + tracking);
+      const head = await git('rev-parse', tracking);
+      if (!hash.test(head) || head === working.head || head === refused) {
+        await removeStage(staged); staged = undefined;
+        return;
+      }
+      try { await git('merge-base', '--is-ancestor', working.head, head); }
+      catch { refused = head; await removeStage(staged); staged = undefined; log('Canvas update skipped: local main and origin/main diverged.'); return; }
+      if (staged?.head !== head) {
+        await removeStage(staged); staged = undefined;
+        try { staged = await stage(head); }
+        catch (error) { refused = head; throw error; }
+      }
+    }
+    if (staged && staged.head !== refused) {
+      await performUpdate(staged);
+      if (staged?.head === refused) { await removeStage(staged); staged = undefined; }
+    }
+  }
+
+  try {
+    publicPort = await listen(server, port);
+    child = spawnApp(projectRoot);
+    await ready(child);
+  } catch (error) { await stopChild(child).catch(() => {}); server.close(); throw error; }
+  const url = `http://127.0.0.1:${publicPort}`;
+  function check() {
+    if (polling || stopping.signal.aborted) return polling;
+    polling = tick().catch(error => { if (!stopping.signal.aborted) log(`Canvas update skipped: ${String(error.message).split('\n')[0]}`); })
+      .finally(() => { polling = undefined; });
+    return polling;
+  }
+  timer = setInterval(check, 2400);
+  return { url, token: auth, check, async close() {
+    stopping.abort(); clearInterval(timer);
+    await polling;
+    await stopChild(child);
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+    await Promise.all([...roots].map(removeStage));
+    await git('update-ref', '-d', tracking).catch(() => {});
+  } };
+}

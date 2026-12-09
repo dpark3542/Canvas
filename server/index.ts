@@ -101,7 +101,12 @@ export function controlCommand(value: unknown): CanvasCommand {
   }
 }
 
-export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean; codex?: CodexRpc; codexCommand?: string } = {}) {
+type Supervisor = { token: string; launchToken: string; shutdown: () => void };
+
+export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean; codex?: CodexRpc; codexCommand?: string; supervisor?: Supervisor } = {}) {
+  const supervisor = options.supervisor;
+  if (supervisor && (!/^[a-f0-9]{64}$/.test(supervisor.token) || !/^[a-f0-9]{64}$/.test(supervisor.launchToken) ||
+      sameSecret(supervisor.token, supervisor.launchToken))) throw new Error('Invalid Canvas supervisor credentials.');
   const cwd = expandPath(options.cwd ?? process.cwd());
   const dataDir = options.dataDir ? expandPath(options.dataDir, cwd) : resolve(cwd, '.canvas');
   const metadata = new MetadataStore(resolve(dataDir, 'ui.json'));
@@ -134,7 +139,9 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   await codex.start();
   sessions.watch(items => publish('sessions', items));
   sessions.discoverInBackground();
-  const token = randomBytes(32).toString('hex');
+  const token = supervisor?.launchToken ?? randomBytes(32).toString('hex');
+  let writes = 0, draining = false, updateStopping = false;
+  const idleForUpdate = () => writes === 0 && agent.idleForUpdate();
   let port = 0;
   let vite: import('vite').ViteDevServer | undefined;
   const server = createServer((req, res) => { void handle(req, res); });
@@ -144,6 +151,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse) {
+    let admittedWrite = false;
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('X-Frame-Options', 'DENY');
     res.setHeader('Referrer-Policy', 'no-referrer');
@@ -153,6 +161,44 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       const url = new URL(req.url ?? '/', `http://127.0.0.1:${port}`);
       const path = decodeURIComponent(url.pathname);
       if (path.startsWith('/api/')) {
+        if (path === '/api/update/drain') {
+          if (!supervisor || req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
+          const authorization = req.headers.authorization;
+          if (!authorization?.startsWith('Bearer ') || !sameSecret(authorization.slice(7), supervisor.token)) {
+            return json(res, 403, { error: 'Invalid supervisor token.' });
+          }
+          const input = await body(req, 1024);
+          if (updateStopping) throw new Conflict('Canvas is stopping for an update.');
+          if (input.action === 'unlock') {
+            draining = false;
+            return json(res, 200, { locked: false });
+          }
+          if (input.action === 'check') {
+            if (draining || !idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
+            return json(res, 200, { ready: true });
+          }
+          if (input.action === 'lock') {
+            // Admission and the idle check have no await between them.
+            if (!idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
+            draining = true;
+            return json(res, 200, { locked: true });
+          }
+          if (input.action === 'shutdown') {
+            if (!draining || !idleForUpdate()) throw new Conflict('Canvas must be locked and idle before restarting.');
+            updateStopping = true;
+            const shutdown = () => {
+              res.off('finish', shutdown);
+              res.off('close', shutdown);
+              supervisor.shutdown();
+            };
+            // A broken connection during the response still commits an
+            // authenticated shutdown; don't leave Canvas locked indefinitely.
+            res.once('finish', shutdown);
+            res.once('close', shutdown);
+            return json(res, 200, { locked: true });
+          }
+          throw new Error('Invalid supervisor action.');
+        }
         if (path === '/api/connect' && req.method === 'POST') {
           if (!sameSecret(req.headers.authorization?.replace(/^Bearer /, ''), token)) return json(res, 403, { error: 'Invalid launch token.' });
           res.setHeader('Set-Cookie', `canvas_${port}=${token}; HttpOnly; SameSite=Strict; Path=/`);
@@ -187,6 +233,14 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           return;
         }
         if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
+        // History pagination is read-only. All other authenticated POSTs own an
+        // admission slot before their bodies are read, so an in-flight request
+        // cannot resume on the far side of a successful drain lock.
+        if (path !== '/api/history') {
+          if (draining || updateStopping) throw new Conflict('Canvas is updating. Try again after it reloads.');
+          ++writes;
+          admittedWrite = true;
+        }
         const input = await body(req, path === '/api/command' ? PROMPT_REQUEST_BYTES : path === '/api/notes/polish' ? 100_000 : undefined);
         switch (path) {
           case '/api/new': return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory') }));
@@ -285,7 +339,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       if (res.headersSent) { res.destroy(); return; }
       const status = error instanceof Conflict ? 409 : (error as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 400;
       json(res, status, { error: error instanceof Error ? error.message : String(error) });
-    }
+    } finally { if (admittedWrite) --writes; }
   }
   await new Promise<void>((done, fail) => {
     server.once('error', fail);
@@ -314,10 +368,17 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
 }
 
 if (isMainModule(import.meta.url)) {
+  const supervisorToken = process.env.CANVAS_SUPERVISOR_TOKEN;
+  const launchToken = process.env.CANVAS_LAUNCH_TOKEN;
+  delete process.env.CANVAS_SUPERVISOR_TOKEN;
+  delete process.env.CANVAS_LAUNCH_TOKEN;
   const app = await createCanvasServer({
     dev: process.argv.includes('--dev'), port: launchPort(), dataDir: process.env.CANVAS_DATA_DIR,
+    ...(supervisorToken !== undefined || launchToken !== undefined ? {
+      supervisor: { token: supervisorToken ?? '', launchToken: launchToken ?? '', shutdown: () => stop() },
+    } : {}),
   });
-  console.log(`\nCanvas · Codex\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Codex.\n`);
+  if (supervisorToken === undefined) console.log(`\nCanvas · Codex\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Codex.\n`);
   let stopping = false;
   const stop = () => {
     if (stopping) return;

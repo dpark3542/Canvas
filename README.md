@@ -33,6 +33,7 @@ npm run dev
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.
 - Editing a sent message replaces that turn and later replies in the same Canvas chat. The edited message keeps its images and uses the current model and thinking level. Earlier versions are retained in Codex, not shown as extra Canvas chats.
 - Canvas pages browser history, supports background runs while switching conversations, and retains folders, drafts, Context, bookmarks, unread receipts, and preferences.
+- Click selectable text or use Ctrl/⌘+. to grow a text selection; Ctrl/⌘+Shift+. shrinks it. Mouse back and forward buttons revisit chats in the current tab.
 - Sidebar usage is shown only when the Codex home directory contains an `auth.json` file. Canvas checks only file metadata; Codex reads the credentials and reports usage via its app server.
 - Details → Context collects explicit user instructions in the background and carries them across turns. Edit or remove entries in Details; use the gear below Usage to enable Context (off by default) or pause it without deleting the list.
 - Details → Notes is browser-local and per chat. Turn on Auto-polish notes in the sidebar gear to send only the note text to a separate, temporary model request for grammar and formatting. Notes are never added to the conversation.
@@ -65,3 +66,9 @@ npm run test:browser
 ```
 
 Browser tests use an in-process Codex app-server test double and do not spend provider credits.
+
+### Opt-in dev updates
+
+On a clean local `main` checkout, run `npm run dev -- --auto-update` and open the printed URL. Canvas checks `origin/main` every three minutes. It installs dependencies and builds a candidate in a separate worktree, then waits for every open tab to have no unsent text, images, or annotations and for Codex to have no active or queued work. The gray **Updating…** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
+
+Local changes and divergent history are never overwritten. If a candidate cannot launch, Canvas restarts the prior version. Auto-update runs newly fetched project code and dependency scripts, so enable it only for an origin you trust. Normal `npm run dev` is unchanged.

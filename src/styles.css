@@ -422,3 +422,6 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 
 .private-notes-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; margin-top: 8px; min-height: 25px; }
 .private-notes-undo { color: var(--muted); padding: 3px 5px; font-size: 12px; }
+
+.update-screen { position: fixed; inset: 0; z-index: 2147483647; background: rgb(145 145 145 / 62%); color: #090909; display: grid; place-items: center; font-size: 18px; font-weight: 600; outline: none; touch-action: none; user-select: none; }
+.update-screen:focus-visible { outline: none; }

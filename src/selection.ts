@@ -41,6 +41,7 @@ export function expandOffsets(text: string, current: TextRange, context: Semanti
 
 const paragraphSelector = 'p,pre,li,td,th,h1,h2,h3,h4,h5,h6';
 const blockSelector = '[data-markdown-block],ul,ol,blockquote,table,pre';
+const proseSelector = paragraphSelector + ',blockquote,summary,label';
 const ignoredSelector = 'button,input,textarea,select,script,style,svg,math,[hidden],[aria-hidden="true"],[data-selection-ignore],.katex-mathml,[data-streamdown="code-block-header"]';
 type Span = { node: Text; start: number; end: number };
 type DomText = { text: string; spans: Span[]; paragraphs: TextRange[]; blocks: TextRange[] };
@@ -98,24 +99,35 @@ export function pointAt(spans: Span[], offset: number, end: boolean): [Node, num
 }
 type SelectionContext = {
   root: HTMLElement; text: string; range: DirectedRange; semantic: SemanticContext;
+  spans?: Span[];
   apply: (range: DirectedRange) => void;
 };
 function capture(document: Document): SelectionContext | undefined {
   const active = document.activeElement;
-  if (active instanceof HTMLTextAreaElement) {
+  if (active instanceof HTMLTextAreaElement || active instanceof HTMLInputElement) {
+    if (active instanceof HTMLInputElement && active.type === 'password') return;
+    const start = active.selectionStart, end = active.selectionEnd;
+    if (start === null || end === null) return;
     return {
       root: active, text: active.value,
-      range: { start: active.selectionStart, end: active.selectionEnd, backward: active.selectionDirection === 'backward' },
+      range: { start, end, backward: active.selectionDirection === 'backward' },
       semantic: {}, apply: range => active.setSelectionRange(range.start, range.end, range.backward ? 'backward' : 'forward'),
     };
   }
-  if (active instanceof HTMLInputElement || (active instanceof HTMLElement && active.isContentEditable)) return;
   const selection = document.getSelection();
-  if (!selection?.rangeCount) return;
+  if (!selection?.rangeCount || !selection.anchorNode || !selection.focusNode) return;
   const nativeRange = selection.getRangeAt(0);
-  const element = nativeRange.commonAncestorContainer.nodeType === Node.ELEMENT_NODE ? nativeRange.commonAncestorContainer as Element : nativeRange.commonAncestorContainer.parentElement;
-  const root = element?.closest<HTMLElement>('[data-message]');
-  if (!root || !root.contains(nativeRange.startContainer) || !root.contains(nativeRange.endContainer)) return;
+  const ancestor = nativeRange.commonAncestorContainer;
+  const element = ancestor instanceof HTMLElement ? ancestor : ancestor.parentElement;
+  if (!element?.closest('.app') || element.closest(ignoredSelector)) return;
+  const editing = active instanceof HTMLElement && active.isContentEditable
+    ? active.closest<HTMLElement>('[contenteditable]:not([contenteditable="false"])') ?? active : undefined;
+  const message = element.closest<HTMLElement>('[data-message]');
+  const scope = element.closest<HTMLElement>(proseSelector);
+  const root = editing ?? message ?? scope ?? element;
+  // Keep expansion local to the text being read, not the entire application.
+  if (root.matches('.app,main,aside,nav,header,footer') ||
+      !root.contains(nativeRange.startContainer) || !root.contains(nativeRange.endContainer)) return;
   const content = domText(root);
   if (!content.spans.length) return;
   const range = {
@@ -124,7 +136,7 @@ function capture(document: Document): SelectionContext | undefined {
     backward: offsetAt(content.spans, selection.anchorNode!, selection.anchorOffset) > offsetAt(content.spans, selection.focusNode!, selection.focusOffset),
   };
   return {
-    root, text: content.text, range, semantic: content,
+    root, text: content.text, range, semantic: content, spans: content.spans,
     apply: target => {
       const [startNode, start] = pointAt(content.spans, target.start, false);
       const [endNode, end] = pointAt(content.spans, target.end, true);
@@ -134,25 +146,101 @@ function capture(document: Document): SelectionContext | undefined {
   };
 }
 
+type SelectionPosition = Pick<SelectionContext, 'root' | 'text' | 'range'>;
+const sameScope = (a: SelectionPosition | undefined, b: SelectionPosition) => a?.root === b.root && a.text === b.text;
+const samePosition = (a: SelectionPosition | undefined, b: SelectionPosition) =>
+  !!a && sameScope(a, b) && equal(a.range, b.range) && a.range.backward === b.range.backward;
+const clickExcluded = 'a,button,summary,select,option,[role="button"],[role="switch"],[role="option"],[draggable="true"],[data-selection-ignore]';
+const excludedClick = (element: Element) => element.closest(clickExcluded) ||
+  (!element.matches('input,textarea') && element.closest('label'));
+const plain = (event: MouseEvent) => event.button === 0 && !event.altKey && !event.shiftKey && !event.ctrlKey && !event.metaKey;
+const distance = (event: MouseEvent, point: { x: number; y: number }) => Math.hypot(event.clientX - point.x, event.clientY - point.y);
+const caretAt = (document: Document, event: MouseEvent, context: SelectionContext) => {
+  // On successive clicks the browser may select a word or line. Find the
+  // actual clicked caret so that Canvas, not that native range, chooses the step.
+  const position = document.caretPositionFromPoint?.(event.clientX, event.clientY);
+  if (!context.spans) return position?.offsetNode === context.root ? position.offset : undefined;
+  const fallback = position ? undefined : document.caretRangeFromPoint?.(event.clientX, event.clientY);
+  const node = position?.offsetNode ?? fallback?.startContainer;
+  const offset = position?.offset ?? fallback?.startOffset;
+  if (node && offset !== undefined && context.root.contains(node)) return offsetAt(context.spans, node, offset);
+};
+
 export class SelectionExpansion {
   private history: DirectedRange[] = [];
-  private last?: Pick<SelectionContext, 'root' | 'text' | 'range'>;
+  private last?: SelectionPosition;
 
-  change(direction: 'expand' | 'shrink', document: Document = window.document): boolean {
-    const context = capture(document);
-    if (!context) { this.history = []; this.last = undefined; return false; }
-    const continuing = this.last?.root === context.root && this.last.text === context.text &&
-      equal(this.last.range, context.range) && this.last.range.backward === context.range.backward;
-    if (!continuing) this.history = [];
+  private step(direction: 'expand' | 'shrink', context: SelectionContext, document: Document, applyCaret = false) {
+    if (!samePosition(this.last, context)) this.history = [];
     let target: DirectedRange | undefined;
     if (direction === 'expand') {
       const next = expandOffsets(context.text, context.range, context.semantic);
       if (next) { this.history.push(context.range); target = { ...next, backward: context.range.backward }; }
     } else target = this.history.pop();
     if (target) context.apply(target);
+    // A click supplies a collapsed starting range, so apply it even if there is no larger choice.
+    else if (applyCaret) context.apply(context.range);
     // Store offsets, not live Range objects: DOM updates can silently mutate live ranges.
     const applied = capture(document);
     this.last = applied ? { root: applied.root, text: applied.text, range: applied.range } : undefined;
+  }
+
+  change(direction: 'expand' | 'shrink', document: Document = window.document): boolean {
+    const context = capture(document);
+    if (!context) { this.history = []; this.last = undefined; return false; }
+    this.step(direction, context, document);
     return true;
+  }
+
+  listenForClicks(document: Document = window.document) {
+    let gesture: { id: number; x: number; y: number; previous?: SelectionPosition } | undefined;
+    let lastClick: { root: HTMLElement; x: number; y: number } | undefined;
+    const down = (event: PointerEvent) => {
+      gesture = undefined;
+      const element = event.target instanceof Element ? event.target : undefined;
+      if (event.defaultPrevented || !plain(event) || event.pointerType !== 'mouse' || !event.isPrimary ||
+          !element?.closest('.app') || excludedClick(element)) return;
+      const current = this.last?.root.contains(element) ? capture(document) : undefined;
+      gesture = { id: event.pointerId, x: event.clientX, y: event.clientY,
+        previous: current && samePosition(this.last, current) ? this.last : undefined };
+    };
+    const move = (event: PointerEvent) => {
+      if (gesture?.id === event.pointerId && distance(event, gesture) > 4) gesture = undefined;
+    };
+    const cancel = () => { gesture = undefined; };
+    const click = (event: MouseEvent) => {
+      const press = gesture;
+      gesture = undefined;
+      const element = event.target instanceof Element ? event.target : undefined;
+      if (!press || event.defaultPrevented || !plain(event) || !event.detail || distance(event, press) > 4 ||
+          !element || excludedClick(element)) return;
+      const context = capture(document);
+      if (!context || !context.root.contains(element)) return;
+      const caret = caretAt(document, event, context);
+      const previous = sameScope(press.previous, context) ? press.previous : undefined;
+      const clickedRange = caret === undefined ? context.range : { start: caret, end: caret };
+      const sameSpot = lastClick?.root === context.root && distance(event, lastClick) <= 4;
+      if (previous && sameSpot && (contains(previous.range, clickedRange) || (caret === undefined && event.detail > 1))) {
+        context.range = previous.range;
+      } else {
+        const at = caret ?? Math.floor((context.range.start + context.range.end) / 2);
+        context.range = { start: at, end: at, backward: false };
+        this.last = undefined;
+      }
+      this.step('expand', context, document, true);
+      lastClick = { root: context.root, x: event.clientX, y: event.clientY };
+    };
+    document.addEventListener('pointerdown', down, true);
+    document.addEventListener('pointermove', move, true);
+    document.addEventListener('pointercancel', cancel, true);
+    document.addEventListener('dragstart', cancel, true);
+    document.addEventListener('click', click);
+    return () => {
+      document.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('pointermove', move, true);
+      document.removeEventListener('pointercancel', cancel, true);
+      document.removeEventListener('dragstart', cancel, true);
+      document.removeEventListener('click', click);
+    };
   }
 }
