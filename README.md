@@ -67,8 +67,8 @@ npm run test:browser
 
 Browser tests use an in-process Codex app-server test double and do not spend provider credits.
 
-### Opt-in dev updates
+### Dev updates
 
-On a clean local `main` checkout, run `npm run dev -- --auto-update` and open the printed URL. Canvas checks `origin/main` every three minutes. It installs dependencies and builds a candidate in a separate worktree, then waits for every open tab to have no unsent text, images, or annotations and for Codex to have no active or queued work. The gray **Updating…** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
+On a local `main` checkout with an `origin` remote, run `npm run dev` and open the printed URL. Auto-update is on by default. Turn it on or off from the gear menu without restarting Canvas. While on, Canvas checks `origin/main` every three minutes. It installs dependencies and builds a candidate in a separate worktree, then waits for every open tab to have no unsent text, images, or annotations and for Codex to have no active or queued work. The gray **Updating…** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
 
-Local changes and divergent history are never overwritten. If a candidate cannot launch, Canvas restarts the prior version. Auto-update runs newly fetched project code and dependency scripts, so enable it only for an origin you trust. Normal `npm run dev` is unchanged.
+Local changes and divergent history are never overwritten. If a candidate cannot launch, Canvas restarts the prior version. Auto-update runs newly fetched project code and dependency scripts. Turn it off for any origin you do not trust. On other branches or outside a Git checkout, the dev launcher runs without auto-updates.

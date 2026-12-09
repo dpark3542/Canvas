@@ -71,7 +71,7 @@ export type SessionActivity = { completed: number; read: number };
 export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumption'; text: string };
 export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram' | 'image' | 'table'; label: string; updated: number };
 export type Preferences = {
-  groups: Folder[]; sessionGroups: Record<string, string>; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean;
+  groups: Folder[]; sessionGroups: Record<string, string>; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean;
 };
 export type Metadata = Preferences & {
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;
@@ -95,7 +95,7 @@ export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: string[]; error?: string;
   runningSessions: string[]; goal?: ThreadGoal | null;
 };
-export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string };
+export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
   | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; capabilities?: CapabilitySelection[]; streamingBehavior?: 'steer' | 'followUp' }

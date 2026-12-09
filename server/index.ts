@@ -173,6 +173,9 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             draining = false;
             return json(res, 200, { locked: false });
           }
+          const enabled = metadata.get().autoUpdateEnabled !== false;
+          if (input.action === 'status') return json(res, 200, { enabled });
+          if (!enabled) throw new Conflict('Canvas auto-update is off.');
           if (input.action === 'check') {
             if (draining || !idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
             return json(res, 200, { ready: true });
@@ -209,7 +212,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         res.setHeader('Cache-Control', 'no-store');
         if (path === '/api/bootstrap' && req.method === 'GET') {
           sessions.discoverInBackground();
-          return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd });
+          return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd, ...(supervisor ? { autoUpdateAvailable: true } : {}) });
         }
         if (path === '/api/chat-image' && req.method === 'GET') {
           const session = agent.view.state?.sessionId;

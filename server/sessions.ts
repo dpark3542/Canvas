@@ -31,6 +31,7 @@ export function validatePreferences(input: unknown): Preferences {
   if (p.sidebarWidth !== undefined && (!Number.isFinite(p.sidebarWidth) || p.sidebarWidth < 220 || p.sidebarWidth > 480)) throw new Error('Invalid sidebar width.');
   if (p.contextEnabled !== undefined && typeof p.contextEnabled !== 'boolean') throw new Error('Invalid Context setting.');
   if (p.notePolishEnabled !== undefined && typeof p.notePolishEnabled !== 'boolean') throw new Error('Invalid Notes setting.');
+  if (p.autoUpdateEnabled !== undefined && typeof p.autoUpdateEnabled !== 'boolean') throw new Error('Invalid auto-update setting.');
   const ids = new Set<string>();
   if (p.groups.length > 500) throw new Error('Too many folders.');
   const groups: Folder[] = p.groups.map(folder => {
@@ -54,7 +55,7 @@ export function validatePreferences(input: unknown): Preferences {
     if (!path || typeof id !== 'string' || !ids.has(id)) throw new Error('Unknown session folder.');
     return [path, id];
   }));
-  return { groups, sessionGroups, ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
+  return { groups, sessionGroups, ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
 export function validateSessionContexts(value: unknown): Record<string, ContextItem[]> {

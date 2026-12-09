@@ -45,16 +45,22 @@ async function body(req) {
   return value;
 }
 
-export async function startUpdateSupervisor(projectRoot, { port = 5173, interval = 180_000, log = console.log } = {}) {
+export async function startUpdateSupervisor(projectRoot, { port = 5173, interval = 180_000, log = console.log, skipUnsupported = false } = {}) {
   const stopping = new AbortController();
   const auth = randomBytes(32).toString('hex');
   const secret = randomBytes(32).toString('hex');
   const tracking = 'refs/canvas-updater/' + randomUUID();
   const options = { cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 };
   const git = async (...args) => (await exec('git', args, { ...options, timeout: 45_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } })).stdout.trim();
-  const origin = await git('remote', 'get-url', 'origin');
-  const startHead = await git('rev-parse', 'HEAD');
-  if (!hash.test(startHead) || await git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('Canvas auto-update runs only from a local main checkout with an origin remote.');
+  let origin, startHead;
+  try {
+    origin = await git('remote', 'get-url', 'origin');
+    startHead = await git('rev-parse', 'HEAD');
+    if (!hash.test(startHead) || await git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('Unsupported checkout.');
+  } catch (error) {
+    if (skipUnsupported) return;
+    throw new Error('Canvas auto-update runs only from a local main checkout with an origin remote.', { cause: error });
+  }
   const reservation = createServer();
   const childPort = await listen(reservation, 0);
   await new Promise(resolve => reservation.close(resolve));
@@ -251,7 +257,15 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   }
   let lastFetch = 0;
   async function tick() {
-    if (stopping.signal.aborted || (!staged && Date.now() - lastFetch < interval)) return;
+    if (stopping.signal.aborted) return;
+    const status = await drain('status');
+    if (!status.ok) return;
+    if ((await status.json()).enabled !== true) {
+      await removeStage(staged); staged = undefined;
+      lastFetch = 0;
+      return;
+    }
+    if (!staged && Date.now() - lastFetch < interval) return;
     if (Date.now() - lastFetch >= interval) {
       if (!(await cleanAt(working.head))) {
         if (!reportedCheckout) log('Canvas auto-update is waiting for an unchanged, clean main checkout.');

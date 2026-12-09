@@ -18,8 +18,8 @@ function positionMenu(menu: HTMLDetailsElement) {
   panel.style.top = `${Math.max(8, Math.min(summary.bottom + 4, window.innerHeight - panel.offsetHeight - 8))}px`;
 }
 
-export function Sidebar({ metadata, sessions, active, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onFolder, onDeleteFolder, onSave, onClose }: {
-  metadata: Metadata; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
+export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onFolder, onDeleteFolder, onSave, onClose }: {
+  metadata: Metadata; autoUpdateAvailable?: boolean; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
@@ -28,6 +28,7 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
   const sidebar = useRef<HTMLElement>(null);
   const contextEnabled = metadata.contextEnabled === true;
   const notePolishEnabled = metadata.notePolishEnabled === true;
+  const autoUpdateEnabled = metadata.autoUpdateEnabled !== false;
   const [dragged, setDragged] = useState<string>();
   const [draggedFolder, setDraggedFolder] = useState<string>();
   const [dropTarget, setDropTarget] = useState<string>();
@@ -184,6 +185,13 @@ export function Sidebar({ metadata, sessions, active, working, pending, usage, o
               <span>Auto-polish notes</span><span className="context-switch-track" aria-hidden="true" />
             </button>
             <p id="note-polish-setting-description">Send notes you edit to a separate model for grammar and formatting, never to your chat.</p>
+            {autoUpdateAvailable && <>
+              <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled} aria-describedby="auto-update-setting-description"
+                onClick={() => onSave({ ...metadata, autoUpdateEnabled: !autoUpdateEnabled })}>
+                <span>Auto-update</span><span className="context-switch-track" aria-hidden="true" />
+              </button>
+              <p id="auto-update-setting-description">Install updates from origin/main when Canvas is idle.</p>
+            </>}
           </div>
         </details>
       </div>

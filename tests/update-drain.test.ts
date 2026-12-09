@@ -119,3 +119,17 @@ test('drain waits across a detached turn, queued work and an active goal', async
   approval = undefined;
   assert.equal((await control('lock')).status, 200);
 });
+
+test('auto-update is on by default and obeys the current setting without restarting', async t => {
+  const { app, control, write, Cookie } = await setup(t);
+  const boot = await fetch(app.url + '/api/bootstrap', { headers: { Cookie } });
+  assert.equal((await boot.json()).autoUpdateAvailable, true);
+  assert.deepEqual(await (await control('status')).json(), { enabled: true });
+  assert.equal((await write('/api/ui', { ...app.metadata.get(), autoUpdateEnabled: false })).status, 200);
+  assert.deepEqual(await (await control('status')).json(), { enabled: false });
+  assert.equal((await control('check')).status, 409);
+  assert.equal((await control('lock')).status, 409);
+  assert.equal((await write('/api/ui', { ...app.metadata.get(), autoUpdateEnabled: true })).status, 200);
+  assert.deepEqual(await (await control('status')).json(), { enabled: true });
+  assert.equal((await control('lock')).status, 200);
+});
