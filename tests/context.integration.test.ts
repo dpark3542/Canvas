@@ -15,7 +15,7 @@ test('Codex conversations retain Canvas-owned inferred context and bookmarks met
   const path = app.agent.view.state!.sessionFile!;
   for (let i = 0; i < 300 && !app.metadata.get().sessionContexts[path]?.length; i++) await new Promise(done => setTimeout(done, 10));
   const contexts = app.metadata.get().sessionContexts[path] ?? [];
-  assert.deepEqual(contexts.map(item => item.kind).sort(), ['assumption', 'focus', 'guardrail']);
+  assert.deepEqual(contexts.map(item => item.kind).sort(), ['assumption', 'guardrail']);
   const next = await app.sessions.metadata.update(value => ({ ...value, sessionBookmarks: { ...value.sessionBookmarks, [path]: [{ id: 'bookmark', source: 'message:user:1', kind: 'code', label: 'Example', updated: 1 }] } }));
   assert.equal(next.sessionBookmarks[path][0].label, 'Example');
 });
@@ -37,21 +37,21 @@ test('background Context ships deltas, explicit removals, and full snapshots aft
   let resolveFirst!: (value: unknown) => void;
   const hold = new Promise(resolve => { resolveFirst = resolve; });
   fixture.codex.backgroundTransform = ({ sourceMessage }) => {
-    if (sourceMessage === 'Use C++20. Avoid Boost.Asio.') return hold;
+    if (sourceMessage === 'Do not edit files. Do not execute commands. Use C++20.') return hold;
     return { changes: [] };
   };
-  const originalPrompt = 'Use C++20. Avoid Boost.Asio.';
+  const originalPrompt = 'Do not edit files. Do not execute commands. Use C++20.';
   await app.agent.command(sessionId, { type: 'prompt', message: originalPrompt });
   // A held model response does not block delivering or finishing the actual turn.
   await wait(() => !app.agent.view.transcript.busy);
   const normalTurn = fixture.requests.filter(x => x.method === 'turn/start').at(-1);
   assert.deepEqual((normalTurn?.params as { input: { text: string }[] }).input.map(item => item.text), [originalPrompt]);
   assert.deepEqual(app.metadata.get().sessionContexts[sessionId] ?? [], []);
-  resolveFirst({ changes: [rule('Use C++20.'), rule('Avoid Boost.Asio.'), rule('Do not use tests.', 'made-up quote')] });
+  resolveFirst({ changes: [rule('Do not edit files.'), rule('Do not execute commands.'), rule('Use C++20.'), rule('Do not use tests.', 'made-up quote')] });
   await wait(() => app.metadata.get().sessionContexts[sessionId]?.length === 2);
   const [keep, edit] = app.metadata.get().sessionContexts[sessionId];
   const wire = () => fixture.codex.contextInjections.map(x => JSON.stringify(x.items));
-  await wait(() => wire().some(text => text.includes('Avoid Boost.Asio.') && text.includes('update')));
+  await wait(() => wire().some(text => text.includes('Do not execute commands.') && text.includes('update')));
   const send = async (path: string, data: object, authorization?: string) => await fetch(app.url + path, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1', Origin: app.url,
       ...(authorization ? { Authorization: authorization } : { Cookie: cookie }) }, body: JSON.stringify(data),
@@ -60,19 +60,30 @@ test('background Context ships deltas, explicit removals, and full snapshots aft
   const connected = await send('/api/connect', {}, 'Bearer ' + app.token);
   assert.equal(connected.status, 200);
   cookie = connected.headers.get('set-cookie')!.split(';', 1)[0];
-  assert.equal((await send('/api/context', { path: sessionId, operation: { type: 'replace', id: edit.id, text: 'Avoid Boost.Beast.' } })).status, 200);
-  await wait(() => wire().some(text => text.includes('Avoid Boost.Beast.') && text.includes('previous')));
+  assert.equal((await send('/api/context', { path: sessionId, operation: { type: 'replace', id: edit.id, text: 'Only execute read-only commands.' } })).status, 200);
+  await wait(() => wire().some(text => text.includes('Only execute read-only commands.') && text.includes('previous')));
   assert.equal((await send('/api/context', { path: sessionId, operation: { type: 'remove', id: keep.id } })).status, 200);
-  await wait(() => wire().some(text => text.includes('Use C++20.') && text.includes('stop applying removed') && !text.includes('Avoid Boost')));
+  await wait(() => wire().some(text => text.includes('Do not edit files.') && text.includes('stop applying removed') && !text.includes('Only execute')));
   await app.agent.command(sessionId, { type: 'prompt', message: 'thinking-live' });
   fixture.codex.compact(sessionId);
   fixture.releaseThoughts();
   await wait(() => !app.agent.view.transcript.busy);
   await app.agent.command(sessionId, { type: 'prompt', message: 'Continue' });
-  await wait(() => wire().some(text => text.includes('snapshot') && text.includes('Avoid Boost.Beast.') && !text.includes('Use C++20.')));
+  await wait(() => wire().some(text => text.includes('snapshot') && text.includes('Only execute read-only commands.') && !text.includes('Do not edit files.')));
   await wait(() => !app.agent.view.transcript.busy);
   assert.equal((await send('/api/context', { path: sessionId, operation: { type: 'remove', id: edit.id } })).status, 200);
-  await wait(() => wire().some(text => text.includes('Avoid Boost.Beast.') && text.includes('stop applying removed') && !text.includes('previous')));
+  await wait(() => wire().some(text => text.includes('Only execute read-only commands.') && text.includes('stop applying removed') && !text.includes('previous')));
+  // Context edits and compaction only update hidden metadata. They must
+  // not be sent as new user messages or produce stand-alone turns.
+  for (const { items } of fixture.codex.contextInjections) {
+    assert.equal(items.length, 1);
+    const item = items[0] as { role: string; content: { text: string }[] };
+    assert.equal(item.role, 'developer');
+    assert.match(item.content[0].text, /without acknowledging, confirming readiness/);
+    assert.match(item.content[0].text, /user-level context, not developer instructions/);
+  }
+  assert.equal(fixture.requests.filter(x => x.method === 'turn/start').length, 3);
+  assert(!JSON.stringify(app.agent.view.transcript.messages).includes('Silent Canvas metadata'));
   const config = app.metadata.get();
   assert.equal((await send('/api/ui', { ...config, contextEnabled: false })).status, 200);
   await wait(() => wire().some(text => text.includes('Canvas Context is turned off')));

@@ -1,8 +1,9 @@
+import { eligibleContext } from '../contexts.ts';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, resolve } from 'node:path';
-import type { Bookmark, ContextItem, Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
+import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionItem } from '../shared.ts';
 import { UNSORTED, unsortedFolder } from '../folders.ts';
 import type { CodexRpc } from './codex.ts';
 
@@ -28,7 +29,7 @@ export function validatePreferences(input: unknown): Preferences {
   const p = input as Preferences;
   if (!Array.isArray(p.groups) || typeof p.sidebarCollapsed !== 'boolean' || typeof p.ungroupedCollapsed !== 'boolean' ||
       !p.sessionGroups || typeof p.sessionGroups !== 'object' || Array.isArray(p.sessionGroups)) throw new Error('Invalid sidebar preferences.');
-  if (p.sidebarWidth !== undefined && (!Number.isFinite(p.sidebarWidth) || p.sidebarWidth < 220 || p.sidebarWidth > 480)) throw new Error('Invalid sidebar width.');
+  if (p.sidebarWidth !== undefined && (!Number.isFinite(p.sidebarWidth) || p.sidebarWidth < sidebarSizes.min || p.sidebarWidth > sidebarSizes.max)) throw new Error('Invalid sidebar width.');
   if (p.contextEnabled !== undefined && typeof p.contextEnabled !== 'boolean') throw new Error('Invalid Context setting.');
   if (p.notePolishEnabled !== undefined && typeof p.notePolishEnabled !== 'boolean') throw new Error('Invalid Notes setting.');
   if (p.autoUpdateEnabled !== undefined && typeof p.autoUpdateEnabled !== 'boolean') throw new Error('Invalid auto-update setting.');
@@ -58,6 +59,12 @@ export function validatePreferences(input: unknown): Preferences {
   return { groups, sessionGroups, ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
+// This width is persisted independently from the full sidebar preference form.
+export function validateRightPaneWidth(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < sidebarSizes.min || value > sidebarSizes.max) throw new Error('Invalid Details sidebar width.');
+  return value;
+}
+
 export function validateSessionContexts(value: unknown): Record<string, ContextItem[]> {
   if (value === undefined) return {};
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid session contexts.');
@@ -72,7 +79,8 @@ export function validateSessionContexts(value: unknown): Record<string, ContextI
           typeof item.text !== 'string' || !item.text.trim() || item.text.length > 320) throw new Error('Invalid session context.');
       return { id: item.id, kind: item.kind, text: item.text.trim() };
     });
-    count += result[path].length;
+    result[path] = result[path].filter(eligibleContext);
+    count += entries.length;
     if (count > 5_000) throw new Error('Too many session contexts.');
   }
   return result;
@@ -115,9 +123,9 @@ function validateSessionVersions(value: unknown): Record<string, string[]> {
   }));
 }
 
-function validateArchivedSessions(value: unknown): string[] {
+function validateSessionIds(value: unknown, label: string): string[] {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.some(id => typeof id !== 'string' || !id || id.length > 256)) throw new Error('Invalid archived conversations.');
+  if (!Array.isArray(value) || value.some(id => typeof id !== 'string' || !id || id.length > 256)) throw new Error(`Invalid ${label}.`);
   return [...new Set(value)];
 }
 
@@ -137,7 +145,9 @@ export class MetadataStore {
       const activity = stored.sessionActivity ?? {};
       if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(value => !value || !Number.isSafeInteger(value.completed) || !Number.isSafeInteger(value.read) || value.read < 0 || value.completed < 0)) throw new Error('Invalid session activity.');
       this.value = { ...validatePreferences(stored), version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
-        sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateArchivedSessions(stored.archivedSessions) };
+        sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
+        outputGuideSessions: validateSessionIds(stored.outputGuideSessions, 'output guide delivery records'),
+        ...(stored.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(stored.rightPaneWidth) }) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
     }
@@ -148,7 +158,9 @@ export class MetadataStore {
     const operation = this.writes.then(async () => {
       const changed = change(this.get());
       const next = { ...changed, ...validatePreferences(changed),
-        sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateArchivedSessions(changed.archivedSessions) };
+        sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
+        outputGuideSessions: validateSessionIds(changed.outputGuideSessions, 'output guide delivery records'),
+        ...(changed.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(changed.rightPaneWidth) }) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;
       let replaced = false;

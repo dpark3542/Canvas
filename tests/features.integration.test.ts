@@ -24,13 +24,13 @@ test('Codex adapter preserves images, annotations, steering, follow-ups, in-plac
   await command({ type: 'set_model', provider: 'openai', modelId: 'fixture-text' });
   await assert.rejects(() => command({ type: 'prompt', message: 'cannot see image', images: [{ type: 'image', mimeType: 'image/png', data: png }] }), /does not accept images/);
   await command({ type: 'set_model', provider: 'openai', modelId: 'fixture' });
-  await command({ type: 'prompt', message: 'focus only on this image', images: [{ type: 'image', mimeType: 'image/png', data: png }] });
+  await command({ type: 'prompt', message: 'Assume this image is the baseline.', images: [{ type: 'image', mimeType: 'image/png', data: png }] });
   await wait(() => !app.agent.view.transcript.busy);
   const original = app.agent.view.state!.sessionFile!;
   const user = visibleMessages(app.agent.view.transcript.messages).find(message => message.role === 'user')!;
   assert.equal(user.role, 'user');
   assert(typeof user.content !== 'string' && user.content.some(block => block.type === 'image'));
-  await wait(() => !!app.metadata.get().sessionContexts[original]?.some(value => value.kind === 'focus'));
+  await wait(() => !!app.metadata.get().sessionContexts[original]?.some(value => value.kind === 'assumption'));
 
   // Change the setting after the original prompt; a branch must use what
   // is selected today, not what the source turn or app startup used.

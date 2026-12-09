@@ -8,10 +8,10 @@ test('copy context reports failure and waits for a successful retry', async ({ p
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
-    const contextText = 'Focus only on tests.';
+    const contextText = 'Do not edit files.';
     await app.sessions.metadata.update(metadata => ({
       ...metadata,
-      sessionContexts: { ...metadata.sessionContexts, [id]: [{ id: 'clipboard-test', kind: 'focus', text: contextText, updated: 100 }] },
+      sessionContexts: { ...metadata.sessionContexts, [id]: [{ id: 'clipboard-test', kind: 'guardrail', text: contextText, updated: 100 }] },
     }));
     await page.addInitScript(() => {
       let attempts = 0;
@@ -32,7 +32,7 @@ test('copy context reports failure and waits for a successful retry', async ({ p
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
     await pane.getByRole('button', { name: 'Copy context' }).click();
-    await expect(pane.getByRole('alert')).toContainText('clipboard permissions');
+    await expect(pane.getByRole('alert')).toHaveText('Couldn’t copy context.');
     await expect(pane.getByRole('button', { name: 'Copied', exact: true })).toHaveCount(0);
 
     await pane.getByRole('button', { name: 'Retry copy' }).click();

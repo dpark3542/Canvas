@@ -1,12 +1,17 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { PromptAnnotation } from '../shared.ts';
 import { matches } from './shortcuts.ts';
 import { Icon } from './Icon.tsx';
-import { annotationRange, selectedAnnotation, type Annotation } from './annotations.ts';
+import { annotationRange, scrollToAnnotation, selectedAnnotation, type Annotation } from './annotations.ts';
 
 type SelectionNote = NonNullable<ReturnType<typeof selectedAnnotation>>;
-export function Annotations({ root, annotations, focus, onAdd, onInspect, onPrepare, onUnavailable }: {
+type SentTarget = { source?: string; anchored?: string; ready: boolean };
+
+export function Annotations({ root, annotations, focus, sentJump, onAdd, onInspect, onPrepare, onPrepareSent, onUnavailable }: {
   root: RefObject<HTMLDivElement | null>; annotations: Annotation[]; focus?: { id: string; request: number };
-  onAdd: (annotation: Annotation) => void; onInspect: (sourceKey: string) => void; onPrepare: (note: Annotation) => boolean; onUnavailable: () => void;
+  sentJump?: { note: PromptAnnotation };
+  onAdd: (annotation: Annotation) => void; onInspect: (sourceKey: string) => void;
+  onPrepare: (sourceKey: string) => boolean; onPrepareSent: (note: PromptAnnotation) => SentTarget; onUnavailable: (sent?: boolean) => void;
 }) {
   const [selected, setSelected] = useState<SelectionNote>();
   const [draft, setDraft] = useState<SelectionNote>();
@@ -16,7 +21,7 @@ export function Annotations({ root, annotations, focus, onAdd, onInspect, onPrep
   const [hover, setHover] = useState<{ note: Annotation; x: number; y: number }>();
   const ranges = useRef(new Map<string, Range>());
   const resolved = useRef<number | undefined>(undefined);
-  const callbacks = useRef({ onInspect, onPrepare, onUnavailable }); callbacks.current = { onInspect, onPrepare, onUnavailable };
+  const callbacks = useRef({ onInspect, onPrepare, onPrepareSent, onUnavailable }); callbacks.current = { onInspect, onPrepare, onPrepareSent, onUnavailable };
   useEffect(() => {
     const container = root.current!;
     let frame = 0, unavailable: ReturnType<typeof setTimeout> | undefined;
@@ -33,7 +38,7 @@ export function Annotations({ root, annotations, focus, onAdd, onInspect, onPrep
       }
       if ('highlights' in CSS) CSS.highlights.set('canvas-annotations', new Highlight(...highlights));
       if (focused && focus && resolved.current !== focus.request) {
-        const ready = callbacks.current.onPrepare(focused);
+        const ready = callbacks.current.onPrepare(focused.sourceKey);
         const range = ranges.current.get(focused.id);
         if (range) {
           resolved.current = focus.request;
@@ -62,6 +67,77 @@ export function Annotations({ root, annotations, focus, onAdd, onInspect, onPrep
     rebuild();
     return () => { observer.disconnect(); resize.disconnect(); cancelAnimationFrame(frame); clearTimeout(unavailable); ranges.current.clear(); if ('highlights' in CSS) { CSS.highlights.delete('canvas-annotations'); CSS.highlights.delete('canvas-annotation-focus'); } };
   }, [annotations, focus, root]);
+  useLayoutEffect(() => {
+    const container = root.current;
+    if (!sentJump || !container) return;
+    const note = sentJump.note;
+    const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const name = 'canvas-sent-annotation', alpha = '--sent-annotation-alpha';
+    let frame = 0, fade = 0, expiry: ReturnType<typeof setTimeout> | undefined;
+    let unavailable: ReturnType<typeof setTimeout> | undefined;
+    const observer = new MutationObserver(() => { if (!frame) frame = requestAnimationFrame(find); });
+    const clearHighlight = () => {
+      if ('highlights' in CSS) CSS.highlights.delete(name);
+      container.style.removeProperty(alpha);
+    };
+    function reveal(range: Range) {
+      scrollToAnnotation(container!, range, reduce ? 'instant' : 'smooth');
+      if (!('highlights' in CSS)) return;
+      const highlight = new Highlight(range);
+      highlight.priority = 1;
+      container!.style.setProperty(alpha, '1');
+      CSS.highlights.set(name, highlight);
+      // Start solid, but wait until a long smooth scroll reaches the
+      // excerpt before counting down its visible hold.
+      const began = performance.now();
+      function waitForExcerpt(now: number) {
+        const bounds = container!.getBoundingClientRect();
+        const first = range.getClientRects()[0];
+        if (now - began < 3000 && first && (first.bottom <= bounds.top || first.top >= bounds.bottom)) {
+          fade = requestAnimationFrame(waitForExcerpt);
+          return;
+        }
+        expiry = setTimeout(() => {
+          if (reduce) { clearHighlight(); return; }
+          const start = performance.now();
+          function step(time: number) {
+            const amount = Math.max(0, 1 - (time - start) / 700);
+            if (amount === 0) clearHighlight();
+            else {
+              container!.style.setProperty(alpha, String(amount));
+              fade = requestAnimationFrame(step);
+            }
+          }
+          fade = requestAnimationFrame(step);
+        }, 750);
+      }
+      fade = requestAnimationFrame(waitForExcerpt);
+    }
+    function find() {
+      frame = 0;
+      const { source, anchored, ready } = callbacks.current.onPrepareSent(note);
+      const article = source && container!.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(source)}"]`);
+      const target = anchored && container!.querySelector<HTMLElement>(`[data-annotation-source="${CSS.escape(anchored)}"]`);
+      const range = note.anchor
+        ? target && annotationRange(target, { ...note.anchor, quote: note.quote })
+        : article && [...article.querySelectorAll<HTMLElement>('[data-annotation-source]')]
+          .map(element => annotationRange(element, { quote: note.quote, start: 0, end: note.quote.length, prefix: '', suffix: '' }))
+          .find(Boolean);
+      if (range) {
+        observer.disconnect(); clearTimeout(unavailable); reveal(range);
+      } else if (ready && !unavailable) {
+        unavailable = setTimeout(() => { observer.disconnect(); callbacks.current.onUnavailable(true); }, 1500);
+      } else if (!ready) {
+        clearTimeout(unavailable); unavailable = undefined;
+      }
+    }
+    observer.observe(container, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open', 'hidden'] });
+    find();
+    return () => {
+      observer.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(fade);
+      clearTimeout(expiry); clearTimeout(unavailable); clearHighlight();
+    };
+  }, [root, sentJump]);
   useEffect(() => {
     const container = root.current!;
     function changed() {

@@ -11,7 +11,7 @@ test('sent annotations sit above unchanged message text and survive reopening', 
     await page.goto(`${app.url}/#${app.token}`);
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     const send = page.getByRole('button', { name: 'Send prompt', exact: true });
-    const seed = 'First excerpt and second excerpt.';
+    const seed = 'First excerpt and second excerpt. Another second excerpt.';
     await prompt.fill(seed);
     await send.click();
     const original = page.getByText(`Fixture reply: ${seed}`, { exact: true });
@@ -22,7 +22,7 @@ test('sent annotations sit above unchanged message text and survive reopening', 
       if (narrow) await page.setViewportSize({ width: 390, height: 844 });
       await original.evaluate((node, text) => {
         const value = node.firstChild!;
-        const start = value.textContent!.indexOf(text);
+        const start = value.textContent!.lastIndexOf(text);
         if (start < 0) throw new Error('Annotation selection not found');
         if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
         const range = document.createRange();
@@ -79,6 +79,61 @@ test('sent annotations sit above unchanged message text and survive reopening', 
     await page.getByRole('button', { name: /^First excerpt and second excerpt\./ }).click();
     await page.setViewportSize({ width: 390, height: 844 });
     await expectCards();
+    const jump = sent.getByRole('button', { name: /second excerpt.*Give the second part an example/ });
+    await jump.focus();
+    await jump.press('Enter');
+    const flash = () => page.evaluate(() => {
+      const active = CSS.highlights.get('canvas-sent-annotation');
+      const range = active && [...active][0] as Range | undefined;
+      return {
+        quote: range?.toString(),
+        before: range?.startContainer.textContent?.slice(0, range.startOffset),
+        alpha: Number(document.querySelector<HTMLElement>('.conversation')!.style.getPropertyValue('--sent-annotation-alpha')),
+      };
+    });
+    await expect.poll(flash).toEqual({ quote: 'second excerpt', before: 'Fixture reply: First excerpt and second excerpt. Another ', alpha: 1 });
+    await expect.poll(async () => (await flash()).alpha, { intervals: [30, 50, 80] }).toBeLessThan(1);
+    expect((await flash()).alpha).toBeGreaterThan(0);
+    await expect.poll(async () => (await flash()).quote).toBeUndefined();
+    await jump.press('Enter');
+    await expect.poll(async () => (await flash()).alpha).toBe(1);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('sent annotations from older chats load earlier history and scroll smoothly to the quote', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    const chat = fixture.codex.seedHistory(fixture.cwd, 80);
+    await app.agent.open({ path: chat.path });
+    await app.agent.command(chat.id, { type: 'prompt', message: 'Follow up on the first reply.', annotations: [
+      { quote: 'History reply 0', comment: 'This is from before the current page.', source: 'Codex message · 1' },
+    ] });
+    await page.goto(`${app.url}/#${app.token}`);
+    const jump = page.getByRole('button', { name: /History reply 0.*This is from before the current page/ });
+    await expect(jump).toBeVisible();
+    await expect(page.getByRole('article', { name: 'Codex message' }).getByText('History reply 0', { exact: true })).toHaveCount(0);
+    await page.locator('.conversation').evaluate(element => {
+      const scroll = element.scrollTo.bind(element);
+      element.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
+        if (typeof options === 'number') scroll(options, y!);
+        else {
+          element.setAttribute('data-test-scroll-behavior', options?.behavior ?? '');
+          scroll(options);
+        }
+      };
+    });
+    await jump.click();
+    await expect(page.locator('.conversation')).toHaveAttribute('data-test-scroll-behavior', 'smooth');
+    const highlightedInView = () => page.evaluate(() => {
+      const range = [...(CSS.highlights.get('canvas-sent-annotation') ?? [])][0] as Range | undefined;
+      const excerpt = range?.getBoundingClientRect(), pane = document.querySelector('.conversation')!.getBoundingClientRect();
+      return excerpt && excerpt.top >= pane.top && excerpt.bottom <= pane.bottom ? range?.toString() : undefined;
+    });
+    await expect.poll(highlightedInView, { intervals: [30, 50, 100] }).toBe('History reply 0');
   } finally {
     await app.close();
     await fixture.close();

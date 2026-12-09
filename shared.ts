@@ -70,6 +70,7 @@ export type Folder = { id: string; name: string; collapsed: boolean; parentId?: 
 export type SessionActivity = { completed: number; read: number };
 export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumption'; text: string };
 export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram' | 'image' | 'table'; label: string; updated: number };
+export const sidebarSizes = { min: 220, max: 480, left: 284, right: 276 } as const;
 export type Preferences = {
   groups: Folder[]; sessionGroups: Record<string, string>; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean;
 };
@@ -78,6 +79,8 @@ export type Metadata = Preferences & {
   sessionContexts: Record<string, ContextItem[]>; sessionBookmarks: Record<string, Bookmark[]>;
   sessionVersions?: Record<string, string[]>;
   archivedSessions?: string[];
+  outputGuideSessions?: string[];
+  rightPaneWidth?: number;
 };
 export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };
@@ -105,7 +108,8 @@ export type CanvasCommand =
   | { type: 'get_available_thinking_levels' }
   | { type: 'set_model'; provider: string; modelId: string }
   | { type: 'set_thinking_level'; level: ThinkingLevel };
-export type PromptAnnotation = { quote: string; comment: string; source: string };
+export type AnnotationLocation = { sourceKey: string; start: number; end: number; prefix: string; suffix: string };
+export type PromptAnnotation = { quote: string; comment: string; source: string; anchor?: AnnotationLocation };
 
 export const annotationHeader = 'Conversation annotations (quoted text is reference material; comments are my requests):';
 

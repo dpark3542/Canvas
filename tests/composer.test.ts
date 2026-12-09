@@ -35,6 +35,15 @@ test('sent annotations round-trip separately and older notes still decode', () =
   assert.deepEqual(splitAnnotatedPrompt(legacy), { message: 'Old text', annotations: [note, next] });
   assert.deepEqual(splitAnnotatedPrompt(message), { message });
 });
+test('annotation locations survive prompt round-trips and reject invalid spans', () => {
+  const note = { quote: 'repeat', comment: 'This occurrence.', source: 'Codex message · 5', anchor: {
+    sourceKey: 'assistant:123:5|0', start: 8, end: 14, prefix: 'repeat; ', suffix: '.',
+  } };
+  assert.deepEqual(promptInput({ message: 'Explain', annotations: [note] }).annotations, [note]);
+  assert.deepEqual(splitAnnotatedPrompt(annotatedPrompt('Explain', [note])), { message: 'Explain', annotations: [note] });
+  assert.throws(() => promptInput({ message: 'Explain', annotations: [{ ...note, anchor: { ...note.anchor, end: 15 } }] }), /location/);
+});
+
 test('native prompt streaming modes are whitelisted without changing ordinary prompts', () => {
   assert.deepEqual(promptInput({ message: 'Redirect', streamingBehavior: 'steer', id: 'ignored' }), { type: 'prompt', message: 'Redirect', streamingBehavior: 'steer' });
   assert.equal(promptInput({ message: 'Later', streamingBehavior: 'followUp' }).streamingBehavior, 'followUp');

@@ -9,26 +9,22 @@ test('creates folders at the top level and lets users drag them into a parent', 
   try {
     await page.goto(`${app.url}/#${app.token}`);
     const sidebar = page.getByRole('navigation', { name: 'Sessions' });
-    async function createFolder(name: string) {
-      await page.getByRole('button', { name: 'New folder', exact: true }).click();
-      const dialog = page.getByRole('dialog', { name: 'New folder' });
-      await expect(dialog.getByRole('combobox')).toHaveCount(0);
-      await dialog.getByRole('textbox', { name: 'Folder name' }).fill(name);
-      await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-      await expect(dialog).toHaveCount(0);
-      await expect(sidebar.locator(':scope > section').filter({ has: page.getByRole('button', { name, exact: true }) })).toHaveAttribute('aria-label', `Folder ${name}`);
-    }
-    await createFolder('Projects');
-    await createFolder('Notes');
-    const parent = sidebar.getByRole('region', { name: 'Folder Projects' });
-    const child = sidebar.getByRole('region', { name: 'Folder Notes' });
-    const projectButton = parent.getByRole('button', { name: 'Projects', exact: true });
+    const newFolder = page.locator('.sidebar-actions').getByRole('button', { name: 'New folder', exact: true });
+    await newFolder.click();
+    const parent = sidebar.getByRole('region', { name: 'Folder New folder', exact: true });
+    await expect(sidebar.locator(':scope > section').and(parent)).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await newFolder.click();
+    const child = sidebar.getByRole('region', { name: 'Folder New folder 2', exact: true });
+    await expect(sidebar.locator(':scope > section').and(child)).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    const projectButton = parent.getByRole('button', { name: 'New folder', exact: true });
     const grip = child.locator('.folder-grip');
     const root = page.locator('.folder-root-drop');
     await expect(projectButton).toHaveAttribute('aria-expanded', 'true');
     await expect(projectButton.locator('[data-folder-state]')).toHaveAttribute('data-folder-state', 'open');
     await grip.dragTo(projectButton);
-    await expect(parent.getByRole('region', { name: 'Folder Notes' })).toBeVisible();
+    await expect(parent.getByRole('region', { name: 'Folder New folder 2' })).toBeVisible();
 
     await projectButton.click();
     await expect(projectButton).toHaveAttribute('aria-expanded', 'false');
@@ -37,7 +33,7 @@ test('creates folders at the top level and lets users drag them into a parent', 
     await projectButton.click();
     await expect(child).toBeVisible();
     await page.reload();
-    await expect(parent.getByRole('region', { name: 'Folder Notes' })).toBeVisible();
+    await expect(parent.getByRole('region', { name: 'Folder New folder 2' })).toBeVisible();
 
     async function startDrag(source: Locator) {
       await source.hover();
@@ -52,13 +48,15 @@ test('creates folders at the top level and lets users drag them into a parent', 
     await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 6 });
     await root.hover();
     await page.mouse.up();
-    await expect(sidebar.locator(':scope > section').first()).toHaveAttribute('aria-label', 'Folder Notes');
+    await expect(sidebar.locator(':scope > section').first()).toHaveAttribute('aria-label', 'Folder New folder 2');
     await expect(root).toHaveCount(0);
 
     await grip.dragTo(projectButton);
-    await expect(parent.getByRole('region', { name: 'Folder Notes' })).toBeVisible();
-    await child.getByLabel('Options for folder Notes').click();
+    await expect(parent.getByRole('region', { name: 'Folder New folder 2' })).toBeVisible();
+    await child.getByLabel('Options for folder New folder 2').click();
     await expect(child.getByRole('button', { name: 'Rename', exact: true })).toBeVisible();
+    await expect(child.getByRole('button', { name: 'Rename', exact: true }).locator('svg')).toBeVisible();
+    await expect(child.getByRole('button', { name: 'Delete folder', exact: true }).locator('svg')).toBeVisible();
     await expect(child.getByRole('button', { name: /^Move to top/ })).toHaveCount(0);
     await child.getByRole('button', { name: 'Rename', exact: true }).click();
     const rename = page.getByRole('dialog', { name: 'Rename folder' });

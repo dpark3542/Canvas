@@ -44,7 +44,7 @@ test('mouse side buttons traverse visited chats without losing drafts or leaving
     await open('Gamma');
     await open('Alpha');
     await page.getByLabel('Options for Gamma', { exact: true }).click();
-    await page.getByRole('button', { name: 'Delete chat permanently', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete chat', exact: true }).click();
     await expect(row('Gamma')).toHaveCount(0);
     await current('Alpha');
     await mouse('back'); await current('Delta'); // Skip deleted Gamma.

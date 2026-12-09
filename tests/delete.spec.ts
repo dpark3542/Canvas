@@ -22,7 +22,7 @@ test('deletes from the menu without confirmation and preserves folder contents',
     const row = page.getByRole('button', { name: /^Delete this chat Finished/ });
     await expect(row).toBeVisible();
     await page.getByLabel('Options for Delete this chat', { exact: true }).click();
-    await page.getByRole('button', { name: 'Delete chat permanently', exact: true }).click();
+    await page.getByRole('button', { name: 'Delete chat', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(row).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toBeEditable();
@@ -72,7 +72,7 @@ test('archive hides the logical chat without changing either native version', as
     const row = page.getByRole('button', { name: /^Hide this chat Finished/ });
     await expect(row).toBeVisible();
     await page.getByLabel('Options for Hide this chat', { exact: true }).click();
-    await expect(page.getByRole('button', { name: 'Delete chat permanently', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Delete chat', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Archive chat', exact: true }).click();
     await expect(row).toHaveCount(0);
     await expect(page.getByRole('dialog')).toHaveCount(0);

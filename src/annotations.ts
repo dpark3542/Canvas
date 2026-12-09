@@ -1,7 +1,7 @@
-import type { PromptAnnotation } from '../shared.ts';
+import type { AnnotationLocation, PromptAnnotation } from '../shared.ts';
 import { domText, offsetAt, pointAt } from './selection.ts';
 
-export type Annotation = PromptAnnotation & { id: string; sourceKey: string; start: number; end: number; prefix: string; suffix: string };
+export type Annotation = PromptAnnotation & AnnotationLocation & { id: string };
 export type AnnotationAnchor = Omit<Annotation, 'id' | 'comment'>;
 export function locateQuote(text: string, anchor: Pick<Annotation, 'start' | 'end' | 'quote' | 'prefix' | 'suffix'>) {
   if (!anchor.quote) return;
@@ -34,7 +34,7 @@ export function selectedAnnotation(container: HTMLElement): { anchor: Annotation
   const article = source.closest<HTMLElement>('[data-message]');
   return { anchor: { sourceKey: source.dataset.annotationSource!, source: `${article?.getAttribute('aria-label') ?? 'Conversation'} · ${article?.dataset.position ?? ''}`, start, end, quote, prefix: content.text.slice(Math.max(0, start - 48), start), suffix: content.text.slice(end, end + 48) }, rect, range: range.cloneRange() };
 }
-export function annotationRange(root: HTMLElement, annotation: Annotation): Range | undefined {
+export function annotationRange(root: HTMLElement, annotation: Pick<Annotation, 'start' | 'end' | 'quote' | 'prefix' | 'suffix'>): Range | undefined {
   const content = domText(root);
   const location = locateQuote(content.text, annotation);
   if (!location || !content.spans.length) return;
@@ -43,4 +43,25 @@ export function annotationRange(root: HTMLElement, annotation: Annotation): Rang
   const [endNode, end] = pointAt(content.spans, location.end, true);
   range.setStart(startNode, start); range.setEnd(endNode, end);
   return range.getClientRects().length ? range : undefined;
+}
+
+/** Reveal the exact text, including excerpts inside scrollable tool/code blocks. */
+export function scrollToAnnotation(container: HTMLElement, range: Range, behavior: ScrollBehavior) {
+  const rect = range.getBoundingClientRect();
+  let top = rect.top, left = rect.left;
+  for (let node = range.startContainer.parentElement; node && node !== container; node = node.parentElement) {
+    const style = getComputedStyle(node);
+    if (!/(?:auto|scroll)/.test(style.overflowX + style.overflowY)) continue;
+    const bounds = node.getBoundingClientRect();
+    const clamp = (next: number, max: number) => Math.min(Math.max(0, next), Math.max(0, max));
+    const targetTop = /auto|scroll/.test(style.overflowY) && (top < bounds.top || top + rect.height > bounds.bottom)
+      ? clamp(node.scrollTop + top - bounds.top - 8, node.scrollHeight - node.clientHeight) : node.scrollTop;
+    const targetLeft = /auto|scroll/.test(style.overflowX) && (left < bounds.left || left + rect.width > bounds.right)
+      ? clamp(node.scrollLeft + left - bounds.left - 8, node.scrollWidth - node.clientWidth) : node.scrollLeft;
+    top -= targetTop - node.scrollTop;
+    left -= targetLeft - node.scrollLeft;
+    if (targetTop !== node.scrollTop || targetLeft !== node.scrollLeft) node.scrollTo({ top: targetTop, left: targetLeft, behavior });
+  }
+  const inset = rect.height < container.clientHeight ? (container.clientHeight - rect.height) / 2 : 24;
+  container.scrollTo({ top: container.scrollTop + top - container.getBoundingClientRect().top - inset, behavior });
 }

@@ -19,10 +19,12 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
   try {
     const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
     await app.metadata.update(meta => ({ ...meta, sessionContexts: {
-      ...meta.sessionContexts, [id]: [{ id: 'context-test', kind: 'guardrail', text: 'Avoid Boost. Use C++20.' }],
+      ...meta.sessionContexts, [id]: [{ id: 'context-test', kind: 'assumption', text: 'Assume Boost. Use C++20.' }],
     } }));
     await page.goto(`${app.url}/#${app.token}`);
     await page.getByRole('button', { name: 'New folder', exact: true }).click();
+    await page.getByLabel('Options for folder New folder', { exact: true }).click();
+    await page.getByRole('button', { name: 'Rename', exact: true }).click();
     const folder = page.getByRole('textbox', { name: 'Folder name', exact: true });
     await folder.fill('Alpha beta.');
     await caret(folder, 2);
@@ -44,7 +46,7 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
     expect(await selected(note)).toBe('');
     expect(await note.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe(2);
 
-    const row = page.getByText('Avoid Boost. Use C++20.', { exact: true });
+    const row = page.getByText('Assume Boost. Use C++20.', { exact: true });
     await row.evaluate(element => {
       (document.activeElement as HTMLElement | null)?.blur();
       const node = element.firstChild!;
@@ -54,7 +56,7 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
     await page.keyboard.press('Control+Period');
     expect(await selection()).toBe('Boost');
     await page.keyboard.press('Control+Period');
-    expect(await selection()).toBe('Avoid Boost.');
+    expect(await selection()).toBe('Assume Boost.');
     await page.keyboard.press('Control+Shift+Period');
     expect(await selection()).toBe('Boost');
   } finally {
@@ -89,10 +91,12 @@ test('plain clicks expand from the same spot and share the keyboard undo stack a
   try {
     const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
     await app.metadata.update(meta => ({ ...meta, sessionContexts: {
-      ...meta.sessionContexts, [id]: [{ id: 'click-context', kind: 'guardrail', text: 'Avoid Boost. Use standard C++.' }],
+      ...meta.sessionContexts, [id]: [{ id: 'click-context', kind: 'assumption', text: 'Assume Boost. Use standard C++.' }],
     } }));
     await page.goto(`${app.url}/#${app.token}`);
     await page.getByRole('button', { name: 'New folder', exact: true }).click();
+    await page.getByLabel('Options for folder New folder', { exact: true }).click();
+    await page.getByRole('button', { name: 'Rename', exact: true }).click();
     const folder = page.getByRole('textbox', { name: 'Folder name', exact: true });
     await folder.fill('Alpha beta. Gamma delta.');
     const first = await fieldPoint(folder, 2);
@@ -137,14 +141,14 @@ test('plain clicks expand from the same spot and share the keyboard undo stack a
     await page.mouse.click(privateText.x, privateText.y);
     expect(await selected(note)).toBe('Keep');
 
-    const row = page.getByText('Avoid Boost. Use standard C++.', { exact: true });
+    const row = page.getByText('Assume Boost. Use standard C++.', { exact: true });
     const spot = await textPoint(row, 8);
     const selection = () => page.evaluate(() => document.getSelection()?.toString());
     await page.mouse.click(spot.x, spot.y);
     expect(await selection()).toBe('Boost');
     await page.mouse.down({ clickCount: 2 });
     await page.mouse.up({ clickCount: 2 });
-    expect(await selection()).toBe('Avoid Boost.');
+    expect(await selection()).toBe('Assume Boost.');
     await page.keyboard.press('Meta+Shift+Period');
     expect(await selection()).toBe('Boost');
 

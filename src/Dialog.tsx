@@ -38,12 +38,12 @@ export function TextDialog({ title, label, initial, submitLabel = 'Save', onSubm
 }
 
 export function FolderDialog({ folder, onSubmit, onClose }: {
-  folder?: Folder; onSubmit: (name: string) => Promise<unknown>; onClose: () => void;
+  folder: Folder; onSubmit: (name: string) => Promise<unknown>; onClose: () => void;
 }) {
-  const [name, setName] = useState(folder?.name ?? '');
+  const [name, setName] = useState(folder.name);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  return <Dialog title={folder ? 'Rename folder' : 'New folder'} onClose={() => { if (!busy) onClose(); }}>
+  return <Dialog title="Rename folder" onClose={() => { if (!busy) onClose(); }}>
     <form onSubmit={event => { event.preventDefault(); setBusy(true); setError(''); void onSubmit(name.trim()).then(onClose, e => setError(e.message)).finally(() => setBusy(false)); }}>
       <label>Folder name<input data-dialog-autofocus required maxLength={200} value={name} onChange={event => setName(event.target.value)} disabled={busy} /></label>
       {error && <p className="dialog-error" role="alert">{error}</p>}

@@ -26,7 +26,13 @@ export function promptAnnotations(value: unknown): PromptAnnotation[] {
   if (!Array.isArray(value) || value.length > 32) throw new Error('Use at most 32 annotations per message.');
   return value.map(note => {
     if (!note || typeof note.quote !== 'string' || !note.quote.trim() || note.quote.length > 16_000 || typeof note.comment !== 'string' || !note.comment.trim() || note.comment.length > 8000 || typeof note.source !== 'string' || !note.source.trim() || note.source.length > 300) throw new Error('Invalid conversation annotation.');
-    return { quote: note.quote, comment: note.comment, source: note.source };
+    const anchor = note.anchor;
+    if (anchor !== undefined && (!anchor || typeof anchor.sourceKey !== 'string' || !anchor.sourceKey || anchor.sourceKey.length > 1000 ||
+      !Number.isSafeInteger(anchor.start) || anchor.start < 0 || !Number.isSafeInteger(anchor.end) || anchor.end - anchor.start !== note.quote.length ||
+      typeof anchor.prefix !== 'string' || anchor.prefix.length > 48 || typeof anchor.suffix !== 'string' || anchor.suffix.length > 48)) throw new Error('Invalid annotation location.');
+    return { quote: note.quote, comment: note.comment, source: note.source, ...(anchor ? { anchor: {
+      sourceKey: anchor.sourceKey, start: anchor.start, end: anchor.end, prefix: anchor.prefix, suffix: anchor.suffix,
+    } } : {}) };
   });
 }
 export function promptInput(value: Record<string, unknown>) {

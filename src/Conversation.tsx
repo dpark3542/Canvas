@@ -5,7 +5,7 @@ import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
-import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type Transcript } from '../shared.ts';
+import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, ToolBlock, ToolOutput } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityToken, type CapabilityTag } from '../capabilities.ts';
@@ -14,10 +14,21 @@ import type { Annotation } from './annotations.ts';
 import { assistantStatus, conversationTurns, messageKey, rendersToolResult, workState, type ActivityGroup, type ActivityStep, type AssistantEntry, type ConversationWork, type WorkState } from './turns.ts';
 import { Icon } from './Icon.tsx';
 import { CopyButton } from './CopyButton.tsx';
+import { isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
 
-const mermaidConfig = { securityLevel: 'strict' as const, startOnLoad: false, fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif' };
+const mermaidConfig = {
+  securityLevel: 'strict' as const, startOnLoad: false, theme: 'base' as const,
+  fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
+  themeVariables: {
+    fontSize: '14px', primaryColor: '#eeedfa', primaryBorderColor: '#9390b6', primaryTextColor: '#25233a',
+    secondaryColor: '#e1f1ee', secondaryBorderColor: '#80a8a0', secondaryTextColor: '#193832',
+    tertiaryColor: '#fff1d9', tertiaryBorderColor: '#bba06f', tertiaryTextColor: '#392b17',
+    lineColor: '#77739d', edgeLabelBackground: '#f0eff7',
+  },
+};
 const plugins = { code, math: createMathPlugin({ singleDollarTextMath: true }), mermaid: createMermaidPlugin({ config: mermaidConfig }) };
 const mermaidOptions = { config: mermaidConfig };
+const markdownControls = { code: false, table: false, image: false, mermaid: { copy: false, download: false, fullscreen: false, panZoom: true } } as const;
 export type BookmarkControl = { source: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
 
 function escaped(value: string, index: number) {
@@ -124,16 +135,23 @@ function imagePath(src: string | undefined) {
   } catch { /* Malformed Markdown destination. */ }
 }
 const chatImageEndpoint = '/api/chat-image?';
+const chatVideoEndpoint = '/api/chat-video?';
 const standardRehype = Object.values(defaultRehypePlugins);
 // Resolve Markdown destinations before Streamdown normalizes relative URLs to
 // browser-root paths. Workspace paths are not browser URLs.
-function embedWorkspaceImages(session: string) {
+function embedWorkspaceMedia(session: string) {
   return () => (tree: Root) => {
     function visit(node: Root | RootContent) {
       if (node.type === 'element' && node.tagName === 'img') {
         const src = node.properties.src;
         const path = typeof src === 'string' ? imagePath(src) : undefined;
-        if (path) node.properties.src = chatImageEndpoint + new URLSearchParams({ session, path });
+        let video: string | undefined;
+        try {
+          const candidate = typeof src === 'string' ? decodeURIComponent(src) : '';
+          if (isWorkspaceVideoPath(candidate)) video = candidate;
+        } catch { /* Malformed Markdown destination. */ }
+        if (video) node.properties.src = chatVideoEndpoint + new URLSearchParams({ session, path: video });
+        else if (path) node.properties.src = chatImageEndpoint + new URLSearchParams({ session, path });
         else delete node.properties.src;
       }
       if ('children' in node) node.children.forEach(visit);
@@ -151,10 +169,19 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     return normalizeMathDelimiters(value);
   }, [capabilities, text]);
   const rehypePlugins = useMemo(() => imageSession && !streaming
-    ? [embedWorkspaceImages(imageSession), ...standardRehype] : standardRehype, [imageSession, streaming]);
+    ? [embedWorkspaceMedia(imageSession), ...standardRehype] : standardRehype, [imageSession, streaming]);
   const components = useMemo<Components>(() => ({
-    img: ({ src, alt, title }) => imageSession && !streaming && src?.startsWith(chatImageEndpoint)
-      ? <EmbeddedImage key={src} src={src} alt={alt ?? ''} title={title} /> : <>{alt}</>,
+    img: ({ src, alt, title }) => {
+      if (imageSession && !streaming && src?.startsWith(chatVideoEndpoint)) {
+        const query = new URLSearchParams(src.slice(chatVideoEndpoint.length));
+        const path = query.get('path');
+        if (query.get('session') === imageSession && path && isWorkspaceVideoPath(path)) {
+          return <WorkspaceVideo key={src} thread={imageSession} path={path} title={alt || title} />;
+        }
+      }
+      return imageSession && !streaming && src?.startsWith(chatImageEndpoint)
+        ? <EmbeddedImage key={src} src={src} alt={alt ?? ''} title={title} /> : <>{alt}</>;
+    },
     a: ({ href, title, children }) => {
       const match = href?.match(/^#canvas-capability-(\d+)$/);
       const tag = match ? capabilities?.[Number(match[1])] : undefined;
@@ -210,7 +237,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={false} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={plugins} mermaid={mermaidOptions} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 const noAnnotations: Annotation[] = [];
@@ -348,10 +375,10 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite }: {
+const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation }: {
   sessionId?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
   busy: boolean; now: number; canRewrite: boolean; bookmark?: BookmarkControl;
-  onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void;
+  onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void;
 }) {
   const key = messageKey(message, position);
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Codex' : message.role;
@@ -367,9 +394,11 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
   if ((assistant && !entries.length && !status) || (message.role === 'toolResult' && !rendersToolResult(message))) return null;
   return <article data-message data-message-key={key} data-position={position} className={`message ${message.role}${activityOnly ? ' activity-only' : ''}${sentNotes?.length ? ' has-annotations' : ''}`} aria-label={`${label} message`}>
     {!!sentNotes?.length && <ul className="sent-annotations" role="list" aria-label="Sent annotations">
-      {sentNotes.map((note, index) => <li className="sent-annotation" key={index}>
-        <blockquote title={note.source}><Icon name="comment" size={14} /><span>{note.quote}</span></blockquote>
-        <div>{note.comment}</div>
+      {sentNotes.map((note, index) => <li key={index}>
+        <button type="button" className="sent-annotation" title="Jump to annotated text" onClick={() => onJumpAnnotation(note)}>
+          <span className="sent-annotation-quote"><Icon name="comment" size={14} /><span>{note.quote}</span></span>
+          <span>{note.comment}</span>
+        </button>
       </li>)}
     </ul>}
     {message.role === 'assistant' ? <>
@@ -396,7 +425,7 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
   transcript: Transcript; sessionId?: string; cwd: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
   annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
-  canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: () => void; onDequeue: (submissionId: string) => void; dequeueDisabled?: string;
+  canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: (sent?: boolean) => void; onDequeue: (submissionId: string) => void; dequeueDisabled?: string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const inner = useRef<HTMLDivElement>(null);
@@ -417,6 +446,8 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(new Set<string>());
   const [pins, setPins] = useState(new Set<string>());
+  const [sentJump, setSentJump] = useState<{ note: PromptAnnotation }>();
+  const jumpAnnotation = useCallback((note: PromptAnnotation) => setSentJump({ note }), []);
   const [now, setNow] = useState(() => Date.now());
   const before = pages.length ? pages[0].before : history.before;
   const offset = pages[0]?.offset ?? history.offset;
@@ -536,19 +567,19 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
       setPins(old => old.has(activityKey) && (!toolId || old.has(sourceKey)) ? old : new Set([...old, activityKey, ...(toolId ? [sourceKey] : [])]));
     }
   }
-  function prepare(note: Annotation) {
-    const key = note.sourceKey.split('|')[0];
+  function prepare(sourceKey: string) {
+    const key = sourceKey.split('|')[0];
     const article = inner.current?.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(key)}"]`);
     if (!article && !visible.some((message, index) => messageKey(message, offset + index) === key)) {
       if (before && !loading && !error) void loadEarlier('read');
-      return !before && !loading;
+      return (!before || !!error) && !loading;
     }
     sticking.current = false; anchor.current = undefined; reading.current(false);
-    inspect(note.sourceKey);
-    const toolId = note.sourceKey.split('|tool:')[1]?.split('|')[0];
+    inspect(sourceKey);
+    const toolId = sourceKey.split('|tool:')[1]?.split('|')[0];
     for (const details of (toolId || !article ? inner.current! : article).querySelectorAll<HTMLDetailsElement>('details')) {
       const id = details.dataset.toolId;
-      const exactSource = details.closest('[data-annotation-source]')?.getAttribute('data-annotation-source') === note.sourceKey;
+      const exactSource = details.closest('[data-annotation-source]')?.getAttribute('data-annotation-source') === sourceKey;
       if ((toolId && id && (id === toolId || toolId.startsWith(id + '/'))) || exactSource) {
         const cluster = details.closest<HTMLDetailsElement>('details.tool-cluster');
         if (cluster) cluster.open = true;
@@ -556,6 +587,20 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
       }
     }
     return true;
+  }
+  function prepareSent(note: PromptAnnotation) {
+    const key = note.anchor?.sourceKey.split('|')[0];
+    const position = Number(note.source.match(/ · (\d+)$/)?.[1] ?? NaN);
+    const exact = visible.findIndex((message, index) => messageKey(message, offset + index) === key);
+    const fallback = position >= offset ? visible[position - offset] : undefined;
+    const label = fallback?.role === 'assistant' ? 'Codex' : fallback?.role === 'user' ? 'You' : fallback?.role;
+    const source = exact >= 0 ? key! : fallback && note.source === `${label} message · ${position}` ? messageKey(fallback, position) : undefined;
+    if (!source) {
+      if ((key || position < offset) && before && !loading && !error) void loadEarlier('read');
+      return { ready: !before || !!error || (!key && !(position < offset)) };
+    }
+    const anchored = note.anchor ? source + note.anchor.sourceKey.slice(key!.length) : undefined;
+    return { source, anchored, ready: prepare(anchored ?? source) };
   }
   function toggleWork(group: ActivityGroup, control: HTMLElement) {
     const element = scroller.current;
@@ -594,12 +639,12 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
       {visible.map((message, index) => {
         const turn = plan.byMessage.get(index)!;
         const isCurrent = turn === current;
-        return <MessageView key={messageKey(message, offset + index)} sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} />;
+        return <MessageView key={messageKey(message, offset + index)} sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} />;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
       {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
-    <Annotations root={scroller} annotations={annotations} focus={annotationFocus} onAdd={onAddAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
+    <Annotations root={scroller} annotations={annotations} focus={annotationFocus} sentJump={sentJump} onPrepareSent={prepareSent} onAdd={onAddAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
   </div>;
 }

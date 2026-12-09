@@ -8,7 +8,7 @@ test('sidebar gear pauses Context without losing entries, and edits retain rule 
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
-    const guardrail = { id: 'guardrail-1', kind: 'guardrail' as const, text: 'Do not use Boost.' };
+    const guardrail = { id: 'guardrail-1', kind: 'guardrail' as const, text: 'Do not execute commands.' };
     await app.metadata.update(metadata => ({ ...metadata, sessionContexts: { ...metadata.sessionContexts, [id]: [guardrail] } }));
     await page.goto(`${app.url}/#${app.token}`);
     const gear = page.getByRole('button', { name: 'Settings', exact: true });
@@ -40,12 +40,12 @@ test('sidebar gear pauses Context without losing entries, and edits retain rule 
     await expect(toggle).not.toBeChecked();
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
-    await expect(pane.getByText('Context is off.', { exact: false })).toBeVisible();
+    await expect(pane.locator('summary[aria-description]')).toHaveAttribute('aria-description', 'Context is off.');
     await expect(pane.getByText(guardrail.text, { exact: true })).toBeVisible();
     await pane.getByRole('button', { name: `Edit context: ${guardrail.text}`, exact: true }).click();
     const editor = pane.getByRole('textbox', { name: 'Context text' });
     await expect(editor).toBeFocused();
-    const replacement = 'Do not use Boost.Asio.';
+    const replacement = 'Do not execute commands.Asio.';
     await editor.fill(replacement);
     await editor.press('Enter');
     await expect(pane.getByText(replacement, { exact: true })).toBeVisible();

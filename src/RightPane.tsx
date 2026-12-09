@@ -59,30 +59,27 @@ export function RightPane({ sessionId, contextEnabled, notePolishEnabled, contex
     }
   };
   return <aside className="right-pane" aria-label="Conversation details">
-    <div className="right-pane-header"><strong>Details</strong><button className="icon-button" type="button" aria-label="Close conversation details" title="Close details" onClick={onClose}><Icon name="close" size={16} /></button></div>
-    <details className="right-pane-section" open>
-      <summary><Icon name="context" size={16} /><span>Context</span><span className="right-pane-count">{contexts.length || ''}</span><Icon name="chevron" size={12} /></summary>
-      <div className="right-pane-body">
-        {!contextEnabled && <p className="right-pane-empty" role="status">Context is off. Canvas keeps your saved entries but won’t collect or send context.</p>}
-        {contexts.length ? <>
-          <button className="right-pane-copy" type="button" disabled={copyStatus === 'pending'} onClick={() => void copyContexts()}>
-            {copyStatus === 'copied' ? 'Copied' : copyStatus === 'pending' ? 'Copying…' : copyStatus === 'failed' ? 'Retry copy' : 'Copy context'}
-          </button>
-          <span role="status" className="sr-only">{copyStatus === 'copied' ? 'Context copied.' : ''}</span>
-          {copyStatus === 'failed' && <p className="right-pane-empty" role="alert">Couldn’t copy context. Check your browser’s clipboard permissions and try again.</p>}
-          <ul className="context-list">{contexts.map(context => <ContextRow key={`${sessionId}:${context.id}`} context={context} onRemove={onRemoveContext} onEdit={onEditContext} />)}</ul>
-        </> : contextEnabled && <p className="right-pane-empty">Explicit instructions and assumptions from your prompts appear here.</p>}
-      </div>
-    </details>
+    <div className="right-pane-header"><button className="icon-button" type="button" aria-label="Close conversation details" title="Close details" onClick={onClose}><Icon name="panelRight" /></button><strong>Details</strong></div>
+    <Notes sessionId={sessionId} autoPolish={notePolishEnabled} />
     <details className="right-pane-section" open>
       <summary><Icon name="bookmark" size={16} /><span>Bookmarks</span><span className="right-pane-count">{bookmarks.length || ''}</span><Icon name="chevron" size={12} /></summary>
-      <div className="right-pane-body">
-        {bookmarks.length ? <ul className="bookmark-list">{bookmarks.map(bookmark => <li key={bookmark.id}>
+      {bookmarks.length > 0 && <div className="right-pane-body">
+        <ul className="bookmark-list">{bookmarks.map(bookmark => <li key={bookmark.id}>
           <button className="bookmark-target" type="button" title="Show in conversation" onClick={() => onOpenBookmark(bookmark)}><Icon name={bookmark.kind} size={14} />{bookmark.label}</button>
           <button type="button" aria-label={`Remove bookmark: ${bookmark.label}`} title="Remove bookmark" onClick={() => onToggleBookmark(bookmark)}><Icon name="bookmark" size={15} /></button>
-        </li>)}</ul> : <p className="right-pane-empty">Bookmark code blocks, diagrams, images, and tables from the conversation.</p>}
-      </div>
+        </li>)}</ul>
+      </div>}
     </details>
-    <Notes sessionId={sessionId} autoPolish={notePolishEnabled} />
+    <details className="right-pane-section" open>
+      <summary aria-description={contextEnabled ? undefined : 'Context is off.'}><Icon name="context" size={16} /><span>Context</span><span className="right-pane-count">{contexts.length || ''}</span><Icon name="chevron" size={12} /></summary>
+      {contexts.length > 0 && <div className="right-pane-body">
+        <button className="right-pane-copy" type="button" disabled={copyStatus === 'pending'} onClick={() => void copyContexts()}>
+          {copyStatus === 'copied' ? 'Copied' : copyStatus === 'pending' ? 'Copying…' : copyStatus === 'failed' ? 'Retry copy' : 'Copy context'}
+        </button>
+        <span role="status" className="sr-only">{copyStatus === 'copied' ? 'Context copied.' : ''}</span>
+        {copyStatus === 'failed' && <p className="right-pane-status" role="alert">Couldn’t copy context.</p>}
+        <ul className="context-list">{contexts.map(context => <ContextRow key={`${sessionId}:${context.id}`} context={context} onRemove={onRemoveContext} onEdit={onEditContext} />)}</ul>
+      </div>}
+    </details>
   </aside>;
 }

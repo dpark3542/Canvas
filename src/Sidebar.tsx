@@ -18,12 +18,12 @@ function positionMenu(menu: HTMLDetailsElement) {
   panel.style.top = `${Math.max(8, Math.min(summary.bottom + 4, window.innerHeight - panel.offsetHeight - 8))}px`;
 }
 
-export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onFolder, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onDeleteFolder, onSave, onClose }: {
   metadata: Metadata; autoUpdateAvailable?: boolean; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
-  onFolder: (folder?: Folder) => void; onSave: (value: Preferences) => void; onClose: () => void;
+  onNewFolder: () => void; onRenameFolder: (folder: Folder) => void; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
   const contextEnabled = metadata.contextEnabled === true;
@@ -107,9 +107,9 @@ export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, worki
       <details className="row-menu" onToggle={event => positionMenu(event.currentTarget)}>
         <summary aria-label={`Options for ${title}`} title="Session options"><Icon name="more" size={16} /></summary>
         <div className="menu-panel">
-          <button onClick={event => { closeMenu(event.currentTarget); onRename(session); }}>Rename</button>
-          <button disabled={pending || working.has(session.path)} title="Hide this chat in Canvas without deleting it" onClick={event => { closeMenu(event.currentTarget); onArchiveChat(session); }}>Archive chat</button>
-          <button className="danger" disabled={pending || working.has(session.path)} title="This may also delete spawned subagent chats" onClick={event => { closeMenu(event.currentTarget); onDeleteChat(session); }}>Delete chat permanently</button>
+          <button onClick={event => { closeMenu(event.currentTarget); onRename(session); }}><Icon name="edit" size={16} />Rename</button>
+          <button disabled={pending || working.has(session.path)} title="Hide this chat in Canvas without deleting it" onClick={event => { closeMenu(event.currentTarget); onArchiveChat(session); }}><Icon name="archive" size={16} />Archive chat</button>
+          <button className="danger" disabled={pending || working.has(session.path)} title="This may also delete spawned subagent chats" onClick={event => { closeMenu(event.currentTarget); onDeleteChat(session); }}><Icon name="trash" size={16} />Delete chat</button>
         </div>
       </details>
     </div>;
@@ -140,8 +140,8 @@ export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, worki
         </button>
         <span className="drag-handle folder-grip" title={`Drag folder ${folder.name}`} aria-hidden="true" draggable={!pending} onDragStart={event => startDrag(event, 'folder', folder.id)} onDragEnd={endDrag}><Icon name="grip" size={16} /></span>
         <details className="row-menu folder-menu" onToggle={event => positionMenu(event.currentTarget)}><summary aria-label={`Options for folder ${folder.name}`}><Icon name="more" size={16} /></summary><div className="menu-panel">
-          <button onClick={event => { closeMenu(event.currentTarget); onFolder(folder); }}>Rename</button>
-          {folder.id !== UNSORTED && <button disabled={pending} onClick={event => { closeMenu(event.currentTarget); onDeleteFolder(folder); }}>Delete folder</button>}
+          <button onClick={event => { closeMenu(event.currentTarget); onRenameFolder(folder); }}><Icon name="edit" size={16} />Rename</button>
+          {folder.id !== UNSORTED && <button disabled={pending} onClick={event => { closeMenu(event.currentTarget); onDeleteFolder(folder); }}><Icon name="trash" size={16} />Delete folder</button>}
         </div></details>
       </div>
       {!folder.collapsed && <div className="folder-sessions">{sessions.filter(s => (metadata.sessionGroups[s.path] ?? UNSORTED) === folder.id).map(row)}{folderChildren(metadata.groups, folder.id).map(child => folderView(child, depth + 1))}</div>}
@@ -153,7 +153,7 @@ export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, worki
       <div className="sidebar-header"><strong>Canvas</strong><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button></div>
       <div className="sidebar-actions">
         <button className="new-session" onClick={onNew} disabled={pending}><Icon name="edit" />New chat</button>
-        <button className="new-session new-folder" onClick={() => onFolder()}><Icon name="folder" />New folder</button>
+        <button className="new-session new-folder" onClick={onNewFolder} disabled={pending}><Icon name="folder" />New folder</button>
         {draggedFolder && <div className="folder-root-drop" data-drop-active={rootTarget || undefined} onDragOver={event => {
           if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
           event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setRootTarget(true); setFolderTarget(undefined);
@@ -179,12 +179,12 @@ export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, worki
               onClick={() => onSave({ ...metadata, contextEnabled: !contextEnabled })}>
               <span>Context</span><span className="context-switch-track" aria-hidden="true" />
             </button>
-            <p id="context-setting-description">Collect and carry your instructions across turns.</p>
+            <p id="context-setting-description">Carry explicit assumptions and agent permission limits across turns.</p>
             <button type="button" className="context-switch" role="switch" aria-checked={notePolishEnabled} aria-describedby="note-polish-setting-description"
               onClick={() => onSave({ ...metadata, notePolishEnabled: !notePolishEnabled })}>
               <span>Auto-polish notes</span><span className="context-switch-track" aria-hidden="true" />
             </button>
-            <p id="note-polish-setting-description">Send notes you edit to a separate model for grammar and formatting, never to your chat.</p>
+            <p id="note-polish-setting-description">Send only submitted notes to a separate model for grammar and formatting, never to your chat.</p>
             {autoUpdateAvailable && <>
               <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled} aria-describedby="auto-update-setting-description"
                 onClick={() => onSave({ ...metadata, autoUpdateEnabled: !autoUpdateEnabled })}>

@@ -27,21 +27,23 @@ npm run dev
 
 ## Behavior
 
-- Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat permanently removes Codex history (and may remove spawned subagent chats) without another prompt. Delete folder keeps the chats and moves them to Unsorted.
+- Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat removes Codex history (and may remove spawned subagent chats) without another prompt. New folder creates a top-level folder immediately; use drag and drop to move it. Delete folder keeps the chats and moves them to Unsorted.
 - Stream text, reasoning, built-in tool activity, output, errors, and cancellation through the Canvas transcript.
 - Select a Codex model and reasoning effort; attach PNG, JPEG, GIF, or WebP images (six max, 8 MiB each, 16 MiB total).
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.
 - Editing a sent message replaces that turn and later replies in the same Canvas chat. The edited message keeps its images and uses the current model and thinking level. Earlier versions are retained in Codex, not shown as extra Canvas chats.
-- Canvas pages browser history, supports background runs while switching conversations, and retains folders, drafts, Context, bookmarks, unread receipts, and preferences.
+- Canvas pages browser history and preloads a bounded recent page for up to five chats per folder when Codex supports paged reads. It supports background runs while switching conversations, and retains folders, drafts, Context, bookmarks, unread receipts, and preferences.
 - Click selectable text or use Ctrl/⌘+. to grow a text selection; Ctrl/⌘+Shift+. shrinks it. Mouse back and forward buttons revisit chats in the current tab.
 - Sidebar usage is shown only when the Codex home directory contains an `auth.json` file. Canvas checks only file metadata; Codex reads the credentials and reports usage via its app server.
-- Details → Context collects explicit user instructions in the background and carries them across turns. Edit or remove entries in Details; use the gear below Usage to enable Context (off by default) or pause it without deleting the list.
-- Details → Notes is browser-local and per chat. Turn on Auto-polish notes in the sidebar gear to send only the note text to a separate, temporary model request for grammar and formatting. Notes are never added to the conversation.
+- Details → Context collects only explicit assumptions and hard limits on agent actions in the background and silently carries them across turns. Edit or remove entries in Details; use the gear below Usage to enable Context (off by default) or pause it without deleting the list.
+- In Details, submit each private note separately. Notes are followed by Bookmarks and Context. Both desktop sidebars are resizable. Auto-polish notes in the gear menu sends only submitted notes to a separate model for grammar and formatting; notes never enter the chat.
 
 Codex sandbox policy remains Codex-owned. When Codex asks for approval, Canvas shows an inline card with Deny and, when offered, Allow once for the current request. Requested permission grants are limited to the current turn. Canvas never enables session-wide approval and rejects unsupported requests.
 
-## Images in agent replies
-To show a screenshot or plot inline, save it inside the chat’s working directory and reference it in the reply with Markdown, for example `![Build screenshot](./screenshots/build.png)`. PNG, JPEG, GIF, and WebP files up to 12 MiB are supported. Files outside the workspace and remote image embeds aren’t loaded.
+Canvas sends the [output guide](./canvas-agent-output.md) as hidden guidance on the first message you send in each session.
+
+## Images and videos in agent replies
+To show a screenshot or plot inline, save it inside the chat’s working directory and reference it in the reply with Markdown, for example `![Build screenshot](./screenshots/build.png)`. PNG, JPEG, GIF, and WebP files up to 12 MiB are supported. Use the same syntax for a video, for example `![Demo](./recordings/demo.webm)`. Workspace MP4 and WebM videos play inline with playback controls and no autoplay. Files outside the workspace and remote embeds aren’t loaded.
 
 ## Goals
 
@@ -69,6 +71,6 @@ Browser tests use an in-process Codex app-server test double and do not spend pr
 
 ### Dev updates
 
-On a local `main` checkout with an `origin` remote, run `npm run dev` and open the printed URL. Auto-update is on by default. Turn it on or off from the gear menu without restarting Canvas. While on, Canvas checks `origin/main` every three minutes. It installs dependencies and builds a candidate in a separate worktree, then waits for every open tab to have no unsent text, images, or annotations and for Codex to have no active or queued work. The gray **Updating…** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
+On a local `main` checkout with an `origin` remote, run `npm run dev` and open the printed URL. Auto-update is on by default. Turn it on or off from the gear menu without restarting Canvas. While on, Canvas checks `origin/main` every three minutes. It installs dependencies and builds a candidate in a separate worktree, then waits for every open tab to have no unsent prompts, images, annotations, or note drafts and for Codex to have no active or queued work. The gray **Updating…** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
 
 Local changes and divergent history are never overwritten. If a candidate cannot launch, Canvas restarts the prior version. Auto-update runs newly fetched project code and dependency scripts. Turn it off for any origin you do not trust. On other branches or outside a Git checkout, the dev launcher runs without auto-updates.

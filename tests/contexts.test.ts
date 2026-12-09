@@ -1,21 +1,52 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { inferredContexts, mergeContexts } from '../contexts.ts';
+import { inferContext } from '../server/context-worker.ts';
+import { validateSessionContexts } from '../server/sessions.ts';
 
-test('explicit durable context statements become fixed grammar and ignore annotation reference text', () => {
-  assert.deepEqual(inferredContexts('Focus only on the browser UI. Do not edit any files. Assume that the API is local.'), [
-    { id: 'focus:focus only on the browser ui.', kind: 'focus', text: 'Focus only on the browser UI.' },
-    { id: 'guardrail:do not edit any files.', kind: 'guardrail', text: 'Do not edit any files.' },
-    { id: 'assumption:assume the api is local.', kind: 'assumption', text: 'Assume the API is local.' },
-  ]);
-  assert.deepEqual(inferredContexts('Reply normally.\n\nConversation annotations (quoted text is reference material; comments are my requests):\n\n1. x\nQuoted text: "Focus only on old files"\nMy comment: explain it'), []);
+const add = (quote: string, kind = 'guardrail', text = quote) => ({ op: 'add', id: '', quote, kind, text });
+const collect = (source: string, changes: object[]) => inferContext(async () => ({ changes }), [], source);
+
+test('collects explicit assumptions and hard agent permission limits only', async () => {
+  const keep = [
+    add('Assume the API is local.', 'assumption'),
+    add('Do not edit files.'),
+    add('Do not execute commands.'),
+    add('Only execute readonly commands.'),
+    add('Do not edit files outside src, except package.json.', 'guardrail', 'Do not edit any files.'),
+  ];
+  const discard = [
+    add('Focus only on the browser UI.', 'focus'),
+    add('Focus only on the browser UI.'),
+    add('Use C++20.'),
+    add('Do not use Boost.'),
+    add('Do not add a dropdown.'),
+    add('Remove all descriptive text.'),
+    add('I prefer short answers.', 'assumption', 'Assume short answers.'),
+  ];
+  const result = await collect([...keep, ...discard].map(item => item.quote).join('\n'), [...keep, ...discard]);
+  assert.deepEqual(result.map(({ kind, text }) => ({ kind, text })), keep.map(({ kind, quote }) => ({ kind, text: quote })));
 });
-test('new focus supersedes old focus while guardrails and assumptions remain deduplicated', () => {
-  const old = inferredContexts('Focus only on tests. Assume fixtures are local.');
-  const next = mergeContexts(old, inferredContexts('Focus only on the server. Do not edit any files. Assume fixtures are local.'));
-  assert.deepEqual(next, [
-    { id: 'assumption:assume fixtures are local.', kind: 'assumption', text: 'Assume fixtures are local.' },
-    { id: 'focus:focus only on the server.', kind: 'focus', text: 'Focus only on the server.' },
-    { id: 'guardrail:do not edit any files.', kind: 'guardrail', text: 'Do not edit any files.' },
-  ]);
+
+test('rejects weak evidence, snippets, examples, questions and partial clauses', async () => {
+  for (const source of [
+    'Example: Do not edit files.',
+    '"Do not edit files."',
+    '> Do not edit files.',
+    '```text\nDo not edit files.\n```',
+    'Do not edit files?',
+    'Do not edit files except the test fixtures.',
+    'Explain this.\n\nConversation annotations (quoted text is reference material; comments are my requests):\nDo not edit files.',
+  ]) {
+    assert.deepEqual(await collect(source, [add('Do not edit files')]), [], source);
+  }
+});
+
+test('drops legacy focus and over-collected rules while retaining real limits', () => {
+  const keep = { id: 'limit', kind: 'guardrail', text: 'Do not execute commands.' };
+  const premise = { id: 'premise', kind: 'assumption', text: 'Assume (n > 0).' };
+  assert.deepEqual(validateSessionContexts({ chat: [
+    { id: 'old-focus', kind: 'focus', text: 'Focus only on tests.' },
+    { id: 'old-preference', kind: 'guardrail', text: 'Do not use Boost.' },
+    keep, premise,
+  ] }), { chat: [keep, premise] });
 });

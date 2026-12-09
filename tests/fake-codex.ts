@@ -1,5 +1,5 @@
 import type { GoalStatus, ThreadGoal } from '../goals.ts';
-import { inferredContexts } from '../contexts.ts';
+import { assumptionStatement, hardPermission } from '../contexts.ts';
 import { randomUUID } from 'node:crypto';
 import type { CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexNoticeListener, CodexRpc } from '../server/codex.ts';
 
@@ -32,6 +32,7 @@ export class FakeCodex implements CodexRpc {
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
   readonly backgroundRequests: Array<{ method: string; params: unknown }> = [];
+  readonly outputGuideInjections: Array<{ threadId: string; items: unknown[] }> = [];
   readonly contextInjections: Array<{ threadId: string; items: unknown[] }> = [];
   private ephemeralThreads = new Set<string>();
   backgroundTransform?: (input: Record<string, unknown>) => unknown | Promise<unknown>;
@@ -87,7 +88,10 @@ export class FakeCodex implements CodexRpc {
         const data = record(JSON.parse(source.split('\n\n').at(-1)!));
         const answer = this.backgroundTransform ? await this.backgroundTransform(data) :
           typeof data.sourceMessage === 'string'
-            ? { changes: inferredContexts(data.sourceMessage).map(item => ({ op: 'add', id: '', quote: data.sourceMessage, kind: item.kind, text: item.text })) }
+            ? { changes: data.sourceMessage.split(/(?<=[.!?])\s+|\n+/).map(text => text.trim()).flatMap(text => {
+                const kind = assumptionStatement.test(text) ? 'assumption' : hardPermission(text) ? 'guardrail' : undefined;
+                return kind ? [{ op: 'add', id: '', quote: text, kind, text }] : [];
+              }) }
             : { text: data.note };
         return { turn: { id: this.id('background-turn'), status: 'completed', items: [{ type: 'agentMessage', id: this.id('background-item'), text: JSON.stringify(answer) }] } } as T;
       }
@@ -96,7 +100,9 @@ export class FakeCodex implements CodexRpc {
     }
     if (method === 'thread/inject_items') {
       const thread = this.requireThread(params);
-      this.contextInjections.push({ threadId: thread.id, items: copy(Array.isArray(params.items) ? params.items : []) });
+      const items = copy(Array.isArray(params.items) ? params.items : []);
+      const guide = JSON.stringify(items).includes('Canvas output capabilities.');
+      (guide ? this.outputGuideInjections : this.contextInjections).push({ threadId: thread.id, items });
       return {} as T;
     }
     this.requests.push({ method, params: copy(params) });

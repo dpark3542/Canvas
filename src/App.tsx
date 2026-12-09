@@ -1,6 +1,6 @@
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { emptyTranscript, reduceTranscript, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
+import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -30,8 +30,9 @@ export async function api<T>(path: string, input?: unknown): Promise<T> {
     return value;
   } finally { if (input !== undefined) pendingWrites--; }
 }
-type Modal = { kind: 'new' } | { kind:'goal'; initial?:string; sessionId?:string } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder?: Folder } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
+type Modal = { kind: 'new' } | { kind:'goal'; initial?:string; sessionId?:string } | { kind: 'rename'; session: SessionItem } | { kind: 'folder'; folder: Folder } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
 const blankView: Snapshot = { state: null, cwd: '', transcript: emptyTranscript(), history: { revision: 'empty', offset: 0 }, runningSessions: [] };
+type SessionPreview = Pick<Snapshot, 'cwd' | 'transcript' | 'history'> & { path: string };
 const mobileLayout = '(max-width: 760px)';
 
 export function App() {
@@ -39,6 +40,8 @@ export function App() {
   const [metadata, setMetadata] = useState<Metadata>();
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [view, setView] = useState<Snapshot>(blankView);
+  const [sessionPreview, setSessionPreview] = useState<SessionPreview>();
+  const openingSession = useRef<object & { path: string }>(undefined);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [notice, setNotice] = useState('');
   const [connected, setConnected] = useState(false);
@@ -51,6 +54,9 @@ export function App() {
   const [models, setModels] = useState<Model[]>([]);
   const [levels, setLevels] = useState<string[]>([]);
   const [sidebarWidth, setSidebarWidth] = useState<number>();
+  const [rightResizeWidth, setRightResizeWidth] = useState<number>();
+  const rightResize = useRef({ revision: 0, writes: Promise.resolve() });
+  const [viewportWidth, setViewportWidth] = useState(() => document.documentElement.clientWidth);
   const [rightPaneOpen, setRightPaneOpen] = useState(false);
   const [narrow, setNarrow] = useState(() => matchMedia(mobileLayout).matches);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -76,9 +82,14 @@ export function App() {
   useEffect(() => {
     const media = matchMedia(mobileLayout);
     const update = () => { setNarrow(media.matches); if (!media.matches) setMobileSidebarOpen(false); };
+    const resize = () => setViewportWidth(document.documentElement.clientWidth);
+    window.addEventListener('resize', resize);
     media.addEventListener('change', update);
     update();
-    return () => media.removeEventListener('change', update);
+    return () => {
+      window.removeEventListener('resize', resize);
+      media.removeEventListener('change', update);
+    };
   }, []);
   useLayoutEffect(() => {
     const previous = previousDrawer.current;
@@ -138,7 +149,14 @@ export function App() {
       setBoot(initial); setMetadata(initial.metadata); setSessions(initial.sessions);
       events = new EventSource('/api/events');
       function listen<T>(name: string, receive: (data: T) => void) { events!.addEventListener(name, event => { if (!disposed) receive(JSON.parse((event as MessageEvent).data)); }); }
+      listen<SessionPreview>('session-preview', preview => {
+        if (openingSession.current?.path === preview.path) {
+          setSessionPreview(preview);
+          setMobileSidebarOpen(false);
+        }
+      });
       listen<Snapshot>('snapshot', snapshot => {
+        setSessionPreview(undefined);
         setView(snapshot);
         const resumeSession = takeUpdateResume();
         if (resumeSession && snapshot.state?.sessionId !== resumeSession) {
@@ -163,7 +181,7 @@ export function App() {
       listen('sessions-changed', () => { void refreshSessions(); });
       refreshTimer = setInterval(() => { void refreshSessions(); }, 30_000);
       events.onopen = () => setConnected(true);
-      events.onerror = () => { setConnected(false); setToolApprovals([]); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
+      events.onerror = () => { setConnected(false); setToolApprovals([]); setSessionPreview(undefined); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
     }
     void connect().catch(error => { if (!disposed) report(error); });
     return () => { disposed = true; clearInterval(refreshTimer); events?.close(); };
@@ -221,6 +239,30 @@ export function App() {
     const previous = metadata!; setMetadata({ ...previous, ...next });
     try { await api('/api/ui', next); } catch (error) { setMetadata(previous); report(error); }
   }
+  function previewDetailsWidth(width: number) {
+    ++rightResize.current.revision;
+    setRightResizeWidth(width);
+  }
+  function saveDetailsWidth(width: number) {
+    const resize = rightResize.current;
+    const revision = ++resize.revision;
+    setRightResizeWidth(width);
+    // Serialize commits from rapid keyboard presses; a response to an earlier
+    // resize must not clear the preview while a newer drag is in progress.
+    resize.writes = resize.writes.then(async () => {
+      const saved = await api<{ width: number }>('/api/details-width', { width });
+      setMetadata(current => current && { ...current, rightPaneWidth: saved.width });
+    }).catch(report).finally(() => {
+      if (resize.revision === revision) setRightResizeWidth(undefined);
+    });
+  }
+  function createFolder() {
+    if (!metadata || pending || !connected) return;
+    const names = new Set(metadata.groups.map(folder => folder.name.toLowerCase()));
+    let name = 'New folder';
+    for (let number = 2; names.has(name.toLowerCase()); number++) name = `New folder ${number}`;
+    perform(() => api('/api/ui', { ...metadata, groups: [...metadata.groups, { id: crypto.randomUUID(), name, collapsed: false }] }));
+  }
   function deleteFolder(folder: Folder) {
     if (!metadata) return;
     const id = folder.id;
@@ -261,7 +303,7 @@ export function App() {
       traversingHistory.current = opening;
       perform(async () => {
         try {
-          await api('/api/open', { path: step.path });
+          await openSession(step.path);
           if (narrow) setMobileSidebarOpen(false);
           // The SSE snapshot can arrive before or after the HTTP answer. Do
           // not accept another traversal until the destination becomes active.
@@ -285,13 +327,22 @@ export function App() {
     return () => { stop(); clearTimeout(traversingHistory.current?.timeout); };
   }, []);
 
+  async function openSession(path: string) {
+    const opening = { path };
+    if (openingSession.current) throw new Error('A conversation change is already in progress.');
+    setSessionPreview(undefined);
+    openingSession.current = opening;
+    try { await api('/api/open', { path }); }
+    catch (error) { setSessionPreview(undefined); throw error; }
+    finally { if (openingSession.current === opening) openingSession.current = undefined; }
+  }
   function resume(path: string) {
     if (pending) return;
     if (path === active && (narrow || view.transcript.busy || !sessions.some(s => s.path === path))) {
       if (narrow) setMobileSidebarOpen(false);
       return;
     }
-    perform(async () => { await api('/api/open', { path }); if (narrow) setMobileSidebarOpen(false); });
+    perform(async () => { await openSession(path); if (narrow) setMobileSidebarOpen(false); });
   }
   async function changeGoal(change: GoalAction) {
     const state = view.state ?? (change.action === 'set' && boot
@@ -339,7 +390,7 @@ export function App() {
           setDrafts(old => { const next = { ...old, [destination]: Object.hasOwn(old, originalKey) ? old[originalKey] : submitted }; delete next[originalKey]; return next; });
           try { localStorage.removeItem(`canvas.draft.${originalKey}`); } catch { /* optional draft cache */ }
         }
-        await api('/api/command', { sessionId: state.sessionId, command: { type: 'prompt', streamingBehavior: 'steer', message: submitted.text, images: submitted.images.map(({ type, data, mimeType }) => ({ type, data, mimeType })), capabilities: submitted.capabilities, annotations: submitted.annotations.map(({ quote, comment, source }) => ({ quote, comment, source })) } });
+        await api('/api/command', { sessionId: state.sessionId, command: { type: 'prompt', streamingBehavior: 'steer', message: submitted.text, images: submitted.images.map(({ type, data, mimeType }) => ({ type, data, mimeType })), capabilities: submitted.capabilities, annotations: submitted.annotations.map(({ quote, comment, source, sourceKey, start, end, prefix, suffix }) => ({ quote, comment, source, anchor: { sourceKey, start, end, prefix, suffix } })) } });
         const imageIds = new Set(submitted.images.map(image => image.id)), annotationIds = new Set(submitted.annotations.map(note => note.id));
         setDrafts(old => { const current = Object.hasOwn(old, destination) ? old[destination] : submitted; return { ...old, [destination]: { text: current.text === submitted.text ? '' : current.text, capabilities: current.text === submitted.text ? undefined : current.capabilities, images: current.images.filter(image => !imageIds.has(image.id)), annotations: current.annotations.filter(note => !annotationIds.has(note.id)) } }; });
       } finally { sending.current = false; }
@@ -372,7 +423,8 @@ export function App() {
   function command(command: CanvasCommand) { if (view.state) perform(() => api('/api/command', { sessionId: view.state!.sessionId, command })); }
   const allSessions = active && !sessions.some(s => s.path === active) ? [{ path: active, id: view.state!.sessionId, cwd: view.cwd, name: view.state!.sessionName, created: new Date().toISOString(), modified: new Date().toISOString(), messageCount: 0, firstMessage: 'New chat' }, ...sessions] : sessions;
   const selected = allSessions.find(s => s.path === active);
-  const title = view.state?.sessionName || (selected ? sessionTitle(selected) : 'New chat');
+  const previewSession = sessionPreview && sessions.find(session => session.path === sessionPreview.path);
+  const title = previewSession ? sessionTitle(previewSession) : view.state?.sessionName || (selected ? sessionTitle(selected) : 'New chat');
   const hasMessages = visibleMessages(view.transcript.messages).length > 0;
   const sessionContexts = active ? metadata?.sessionContexts[active] ?? [] : [];
   const sessionBookmarks = active ? metadata?.sessionBookmarks[active] ?? [] : [];
@@ -402,25 +454,33 @@ export function App() {
     if (!target) { setNotice('This bookmarked block is not loaded in the current history view.'); return; }
     target.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
   }, [narrow]);
-  const width = sidebarWidth ?? metadata?.sidebarWidth ?? 284;
-  return <><div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px` } as CSSProperties}>
+  const width = sidebarWidth ?? metadata?.sidebarWidth ?? sidebarSizes.left;
+  // Leave room for the conversation on narrower desktops without changing the
+  // left sidebar limits or overwriting the saved width when the window shrinks.
+  const availableRightWidth = Math.floor(viewportWidth - (sidebarHidden ? 48 : width) - 140);
+  const rightMax = Math.max(sidebarSizes.min, Math.min(sidebarSizes.max, availableRightWidth));
+  const rightWidth = Math.min(rightMax, rightResizeWidth ?? metadata?.rightPaneWidth ?? sidebarSizes.right);
+  return <><div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px`, '--right-pane-open-width': `${rightWidth}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
-      {metadata && <Sidebar metadata={metadata} autoUpdateAvailable={boot?.autoUpdateAvailable} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      {metadata && <Sidebar metadata={metadata} autoUpdateAvailable={boot?.autoUpdateAvailable} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>
     </div>}
     {metadata && !sidebarHidden && !narrow && <SidebarResize width={width} onResize={setSidebarWidth} onCommit={value => { void savePreferences({ ...metadata, sidebarWidth: value }).finally(() => setSidebarWidth(undefined)); }} />}
-    <main className={hasMessages ? undefined : 'new-chat'} inert={!!drawer}>
+    <main className={hasMessages || sessionPreview ? undefined : 'new-chat'} inert={!!drawer || !!sessionPreview} aria-busy={sessionPreview ? true : undefined}>
       <header className="session-header">
         {metadata && narrow && <button ref={sidebarToggle} className="icon-button" aria-label="Expand sidebar" aria-expanded={!sidebarHidden} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebar}><Icon name="panel" /></button>}
         <strong title={title}>{title}</strong>
-        {selected && <button className="icon-button" aria-label="Rename current session" title="Rename session" onClick={() => setModal({ kind: 'rename', session: selected })}><Icon name="more" /></button>}
+        {selected && !sessionPreview && <button className="icon-button" aria-label="Rename current session" title="Rename session" onClick={() => setModal({ kind: 'rename', session: selected })}><Icon name="more" /></button>}
         {metadata && narrow && <button ref={detailsToggle} className="icon-button right-pane-toggle" type="button" aria-label={rightPaneOpen ? 'Close conversation details' : 'Open conversation details'} aria-expanded={rightPaneOpen} title={rightPaneOpen ? 'Close details' : 'Open details'} onClick={() => setRightPaneOpen(open => !open)}><Icon name="panelRight" /></button>}
         <span className="connection" role="status">{connected ? '' : boot ? 'Reconnecting…' : 'Connecting…'}</span>
       </header>
-      <Conversation key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={() => setNotice('The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !view.transcript.busy && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />
-      <div className="composer-area">
+      {sessionPreview
+        ? <Conversation key={sessionPreview.history.revision} transcript={sessionPreview.transcript} history={sessionPreview.history} cwd={sessionPreview.cwd}
+          onLoadEarlier={async () => { throw new Error('Wait for the conversation to finish loading.'); }} onAddAnnotation={() => {}} onRewrite={() => {}} onReadingChange={() => {}} onAnnotationUnavailable={() => {}} onDequeue={() => {}} />
+        : <Conversation key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !view.transcript.busy && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}
+      <div className="composer-area" hidden={!!sessionPreview}>
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
         {toolApprovals.some(approval => approval.threadId === sessionId) && <div className="tool-approval-stack" aria-label="Pending tool approvals">
           {toolApprovals.filter(approval => approval.threadId === sessionId).map(approval => <ToolApprovalCard key={approval.id} approval={approval} fileChange={approval.kind === 'file' ? view.transcript.tools[approval.itemId]?.args : undefined} disabled={!connected} onDecision={decision => api('/api/approval', { id: approval.id, threadId: approval.threadId, decision })} />)}
@@ -432,17 +492,14 @@ export function App() {
     {metadata && !narrow && !rightPaneOpen && <div className="sidebar-rail sidebar-rail-right">
       <button ref={detailsToggle} className="icon-button" type="button" aria-label="Open conversation details" aria-expanded={false} title="Open details" onClick={toggleDetailsPane}><Icon name="panelRight" /></button>
     </div>}
+    {metadata && rightPaneOpen && !narrow && <SidebarResize side="right" width={rightWidth} max={rightMax} onResize={previewDetailsWidth} onCommit={saveDetailsWidth} />}
     {drawer === 'details' && <button className="details-backdrop" aria-label="Dismiss conversation details" tabIndex={-1} onClick={() => setRightPaneOpen(false)} />}
-    {metadata && rightPaneOpen && <RightPane sessionId={sessionId} contextEnabled={metadata.contextEnabled === true} notePolishEnabled={metadata.notePolishEnabled === true} contexts={sessionContexts} bookmarks={sessionBookmarks} onRemoveContext={id => { void changeContext({ id, type: 'remove' }); }} onEditContext={(id, text) => changeContext({ id, type: 'replace', text })} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={toggleDetailsPane} />}
+    {metadata && rightPaneOpen && !sessionPreview && <RightPane sessionId={sessionId} contextEnabled={metadata.contextEnabled === true} notePolishEnabled={metadata.notePolishEnabled === true} contexts={sessionContexts} bookmarks={sessionBookmarks} onRemoveContext={id => { void changeContext({ id, type: 'remove' }); }} onEditContext={(id, text) => changeContext({ id, type: 'replace', text })} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={toggleDetailsPane} />}
     {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
     {modal?.kind === 'new' && <TextDialog title="New chat" label="Working directory" initial={view.cwd || boot?.cwd || ''} submitLabel="Create chat" onClose={() => setModal(undefined)} onSubmit={cwd => transact(async () => { await api('/api/new', { cwd }); if (narrow) setMobileSidebarOpen(false); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
     {modal?.kind === 'folder' && metadata && <FolderDialog folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async name => {
       const folder = modal.folder;
-      if (!folder) {
-        await api('/api/ui', { ...metadata, groups: [...metadata.groups, { id: crypto.randomUUID(), name, collapsed: false }] });
-        return;
-      }
       await api('/api/ui', { ...metadata, groups: metadata.groups.map(f => f.id === folder.id ? { ...f, name } : f) });
     }} />}
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
@@ -450,7 +507,7 @@ export function App() {
     <Updater enabled={!!boot} sessionId={sessionId} isBlocked={() =>
     !connected || pending || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal ||
     view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' || toolApprovals.length > 0 ||
-    !!view.state?.pendingMessageCount || hasUnsentDraft(draft, drafts)
+    !!view.state?.pendingMessageCount || hasUnsentDraft(draft, drafts, metadata?.archivedSessions)
   } />
   </>;
 }

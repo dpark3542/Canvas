@@ -31,8 +31,10 @@ async function setPolish(page: Page, enabled: boolean) {
   await optIn(page).press('Escape');
 }
 const undo = (page: Page) => page.getByRole('button', { name: 'Undo polish' });
+const saved = (page: Page) => page.getByRole('list', { name: 'Saved notes' });
+const submit = (page: Page) => page.getByRole('button', { name: 'Add note' }).click();
 
-test('note polishing is off by default, sends only the note, and supports undo', async ({ page }) => {
+test('only submitted notes are polished, with explicit opt-in and undo', async ({ page }) => {
   await withNotes(page, async (app, fixture, first) => {
     const requests: unknown[] = [];
     const original = 'check the costs using `cost()` and $n^2$';
@@ -46,72 +48,75 @@ test('note polishing is off by default, sends only the note, and supports undo',
     await expect(optIn(page)).not.toBeChecked();
     await optIn(page).press('Escape');
     await note(page).fill('an untouched local note');
-    await page.waitForTimeout(1050); // Pass the debounce with no opt-in.
+    await submit(page);
+    await expect(saved(page)).toContainText('an untouched local note');
     expect(requests).toEqual([]);
     await setPolish(page, true);
     await expect.poll(() => app.metadata.get().notePolishEnabled).toBe(true);
     await note(page).fill(original);
-    await expect(note(page)).toHaveValue(edited);
+    await page.waitForTimeout(1050); // A draft must never auto-polish, even while enabled.
+    expect(requests).toEqual([]);
+    await submit(page);
+    await expect(saved(page)).toContainText(edited);
+    await expect(note(page)).toHaveValue('');
     expect(requests).toEqual([{ text: original }]);
     expect(JSON.stringify(fixture.requests)).not.toContain(original);
-    await undo(page).click();
-    await expect(note(page)).toHaveValue(original);
 
     await app.agent.open({ cwd: fixture.cwd });
-    await expect(note(page)).toHaveValue('');
-    await openSettings(page);
-    await expect(optIn(page)).toBeChecked();
-    await optIn(page).press('Escape');
+    await expect(saved(page)).toHaveCount(0);
     await app.agent.open({ path: first });
-    await expect(note(page)).toHaveValue(original);
-
+    await expect(saved(page)).toContainText(edited);
     await page.reload();
     await page.getByRole('button', { name: 'Open conversation details' }).click();
-    await expect(note(page)).toHaveValue(original);
-    await openSettings(page);
-    await expect(optIn(page)).toBeChecked();
-    await optIn(page).press('Escape');
-    await page.waitForTimeout(1050); // Neither undo nor reload requests a new polish.
-    expect(requests).toEqual([{ text: original }]);
+    await expect(saved(page)).toContainText(edited);
+    await undo(page).click();
+    await expect(saved(page)).toContainText(original);
+    expect(requests).toEqual([{ text: original }]); // Switching, reload, and undo do not start another request.
   });
 });
 
-test('stale or failed polish requests do not overwrite local notes', async ({ page }) => {
-  await withNotes(page, async (app, fixture) => {
-    const requests: unknown[] = [];
-    let releaseOld: (() => void) | undefined;
-    let releaseSwitch: (() => void) | undefined;
-    await page.route('**/api/notes/polish', async route => {
+test('a late polish preserves notes submitted in another tab or chat', async ({ page }) => {
+  await withNotes(page, async (app, fixture, first) => {
+    const requests: string[] = [];
+    const releases = new Map<string, () => void>();
+    await page.context().route('**/api/notes/polish', async route => {
       const { text } = route.request().postDataJSON();
       requests.push(text);
-      if (text === 'old text' || text === 'first chat text') {
-        await new Promise<void>(resolve => {
-          if (text === 'old text') releaseOld = resolve;
-          else releaseSwitch = resolve;
-        });
-        await route.fulfill({ json: { text: 'Stale result.' } }).catch(() => {});
-      } else if (text === 'new text') {
+      if (text === 'earlier note' || text === 'first chat note') {
+        await new Promise<void>(resolve => releases.set(text, resolve));
+        await route.fulfill({ json: { text: text === 'earlier note' ? 'Earlier note.' : 'Stale result.' } }).catch(() => {});
+      } else if (text === 'later note') {
         await route.fulfill({ status: 503, json: { error: 'Unavailable' } });
       } else throw new Error('Unexpected polish request');
     });
 
     await setPolish(page, true);
-    await note(page).fill('old text');
-    await expect.poll(() => requests).toEqual(['old text']);
-    await note(page).fill('new text');
-    releaseOld?.();
-    await expect(page.getByText('Couldn’t polish your note. Your original text is unchanged.')).toBeVisible();
-    await expect(note(page)).toHaveValue('new text');
-    await expect(undo(page)).toHaveCount(0);
+    await note(page).fill('earlier note');
+    await submit(page);
+    await expect.poll(() => releases.has('earlier note')).toBe(true);
+    const second = await page.context().newPage();
+    try {
+      await second.goto(page.url());
+      await second.getByRole('button', { name: 'Open conversation details' }).click();
+      await note(second).fill('later note');
+      await submit(second);
+      await expect(second.getByText('Couldn’t polish your note.', { exact: true })).toBeVisible();
+      await expect(saved(page).getByRole('listitem').nth(1)).toContainText('later note');
+      releases.get('earlier note')?.();
+      await expect(saved(second).getByRole('listitem').first()).toContainText('Earlier note.');
+      await expect(saved(second).getByRole('listitem').nth(1)).toContainText('later note');
+    } finally { await second.close(); }
 
-    await note(page).fill('first chat text');
-    await expect.poll(() => requests).toEqual(['old text', 'new text', 'first chat text']);
+    await note(page).fill('first chat note');
+    await submit(page);
+    await expect.poll(() => releases.has('first chat note')).toBe(true);
     await app.agent.open({ cwd: fixture.cwd });
-    await expect(note(page)).toHaveValue('');
-    await setPolish(page, false);
-    await note(page).fill('This belongs to a different chat');
-    releaseSwitch?.();
-    await expect(note(page)).toHaveValue('This belongs to a different chat');
-    await expect.poll(() => app.metadata.get().notePolishEnabled).toBe(false);
+    await expect(saved(page)).toHaveCount(0);
+    await note(page).fill('Draft belongs to a different chat');
+    releases.get('first chat note')?.();
+    await expect(note(page)).toHaveValue('Draft belongs to a different chat');
+    await app.agent.open({ path: first });
+    await expect(saved(page).getByRole('listitem').last()).toContainText('first chat note');
+    expect(requests).toEqual(['earlier note', 'later note', 'first chat note']);
   });
 });

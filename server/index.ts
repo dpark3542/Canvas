@@ -1,3 +1,4 @@
+import { eligibleContext } from '../contexts.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -7,9 +8,11 @@ import type { CanvasCommand } from '../shared.ts';
 import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict } from './agent.ts';
 import { CodexAppServer, type CodexRpc } from './codex.ts';
-import { expandPath, MetadataStore, Sessions, validatePreferences, validateSessionBookmarks, validateSessionContexts } from './sessions.ts';
+import { expandPath, MetadataStore, Sessions, validatePreferences, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
 import { workspaceImage } from './images.ts';
+import { openWorkspaceVideo, videoRange } from './videos.ts';
+import { pipeline } from 'node:stream/promises';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 import { NOTE_LIMIT } from './context-worker.ts';
 
@@ -223,6 +226,35 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           res.end(image.bytes);
           return;
         }
+        if (path === '/api/chat-video' && (req.method === 'GET' || req.method === 'HEAD')) {
+          const session = agent.view.state?.sessionId;
+          if (!session || url.searchParams.get('session') !== session) return json(res, 404, { error: 'Video not available.' });
+          const video = await openWorkspaceVideo(agent.view.cwd, url.searchParams.get('path') ?? '', dataDir);
+          if (!video) return json(res, 404, { error: 'Video not available.' });
+          try {
+            if (agent.view.state?.sessionId !== session) return json(res, 404, { error: 'Video not available.' });
+            const { size, contentType, handle } = video;
+            const range = req.headers.range === undefined ? undefined : videoRange(req.headers.range, size);
+            const headers = {
+              'Content-Type': contentType,
+              'Accept-Ranges': 'bytes',
+              'Cross-Origin-Resource-Policy': 'same-origin',
+            };
+            if (req.headers.range !== undefined && !range) {
+              res.writeHead(416, { ...headers, 'Content-Range': `bytes */${size}`, 'Content-Length': 0 });
+              return res.end();
+            }
+            const { start, end } = range ?? { start: 0, end: size - 1 };
+            res.writeHead(range ? 206 : 200, {
+              ...headers, 'Content-Length': end - start + 1,
+              ...(range ? { 'Content-Range': `bytes ${start}-${end}/${size}` } : {}),
+            });
+            if (req.method === 'HEAD') return res.end();
+            // Browsers commonly cancel a range as soon as metadata is loaded.
+            await pipeline(handle.createReadStream({ start, end }), res).catch(() => {});
+            return;
+          } finally { await video.handle.close().catch(() => {}); }
+        }
         if (path === '/api/capabilities' && req.method === 'GET') return json(res, 200, await listCapabilities(codex, agent.view.cwd || cwd));
         if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }
         if (path === '/api/events' && req.method === 'GET') {
@@ -265,6 +297,12 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/archive-chat': await agent.archiveChat(text(input.path, 'conversation id')); return json(res, 200, {});
           case '/api/delete-chat': await agent.deleteChat(text(input.path, 'conversation id')); return json(res, 200, {});
           case '/api/rename': await agent.rename(text(input.path, 'conversation id'), text(input.name, 'name')); return json(res, 200, {});
+          case '/api/details-width': {
+            const width = validateRightPaneWidth(input.width);
+            const next = await metadata.update(m => ({ ...m, rightPaneWidth: width }));
+            publish('metadata', next);
+            return json(res, 200, { width });
+          }
           case '/api/ui': {
             const preferences = validatePreferences(input);
             let contextChanged = false;
@@ -291,7 +329,12 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
                 if (operation.type === 'remove') contexts = current.filter(item => item.id !== operation.id);
                 else {
                   const value = text(operation.text, 'Context text').trim();
-                  contexts = current.map(item => item.id === operation.id ? { ...item, text: value } : item);
+                  contexts = current.map(item => {
+                    if (item.id !== operation.id) return item;
+                    const replacement = { ...item, text: value };
+                    if (!eligibleContext(replacement)) throw new Error('Context only keeps assumptions and explicit agent permission limits.');
+                    return replacement;
+                  });
                 }
               } else contexts = validateSessionContexts({ [path]: input.contexts })[path];
               return { ...m, sessionContexts: { ...m.sessionContexts, [path]: contexts } };

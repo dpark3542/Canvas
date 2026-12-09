@@ -37,7 +37,17 @@ test('updater waits for drafts, locks typing, restores focus on rollback, and re
     phase = 'idle';
     await expect(overlay).toHaveCount(0);
     await expect(prompt).toBeFocused();
+    await page.getByRole('button', { name: 'Open conversation details' }).click();
+    const note = page.getByRole('textbox', { name: 'Private notes' });
+    await note.fill('An unsubmitted note');
+    await page.getByRole('button', { name: 'Close conversation details' }).click();
     phase = 'prepare';
+    await expect.poll(() => report?.blocked).toBe(true);
+    await expect(overlay).toHaveCount(0);
+    await page.getByRole('button', { name: 'Open conversation details' }).click();
+    await expect(note).toHaveValue('An unsubmitted note');
+    await note.clear();
+
     await expect(overlay).toBeVisible();
     await expect.poll(() => report?.locked).toBe('next');
     await app.agent.open({ cwd: fixture.cwd });

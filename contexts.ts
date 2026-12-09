@@ -1,40 +1,45 @@
 import type { ContextItem } from './shared.ts';
 
-function clean(value: string) {
-  return value.replace(/\s+/g, ' ').trim().replace(/[.?!;:,]+$/, '').trim();
+export const assumptionStatement = /^(?:please\s+)?(?:assume\b|assuming\b|(?:we|you)\s+(?:can|should)\s+assume\b|(?:my|our|the|an?)\s+assumption\b|(?:take|treat) .+ as (?:a given|given)\b)/i;
+
+// These concern what the agent is allowed to do, not technology choices,
+// response style, task requests or goals (even if worded as commands).
+const permissionActions = [
+  /\b(?:edit|modify|change|write|create|delete|read|access|touch|overwrite)\b[^.!?\n]*\b(?:files?|director(?:y|ies)|folders?|repo(?:sitory)?|workspace|disk|credentials|secrets)\b/i,
+  /\b(?:execute|run|invoke)\b[^.!?\n]*\b(?:commands?|scripts?|tools?|shell|terminal|tests?|code)\b/i,
+  /\b(?:use|access|browse|search)\b[^.!?\n]*\b(?:the web|the internet|the network|shell|terminal|tools?|mcp)\b/i,
+  /\b(?:install|uninstall|download|upload|push|commit|publish|deploy)\b/i,
+  /\b(?:send|contact)\b[^.!?\n]*\b(?:emails?|messages?|slack|teams|third parties|external services)\b/i,
+];
+const restriction = /^(?:please\s+)?(?:(?:you\s+)?(?:do not|don['’]t|never|must not|may not|cannot|can['’]t)\s+|(?:you\s+may\s+)?only\s+)/i;
+const restrictedMode = /^(?:no\s+(?:file (?:edits?|writes?)|commands?|shell(?: access)?|network(?: access)?|internet(?: access)?|tool(?: use)?|writes?)\b|(?:read[- ]?only|readonly)\s*(?:mode\b|(?:commands?\s+)?only\b|[.!]?$))/i;
+const approvalGate = /\b(?:without (?:my |explicit )?(?:approval|permission|confirmation)|only (?:if|after|with) (?:i |my |explicit )?(?:approve|approval|permission|confirmation|confirm))\b/i;
+export function hardPermission(text: string): boolean {
+  const value = text.trim().replace(/^(?:for (?:this|the) (?:chat|conversation|session)|in this (?:chat|conversation|session)),\s*/i, '');
+  if (/\b(?:for this turn|just this once|this time only)\b/i.test(value)) return false;
+  return restrictedMode.test(value) || (permissionActions.some(action => action.test(value)) && (restriction.test(value) || approvalGate.test(value))) ||
+    /^(?:please\s+)?(?:stay|work|operate|keep (?:this|it))\s+(?:strictly\s+)?(?:in\s+)?read[- ]?only\b/i.test(value);
 }
 
-function item(kind: ContextItem['kind'], text: string): ContextItem | undefined {
-  const value = clean(text);
-  if (!value || value.length > 280) return;
-  const sentence = kind === 'focus' ? `Focus only on ${value}.`
-    : kind === 'guardrail' ? 'Do not edit any files.'
-      : `Assume ${value}.`;
-  return { id: `${kind}:${sentence.toLowerCase()}`, kind, text: sentence };
+export function eligibleContext(item: ContextItem): boolean {
+  return item.kind === 'assumption' || (item.kind === 'guardrail' && hardPermission(item.text));
 }
 
-/** Extract durable, explicit constraints from a user-authored prompt. */
-export function inferredContexts(prompt: string): ContextItem[] {
-  const source = prompt.split(/\n\s*Conversation annotations \(quoted text is reference material; comments are my requests\):/i, 1)[0] ?? '';
-  const found: ContextItem[] = [];
-  for (const match of source.matchAll(/\bfocus\s+only\s+on\s+([^\n.!?]+)/gi)) {
-    const next = item('focus', match[1]); if (next) found.push(next);
-  }
-  if (/\b(?:do not|don't)\s+(?:edit|modify|change)\s+(?:any\s+)?files?\b/i.test(source)) {
-    const next = item('guardrail', 'files'); if (next) found.push(next);
-  }
-  for (const match of source.matchAll(/\bassume\s+(?:that\s+)?([^\n.!?]+)/gi)) {
-    const next = item('assumption', match[1]); if (next) found.push(next);
-  }
-  return [...new Map(found.map(value => [value.id, value])).values()];
+export function contextSource(message: string) {
+  return (message.split(/\n\s*Conversation annotations \(quoted text is reference material; comments are my requests\):/i, 1)[0] ?? '')
+    .replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1[ \t]*$|$(?![\s\S]))/gm, '\n')
+    .replace(/^\s*>[^\n]*$/gm, '');
 }
 
-/** New focus statements supersede older focus statements; assumptions accumulate. */
-export function mergeContexts(current: ContextItem[] | undefined, additions: ContextItem[]): ContextItem[] {
-  let next = [...(current ?? [])];
-  for (const addition of additions) {
-    if (addition.kind === 'focus') next = next.filter(value => value.kind !== 'focus');
-    if (!next.some(value => value.id === addition.id)) next.push(addition);
+// Match complete clauses, rather than a phrase embedded in a question,
+// hypothetical, or a longer rule with a qualifying condition.
+export function directEvidence(source: string, quote: string): boolean {
+  if (/\n|[.!?]\s+[A-Z]/.test(quote)) return false;
+  for (let offset = source.indexOf(quote); offset !== -1; offset = source.indexOf(quote, offset + 1)) {
+    const before = source.slice(0, offset).split(/\n|[.!?](?=\s)/).at(-1)?.trim() ?? '';
+    const after = source.slice(offset + quote.length);
+    if (/^(?:[-*]|\d+\.)?$/.test(before) &&
+      (!after || /^(?:[ \t]*[.!](?:\s|$)|[ \t]*\n|[ \t]*$)/.test(after) || /[.!?]$/.test(quote))) return true;
   }
-  return next.slice(-100);
+  return false;
 }

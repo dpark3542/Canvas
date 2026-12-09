@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { loadDraft, type Draft } from './drafts.ts';
+import { hasUnsentNoteDraft } from './Notes.tsx';
 
 const endpoint = '/api/update/status';
 const draftPrefix = 'canvas.draft.';
@@ -14,8 +15,8 @@ export function takeUpdateResume() {
 }
 const hasDraft = (draft: Draft) => !!(draft.text || draft.images.length || draft.annotations.length);
 
-export function hasUnsentDraft(current: Draft, drafts: Record<string, Draft>) {
-  if (hasDraft(current) || Object.values(drafts).some(hasDraft)) return true;
+export function hasUnsentDraft(current: Draft, drafts: Record<string, Draft>, archivedSessionIds?: readonly string[]) {
+  if (hasDraft(current) || Object.values(drafts).some(hasDraft) || hasUnsentNoteDraft(undefined, archivedSessionIds)) return true;
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
@@ -60,9 +61,10 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
     interactionEvents.forEach(type => window.addEventListener(type, blockInteraction, { capture: true, passive: false }));
     document.addEventListener('compositionstart', beginComposition, true);
     document.addEventListener('compositionend', endComposition, true);
-    const blocked = () => composing || latest.current.isBlocked() ||
+    const blocked = () => composing || latest.current.isBlocked() || !!app.querySelector('.sidebar-resize[data-resizing]') ||
       !!app.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]')?.value ||
-      !!app.querySelector<HTMLTextAreaElement>('.annotation-editor textarea')?.value;
+      !!app.querySelector<HTMLTextAreaElement>('.annotation-editor textarea')?.value ||
+      !!app.querySelector<HTMLTextAreaElement>('textarea.private-notes')?.value.trim();
     function lock(generation: string) {
       if (locked === generation) return;
       if (!locked) {
