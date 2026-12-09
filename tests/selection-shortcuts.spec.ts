@@ -23,7 +23,7 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
     } }));
     await page.goto(`${app.url}/#${app.token}`);
     await page.getByRole('button', { name: 'New folder', exact: true }).click();
-    await page.getByLabel('Options for folder New folder', { exact: true }).click();
+    await page.locator('.folder-toggle').getByText('New folder', { exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: 'Rename', exact: true }).click();
     const folder = page.getByRole('textbox', { name: 'Folder name', exact: true });
     await folder.fill('Alpha beta.');
@@ -85,7 +85,7 @@ const textPoint = (text: Locator, index: number) => text.evaluate((node, at) => 
   return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 };
 }, index);
 
-test('plain clicks expand from the same spot and share the keyboard undo stack across Canvas text', async ({ page }) => {
+test('plain clicks place a caret first, then expand and share the keyboard undo stack', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
@@ -95,29 +95,37 @@ test('plain clicks expand from the same spot and share the keyboard undo stack a
     } }));
     await page.goto(`${app.url}/#${app.token}`);
     await page.getByRole('button', { name: 'New folder', exact: true }).click();
-    await page.getByLabel('Options for folder New folder', { exact: true }).click();
+    await page.locator('.folder-toggle').getByText('New folder', { exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: 'Rename', exact: true }).click();
     const folder = page.getByRole('textbox', { name: 'Folder name', exact: true });
     await folder.fill('Alpha beta. Gamma delta.');
     const first = await fieldPoint(folder, 2);
     await page.mouse.click(first.x, first.y);
-    expect(await selected(folder)).toBe('Alpha');
+    expect(await selected(folder)).toBe('');
+    expect(await folder.evaluate(node => (node as HTMLInputElement).selectionStart)).toBe(2);
     await page.mouse.down({ clickCount: 2 });
     await page.mouse.up({ clickCount: 2 });
-    expect(await selected(folder)).toBe('Alpha beta.');
+    expect(await selected(folder)).toBe('Alpha');
     await page.mouse.down({ clickCount: 3 });
     await page.mouse.up({ clickCount: 3 });
+    expect(await selected(folder)).toBe('Alpha beta.');
+    await page.keyboard.press('Control+Period');
     expect(await selected(folder)).toBe('Alpha beta. Gamma delta.');
     const second = await fieldPoint(folder, 8);
+    await page.mouse.click(second.x, second.y);
+    expect(await selected(folder)).toBe('');
     await page.mouse.click(second.x, second.y);
     expect(await selected(folder)).toBe('beta');
     await page.keyboard.press('Control+Shift+Period');
     expect(await selected(folder)).toBe('');
+    expect(await folder.evaluate(node => (node as HTMLInputElement).selectionStart)).toBe(8);
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
     const prompt = page.getByRole('textbox', { name: 'Prompt' });
     await prompt.fill('Compose a reply.');
     const composer = await fieldPoint(prompt, 3);
+    await page.mouse.click(composer.x, composer.y);
+    expect(await selected(prompt)).toBe('');
     await page.mouse.click(composer.x, composer.y);
     expect(await selected(prompt)).toBe('Compose');
 
@@ -139,15 +147,21 @@ test('plain clicks expand from the same spot and share the keyboard undo stack a
     expect(await selected(note)).toBe('his li');
     const privateText = await fieldPoint(note, 2);
     await page.mouse.click(privateText.x, privateText.y);
+    expect(await selected(note)).toBe('');
+    await page.mouse.click(privateText.x, privateText.y);
     expect(await selected(note)).toBe('Keep');
 
     const row = page.getByText('Assume Boost. Use standard C++.', { exact: true });
     const spot = await textPoint(row, 8);
     const selection = () => page.evaluate(() => document.getSelection()?.toString());
     await page.mouse.click(spot.x, spot.y);
-    expect(await selection()).toBe('Boost');
+    expect(await selection()).toBe('');
+    expect(await page.evaluate(() => document.getSelection()?.isCollapsed)).toBe(true);
     await page.mouse.down({ clickCount: 2 });
     await page.mouse.up({ clickCount: 2 });
+    expect(await selection()).toBe('Boost');
+    await page.mouse.down({ clickCount: 3 });
+    await page.mouse.up({ clickCount: 3 });
     expect(await selection()).toBe('Assume Boost.');
     await page.keyboard.press('Meta+Shift+Period');
     expect(await selection()).toBe('Boost');

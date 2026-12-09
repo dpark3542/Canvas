@@ -170,7 +170,7 @@ export class SelectionExpansion {
   private history: DirectedRange[] = [];
   private last?: SelectionPosition;
 
-  private step(direction: 'expand' | 'shrink', context: SelectionContext, document: Document, applyCaret = false) {
+  private step(direction: 'expand' | 'shrink', context: SelectionContext, document: Document, preserveSelection = false) {
     if (!samePosition(this.last, context)) this.history = [];
     let target: DirectedRange | undefined;
     if (direction === 'expand') {
@@ -178,8 +178,12 @@ export class SelectionExpansion {
       if (next) { this.history.push(context.range); target = { ...next, backward: context.range.backward }; }
     } else target = this.history.pop();
     if (target) context.apply(target);
-    // A click supplies a collapsed starting range, so apply it even if there is no larger choice.
-    else if (applyCaret) context.apply(context.range);
+    // A repeated native click can replace Canvas's current range even at the largest step.
+    else if (preserveSelection) context.apply(context.range);
+    this.remember(document);
+  }
+
+  private remember(document: Document) {
     // Store offsets, not live Range objects: DOM updates can silently mutate live ranges.
     const applied = capture(document);
     this.last = applied ? { root: applied.root, text: applied.text, range: applied.range } : undefined;
@@ -220,14 +224,18 @@ export class SelectionExpansion {
       const previous = sameScope(press.previous, context) ? press.previous : undefined;
       const clickedRange = caret === undefined ? context.range : { start: caret, end: caret };
       const sameSpot = lastClick?.root === context.root && distance(event, lastClick) <= 4;
-      if (previous && sameSpot && (contains(previous.range, clickedRange) || (caret === undefined && event.detail > 1))) {
+      const samePixel = lastClick?.x === event.clientX && lastClick?.y === event.clientY;
+      if (previous && sameSpot && (samePixel || contains(previous.range, clickedRange) || (caret === undefined && event.detail > 1))) {
         context.range = previous.range;
+        this.step('expand', context, document, true);
       } else {
-        const at = caret ?? Math.floor((context.range.start + context.range.end) / 2);
-        context.range = { start: at, end: at, backward: false };
-        this.last = undefined;
+        // Like a normal click, start at the caret. A repeat click (or the
+        // keyboard shortcut) is what takes the first expansion step.
+        const at = context.range.start === context.range.end ? context.range.start : caret ?? Math.floor((context.range.start + context.range.end) / 2);
+        context.apply({ start: at, end: at, backward: false });
+        this.history = [];
+        this.remember(document);
       }
-      this.step('expand', context, document, true);
       lastClick = { root: context.root, x: event.clientX, y: event.clientY };
     };
     document.addEventListener('pointerdown', down, true);

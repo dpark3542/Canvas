@@ -286,11 +286,12 @@ export function App() {
     if (!narrow) desktopFocus.current = 'details';
     setRightPaneOpen(open => !open);
   }
-  const sessionHistory = useRef(new SessionHistory());
-  const navigateSession = useRef<(direction: -1 | 1) => void>(() => {});
+  const sessionHistory = useRef<SessionHistory | null>(null);
+  const navigation = useRef({ mouse: (_direction: -1 | 1) => {}, pop: (_event: PopStateEvent) => {} });
   const traversingHistory = useRef<{ path: string; timeout?: ReturnType<typeof setTimeout> }>(undefined);
   useLayoutEffect(() => {
     if (!active) return;
+    sessionHistory.current ??= new SessionHistory();
     sessionHistory.current.visit(active);
     if (traversingHistory.current?.path === active) {
       clearTimeout(traversingHistory.current.timeout);
@@ -298,38 +299,66 @@ export function App() {
     }
   }, [active]);
   useLayoutEffect(() => {
-    navigateSession.current = direction => {
-      if (!connected || pending || modal || traversingHistory.current || sending.current || restoringRef.current ||
-          document.querySelector<HTMLElement>('.app')?.inert) return;
-      const step = sessionHistory.current.move(direction, path =>
-        path !== active && !metadata?.archivedSessions?.includes(path) && sessions.some(session => session.path === path));
-      if (!step) return;
-      const opening: { path: string; timeout?: ReturnType<typeof setTimeout> } = { path: step.path };
-      traversingHistory.current = opening;
-      perform(async () => {
-        try {
-          await openSession(step.path);
-          if (narrow) setMobileSidebarOpen(false);
-          // The SSE snapshot can arrive before or after the HTTP answer. Do
-          // not accept another traversal until the destination becomes active.
-          if (traversingHistory.current === opening) opening.timeout = setTimeout(() => {
-            if (traversingHistory.current !== opening) return;
-            sessionHistory.current.restore(step);
-            traversingHistory.current = undefined;
-          }, 3000);
-        } catch (error) {
-          if (traversingHistory.current === opening) {
-            sessionHistory.current.restore(step);
-            traversingHistory.current = undefined;
-          }
-          throw error;
+    const blocked = () => !connected || pending || modal || traversingHistory.current || openingSession.current ||
+      sending.current || restoringRef.current || document.querySelector<HTMLElement>('.app')?.inert;
+    const available = (path: string) => !metadata?.archivedSessions?.includes(path) && sessions.some(session => session.path === path);
+    navigation.current = {
+      mouse(direction) {
+        const trail = sessionHistory.current;
+        if (blocked() || !trail || trail.index(history.state) !== trail.current) return;
+        const to = trail.next(direction, available);
+        if (to !== undefined) history.go(to - trail.current);
+      },
+      pop(event) {
+        const trail = sessionHistory.current;
+        const destination = trail?.index(event.state);
+        if (!trail || destination === undefined || destination === trail.current) return;
+        const from = trail.current;
+        const restore = () => {
+          if (trail.index(history.state) !== destination) return;
+          trail.select(from);
+          history.go(from - destination);
+        };
+        const path = trail.path(destination);
+        if (blocked()) {
+          history.go(from - destination);
+          return;
         }
-      });
+        if (!available(path)) {
+          const next = trail.next(destination < from ? -1 : 1, available, destination);
+          history.go((next ?? from) - destination);
+          return;
+        }
+        trail.select(destination);
+        if (path === active) return;
+        const opening: { path: string; timeout?: ReturnType<typeof setTimeout> } = { path };
+        traversingHistory.current = opening;
+        perform(async () => {
+          try {
+            await openSession(path);
+            if (narrow) setMobileSidebarOpen(false);
+            // Wait for the SSE snapshot even if the HTTP answer came first.
+            if (traversingHistory.current === opening) opening.timeout = setTimeout(() => {
+              if (traversingHistory.current !== opening) return;
+              restore();
+              traversingHistory.current = undefined;
+            }, 3000);
+          } catch (error) {
+            if (traversingHistory.current === opening) {
+              restore();
+              traversingHistory.current = undefined;
+            }
+            throw error;
+          }
+        });
+      },
     };
   }, [active, connected, pending, modal, metadata, sessions, narrow]);
   useEffect(() => {
-    const stop = listenForSessionMouseButtons(direction => navigateSession.current(direction));
-    return () => { stop(); clearTimeout(traversingHistory.current?.timeout); };
+    const stop = listenForSessionMouseButtons(direction => navigation.current.mouse(direction));
+    const pop = (event: PopStateEvent) => navigation.current.pop(event);
+    window.addEventListener('popstate', pop);
+    return () => { stop(); window.removeEventListener('popstate', pop); clearTimeout(traversingHistory.current?.timeout); };
   }, []);
 
   async function openSession(path: string) {

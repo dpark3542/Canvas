@@ -19,19 +19,19 @@ test('folder and chat options are opaque, above their neighbors, and still invok
       sessionOrder: [first, second],
     }));
     await page.goto(`${app.url}/#${app.token}`);
-    const folder = page.getByLabel('Options for folder Projects', { exact: true });
-    const chat = page.getByLabel('Options for Primary chat', { exact: true });
-    const adjacentChat = page.getByLabel('Options for Next chat', { exact: true });
+    const folder = page.getByRole('button', { name: 'Projects', exact: true });
+    const chat = page.locator(`[data-session-path="${first}"]`);
+    const adjacentChat = page.locator(`[data-session-path="${second}"]`);
 
     async function openOver(trigger: Locator, background: Locator, dialogName: string) {
-      await trigger.click();
-      const panel = page.locator('.row-menu[open] > .menu-panel');
+      await trigger.click({ button: 'right', position: { x: 70, y: 16 } });
+      const panel = page.locator('.sidebar-row-context');
       await expect(panel).toBeVisible();
       const hit = await background.evaluate(element => {
         const behind = element.getBoundingClientRect();
-        const menu = document.querySelector<HTMLElement>('.row-menu[open] > .menu-panel')!;
+        const menu = document.querySelector<HTMLElement>('.sidebar-row-context')!;
         const rect = menu.getBoundingClientRect();
-        const x = Math.min(behind.right, rect.right) - 2;
+        const x = Math.max(behind.left, rect.left) + 12;
         const y = Math.max(behind.top, rect.top) + 2;
         const style = getComputedStyle(menu);
         return {
@@ -47,14 +47,15 @@ test('folder and chat options are opaque, above their neighbors, and still invok
       await page.keyboard.press('Escape');
       await expect(page.getByRole('dialog')).toHaveCount(0);
     }
+    await expect(page.getByLabel(/^Options for/)).toHaveCount(0);
     await openOver(folder, chat, 'Rename folder');
     await openOver(chat, adjacentChat, 'Rename chat');
 
     // A narrow drawer must not clip menu actions or trap keyboard focus.
     await page.setViewportSize({ width: 390, height: 480 });
     await page.getByRole('button', { name: 'Expand sidebar', exact: true }).click();
-    await adjacentChat.click();
-    const panel = page.locator('.row-menu[open] > .menu-panel');
+    await adjacentChat.press('Shift+F10');
+    const panel = page.locator('.sidebar-row-context');
     await expect(panel.getByRole('button', { name: 'Delete chat' })).toBeInViewport({ ratio: 1 });
     const box = (await panel.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(8);
@@ -65,7 +66,7 @@ test('folder and chat options are opaque, above their neighbors, and still invok
     await page.keyboard.press('Escape');
     await expect(panel).toHaveCount(0);
     await expect(adjacentChat).toBeFocused();
-    await adjacentChat.press('Enter');
+    await adjacentChat.press('ContextMenu');
     await expect(panel).toBeVisible();
     await page.keyboard.press('Control+b');
     await expect(panel).toHaveCount(0);

@@ -21,7 +21,7 @@ test('deletes from the menu without confirmation and preserves folder contents',
     await page.goto(`${app.url}/#${app.token}`);
     const row = page.getByRole('button', { name: /^Delete this chat Finished/ });
     await expect(row).toBeVisible();
-    await page.getByLabel('Options for Delete this chat', { exact: true }).click();
+    await row.click({ button: 'right' });
     await page.getByRole('button', { name: 'Delete chat', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(row).toHaveCount(0);
@@ -29,7 +29,7 @@ test('deletes from the menu without confirmation and preserves folder contents',
     expect(app.agent.snapshot().state).toBeNull();
     expect(fixture.requests.filter(request => request.method === 'thread/delete')).toEqual([{ method: 'thread/delete', params: { threadId: remove } }]);
 
-    await page.getByLabel('Options for folder Projects', { exact: true }).click();
+    await page.getByRole('button', { name: 'Projects', exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: 'Delete folder', exact: true }).click();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     const sidebar = page.getByRole('navigation', { name: 'Sessions' });
@@ -71,7 +71,7 @@ test('archive hides the logical chat without changing either native version', as
     await page.goto(`${app.url}/#${app.token}`);
     const row = page.getByRole('button', { name: /^Hide this chat Finished/ });
     await expect(row).toBeVisible();
-    await page.getByLabel('Options for Hide this chat', { exact: true }).click();
+    await page.getByRole('button', { name: /^Hide this chat Finished/ }).click({ button: 'right' });
     await expect(page.getByRole('button', { name: 'Delete chat', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Archive chat', exact: true }).click();
     await expect(row).toHaveCount(0);

@@ -1,31 +1,54 @@
 type Direction = -1 | 1;
-type Step = { path: string; from: number; to: number };
-const limit = 100;
+type SessionVisit = { trail: string; position: number };
+const storageKey = 'canvas:session-visits';
 
-/** Canvas visits are local to this tab, not browser URLs or Codex history. */
+/** Mirror successful Canvas visits into same-document browser history. */
 export class SessionHistory {
+  private readonly trail: string;
   private visits: string[] = [];
   private position = -1;
 
+  constructor() {
+    this.trail = crypto.getRandomValues(new Uint32Array(4)).join('.');
+    try {
+      const entry = history.state?.canvasSessionVisit as SessionVisit | undefined;
+      const saved = JSON.parse(sessionStorage.getItem(storageKey) ?? 'null');
+      if (entry && saved?.trail === entry.trail && typeof saved.trail === 'string' &&
+          Array.isArray(saved.visits) && saved.visits.every((path: unknown) => typeof path === 'string') &&
+          Number.isSafeInteger(entry.position) && saved.visits[entry.position]) {
+        this.trail = saved.trail;
+        this.visits = saved.visits;
+        this.position = entry.position;
+      }
+    } catch { /* A private or storage-restricted tab can still navigate. */ }
+  }
+
+  get current() { return this.position; }
+
   visit(path: string) {
     if (this.visits[this.position] === path) return;
-    this.visits = [...this.visits.slice(0, this.position + 1), path].slice(-limit);
-    this.position = this.visits.length - 1;
+    const initial = this.position === -1;
+    this.visits.splice(++this.position, Infinity, path);
+    const state = { canvasSessionVisit: { trail: this.trail, position: this.position } };
+    if (initial) history.replaceState(state, '');
+    else history.pushState(state, '');
+    try { sessionStorage.setItem(storageKey, JSON.stringify({ trail: this.trail, visits: this.visits })); }
+    catch { /* Keep the live trail when storage is unavailable. */ }
   }
 
-  move(direction: Direction, available: (path: string) => boolean): Step | undefined {
-    const from = this.position;
+  index(state: { canvasSessionVisit?: SessionVisit } | null) {
+    const entry = state?.canvasSessionVisit;
+    if (entry?.trail === this.trail && this.visits[entry.position]) return entry.position;
+  }
+
+  path(position: number) { return this.visits[position]; }
+  select(position: number) { this.position = position; }
+
+  next(direction: Direction, available: (path: string) => boolean, from = this.position) {
     for (let to = from + direction; to >= 0 && to < this.visits.length; to += direction) {
       const path = this.visits[to];
-      if (path !== this.visits[from] && available(path)) {
-        this.position = to;
-        return { path, from, to };
-      }
+      if (path !== this.visits[this.position] && available(path)) return to;
     }
-  }
-
-  restore(step: Step) {
-    if (this.position === step.to && this.visits[step.to] === step.path) this.position = step.from;
   }
 }
 

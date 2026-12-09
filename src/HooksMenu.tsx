@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { Icon } from './Icon.tsx';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 
 type Props = {
@@ -59,7 +60,7 @@ export function HooksMenu({ sessionId, pending, loadHooks, changeHook }: Props) 
     panel.style.bottom = `${innerHeight - trigger.top + 5}px`;
     if (!saving) void refresh();
   }}>
-    <summary role="button">Hooks{count > 0 && <span className="hook-count" aria-label={`${count} need review`}>{count}</span>}</summary>
+    <summary role="button" title="Hooks" aria-label={count ? `Hooks, ${count} ${count === 1 ? 'needs' : 'need'} review` : 'Hooks'}><Icon name="hook" />{count > 0 && <span className="hook-count" aria-hidden="true">{count}</span>}</summary>
     <div className="hooks-popover" aria-label="Hooks">
       <header><strong>Hooks</strong><button type="button" aria-label="Close hooks" onClick={() => {
         if (details.current) { details.current.open = false; details.current.querySelector('summary')?.focus(); }

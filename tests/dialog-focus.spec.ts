@@ -30,7 +30,7 @@ test('opens text-entry dialogs with the input focused, without clicking it', asy
     await page.getByRole('button', { name: 'Rename current session', exact: true }).click();
     await typeInDialog('Rename chat', 'Name');
 
-    await page.getByLabel('Options for folder Example folder', { exact: true }).click();
+    await page.getByRole('button', { name: 'Example folder', exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: 'Rename', exact: true }).click();
     await typeInDialog('Rename folder', 'Folder name');
 

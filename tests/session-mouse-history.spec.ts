@@ -28,22 +28,24 @@ test('mouse side buttons traverse visited chats without losing drafts or leaving
     await prompt.fill('A draft stays here');
     await open('Beta');
     await open('Gamma');
-    await mouse('back'); await current('Beta');
+    await page.reload(); // Auto-updates also reload the same tab.
+    await current('Gamma');
+    await page.goBack(); await current('Beta'); // Browser-handled mouse buttons never send mousedown.
     await mouse('back'); await current('Alpha');
     await expect(prompt).toHaveValue('A draft stays here');
-    await mouse('forward'); await current('Beta');
+    await page.goForward(); await current('Beta');
     await open('Delta');
     await mouse('forward'); await current('Delta'); // Gamma is no longer ahead.
-    await page.getByLabel('Options for Beta', { exact: true }).click();
+    await row('Beta').click({ button: 'right' });
     await page.getByRole('button', { name: 'Archive chat', exact: true }).click();
     await expect(row('Beta')).toHaveCount(0);
     await current('Delta');
-    await mouse('back'); await current('Alpha'); // Skip archived Beta.
+    await page.goBack(); await current('Alpha'); // Skip archived Beta even through native history.
     await mouse('back'); await current('Alpha');
     await mouse('forward'); await current('Delta');
     await open('Gamma');
     await open('Alpha');
-    await page.getByLabel('Options for Gamma', { exact: true }).click();
+    await row('Gamma').click({ button: 'right' });
     await page.getByRole('button', { name: 'Delete chat', exact: true }).click();
     await expect(row('Gamma')).toHaveCount(0);
     await current('Alpha');

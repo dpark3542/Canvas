@@ -27,7 +27,11 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
   try {
     const sessionId = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
     await page.goto(`${app.url}/#${app.token}`);
-    await page.getByRole('button', { name: /^Hooks/ }).click();
+    const trigger = page.getByRole('button', { name: 'Hooks, 1 needs review', exact: true });
+    await expect(trigger.locator('svg')).toBeVisible();
+    await expect(trigger).toHaveText('1');
+    await trigger.focus();
+    await trigger.press('Enter');
     const panel = page.locator('.hooks-popover');
     const row = panel.getByRole('region', { name: 'Stop hook' });
     await expect(row.getByText('Needs review · Skipped')).toBeVisible();
@@ -46,6 +50,7 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     expect(writes).toHaveLength(0);
     await row.getByRole('button', { name: 'Trust', exact: true }).click();
     await expect(row.getByText('Trusted', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Hooks', exact: true })).toHaveText('');
     expect(writes[0]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.trusted_hash`, mergeStrategy: 'upsert', value: hash }], reloadUserConfig: true });
     await row.getByRole('button', { name: 'Remove', exact: true }).click();
     await expect(row).toHaveCount(0);
