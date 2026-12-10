@@ -97,3 +97,34 @@ test('archive hides the logical chat without changing either native version', as
     await fixture.close();
   }
 });
+
+test('deletes an edited chat and its hidden history from the sidebar', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    const original = seedHistory(fixture.codex, fixture.cwd, 2).path;
+    const keep = seedHistory(fixture.codex, fixture.cwd, 1).path;
+    const { thread: latest } = await fixture.codex.request<{ thread: { id: string } }>('thread/fork', { threadId: original });
+    await app.agent.rename(keep, 'Unrelated chat');
+    await app.agent.rename(latest.id, 'Edited chat');
+    await app.metadata.update(metadata => ({
+      ...metadata,
+      sessionVersions: { [original]: [original, latest.id] },
+    }));
+    await app.agent.open({ path: original });
+
+    await page.goto(`${app.url}/#${app.token}`);
+    const row = page.getByRole('button', { name: /^Edited chat Finished/ });
+    await expect(row).toBeVisible();
+    await row.click({ button: 'right' });
+    await page.getByRole('button', { name: 'Delete chat', exact: true }).click();
+    await expect(row).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /^Unrelated chat Finished/ })).toBeVisible();
+    await expect.poll(() => app.agent.snapshot().state).toBeNull();
+    const remaining = await fixture.codex.request<{ data: { id: string }[] }>('thread/list', { limit: 100 });
+    expect(remaining.data.map(thread => thread.id)).toEqual([keep]);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});

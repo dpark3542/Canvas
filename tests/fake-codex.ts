@@ -214,7 +214,13 @@ export class FakeCodex implements CodexRpc {
         const thread = this.requireThread(params); thread.archived = true; return {} as T;
       }
       case 'thread/delete': {
-        const thread = this.requireThread(params); this.threads.delete(thread.id); this.emit('thread/deleted', { threadId: thread.id }); return {} as T;
+        const thread = this.requireThread(params);
+        if ([...this.threads.values()].some(child => child.forkedFromId === thread.id)) {
+          throw new Error('Cannot delete thread: forked history still references it');
+        }
+        this.threads.delete(thread.id);
+        this.emit('thread/deleted', { threadId: thread.id });
+        return {} as T;
       }
       case 'thread/queue/add': {
         const thread = this.requireThread(params);

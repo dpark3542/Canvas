@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
-import { visibleMessages } from '../shared.ts';
+import { messageText, visibleMessages } from '../shared.ts';
 import { MetadataStore, Sessions } from '../server/sessions.ts';
 import { createFixture } from './fixture.ts';
 import { testPng as png } from './image.ts';
@@ -82,7 +82,66 @@ test('Codex adapter preserves images, annotations, steering, follow-ups, in-plac
   assert(receipt && receipt.completed > 0);
   await app.agent.markRead(original, receipt.completed);
   assert.equal(app.metadata.get().sessionActivity?.[original]?.read, receipt.completed);
+  const edited = app.agent.snapshot();
+  await app.agent.rewrite(edited.state!.sessionId, edited.history.revision, userPosition, 'edit the same message again');
+  await wait(() => !app.agent.view.transcript.busy);
+  const latest = app.metadata.get().sessionVersions?.[original]?.at(-1);
+  assert(latest && latest !== branch);
+  assert.deepEqual(app.metadata.get().sessionVersions?.[original], [original, branch, latest]);
+
   await app.agent.deleteChat(original);
   const deleted = fixture.requests.filter(request => request.method === 'thread/delete').map(request => (request.params as { threadId: string }).threadId);
-  assert.deepEqual(deleted, [original, branch]);
+  assert.deepEqual(deleted, [latest, branch, original]);
+  assert.deepEqual(await restoredSessions.list(), []);
+  const remaining = await fixture.codex.request<{ data: unknown[] }>('thread/list', { limit: 100 });
+  assert.deepEqual(remaining.data, []);
+});
+
+test('deletes a chat after editing B, continuing, editing A, and continuing again', { timeout: 10_000 }, async t => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+
+  await app.agent.open({ cwd: fixture.cwd });
+  const getMessages = () => visibleMessages(app.agent.view.transcript.messages);
+  const prompts = () => getMessages().filter(message => message.role === 'user').map(messageText);
+  async function settle() {
+    const deadline = Date.now() + 2_000;
+    while (app.agent.view.transcript.busy) {
+      assert(Date.now() < deadline, 'turn did not settle');
+      await new Promise(done => setTimeout(done, 10));
+    }
+  }
+  async function send(message: string) {
+    const { sessionId } = app.agent.view.state!;
+    await app.agent.command(sessionId, { type: 'prompt', message });
+    await settle();
+  }
+  async function edit(from: string, to: string) {
+    const snapshot = app.agent.snapshot();
+    const position = getMessages().findIndex(message => message.role === 'user' && messageText(message) === from);
+    assert(position >= 0);
+    await app.agent.rewrite(snapshot.state!.sessionId, snapshot.history.revision, position, to);
+    await settle();
+  }
+
+  await send('Message A');
+  await send('Message B');
+  const key = app.agent.view.state!.sessionFile!;
+  await edit('Message B', 'Edited B');
+  await send('After B');
+  assert.deepEqual(prompts(), ['Message A', 'Edited B', 'After B']);
+  await edit('Message A', 'Edited A');
+  await send('After A');
+  assert.deepEqual(prompts(), ['Edited A', 'After A']);
+  assert.equal(app.agent.view.state!.sessionFile, key);
+  const chain = app.metadata.get().sessionVersions?.[key];
+  assert.equal(chain?.length, 3);
+
+  await app.agent.deleteChat(key);
+  const deleted = fixture.requests.filter(request => request.method === 'thread/delete').map(request => (request.params as { threadId: string }).threadId);
+  assert.deepEqual(deleted, chain!.toReversed());
+  const remaining = await fixture.codex.request<{ data: unknown[] }>('thread/list', { limit: 100 });
+  assert.deepEqual(remaining.data, []);
+  assert.equal(app.agent.snapshot().state, null);
 });

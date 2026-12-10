@@ -1379,10 +1379,10 @@ export class Agent {
       if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active')) {
         throw new Conflict('Stop the chat, clear queued prompts, and pause any active goal before deleting it.');
       }
-      // The user's explicit permanent delete applies to the entire chat.
-      // Keep the current version until previous versions have been removed.
+      // An edit forks the prior revision. Codex won't delete a thread while a
+      // fork still references it, so delete this chat's revisions newest first.
       const versions = new Set(this.sessions.versions(path));
-      for (const version of versions) {
+      for (const version of [...versions].reverse()) {
         try { await this.codex.request('thread/delete', { threadId: version }); }
         catch (error) {
           if (version === id || !(error instanceof Error) || !/unknown|not found|no rollout|does not exist/i.test(error.message)) throw error;
