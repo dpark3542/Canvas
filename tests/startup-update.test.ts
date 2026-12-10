@@ -1,7 +1,8 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
 // @ts-expect-error Runtime JavaScript launcher, not bundled into Canvas.
 import { startUpdateSupervisor } from '../scripts/update-supervisor.mjs';
@@ -15,7 +16,10 @@ const source = `
     catch { return true; }
   })();
   const server = createServer(async (req, res) => {
-    if (req.url === '/api/bootstrap') {
+    if (req.url === '/api/connect') {
+      res.setHeader('Set-Cookie', 'canvas_' + port + '=' + process.env.CANVAS_LAUNCH_TOKEN + '; HttpOnly; Path=/');
+      res.end('{}');
+    } else if (req.url === '/api/bootstrap') {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ metadata: {}, build: BUILD }));
     } else if (req.url === '/api/update/drain') {
@@ -31,7 +35,7 @@ const source = `
   server.listen(port, '127.0.0.1');
 `;
 
-async function setup(t: TestContext, candidate = source.replace('BUILD', '2')) {
+async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), options: { defer?: boolean; invalidLauncher?: boolean } = {}) {
   await mkdir(resolve('.cache'), { recursive: true });
   const root = await mkdtemp(resolve('.cache/startup-git-'));
   const remote = join(root, 'remote'), checkout = join(root, 'checkout');
@@ -44,6 +48,11 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2')) {
   git(checkout, 'config', 'user.name', 'Canvas test');
   git(checkout, 'config', 'user.email', 'fixture@example.invalid');
   await mkdir(join(checkout, 'server'));
+  await mkdir(join(checkout, 'scripts'));
+  const workerFile = 'scripts/update-supervisor.mjs';
+  const worker = await readFile(workerFile, 'utf8');
+  await writeFile(join(checkout, workerFile), worker);
+  await writeFile(join(checkout, 'scripts/shutdown-hook.mjs'), await readFile('scripts/shutdown-hook.mjs'));
   await writeFile(join(checkout, '.gitignore'), '.cache/\nnode_modules/\n');
   await writeFile(join(checkout, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', type: 'module', scripts: { build: 'node --check server/index.ts' } }));
   await writeFile(join(checkout, 'package-lock.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'fixture', version: '1.0.0' } } }));
@@ -52,16 +61,29 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2')) {
   git(checkout, 'add', '.');
   git(checkout, 'commit', '-m', 'Local copy');
   const local = git(checkout, 'rev-parse', 'HEAD');
+  git(checkout, 'push', 'origin', 'main');
   await writeFile(file, candidate);
+  const updatedWorker = worker.replace('({ phase, revision,', '({ launcherBuild: 2, phase, revision,');
+  assert.notEqual(updatedWorker, worker);
+  await writeFile(join(checkout, workerFile), options.invalidLauncher ? 'export const updateHandoffVersion = 99;' : updatedWorker);
   git(checkout, 'commit', '-am', 'New build');
   const latest = git(checkout, 'rev-parse', 'HEAD');
-  git(checkout, 'push', 'origin', 'main');
+  const publish = (head = latest) => git(checkout, 'push', 'origin', head + ':refs/heads/main');
+  if (!options.defer) publish();
+  let following: string | undefined;
+  if (options.defer) {
+    await writeFile(file, source.replace('BUILD', '3'));
+    await writeFile(join(checkout, workerFile), updatedWorker.replace('launcherBuild: 2', 'launcherBuild: 3'));
+    git(checkout, 'commit', '-am', 'Following build');
+    following = git(checkout, 'rev-parse', 'HEAD');
+  }
   git(checkout, 'reset', '--hard', local);
   const logs: string[] = [];
+  const start = () => startUpdateSupervisor(checkout, { port: 0, interval: 0, log: (line: string) => logs.push(line) });
   return {
-    checkout, local, latest, logs, git: (...args: string[]) => git(checkout, ...args),
+    checkout, local, latest, following, logs, publish, start, git: (...args: string[]) => git(checkout, ...args),
     async launch() {
-      const instance = await startUpdateSupervisor(checkout, { port: 0, log: (line: string) => logs.push(line) });
+      const instance = await start();
       try {
         const response = await fetch(instance.url + '/api/bootstrap');
         assert.equal(response.status, 200);
@@ -105,4 +127,59 @@ test('a candidate that cannot launch falls back without moving main', { skip: !p
   assert.equal(await fixture.launch(), 1);
   assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
   assert(fixture.logs.includes('Canvas restored the previous version.'));
+});
+
+test('live updates repeatedly replace the launcher and app without changing the URL or browser cookie', { skip: !process.env.npm_execpath, timeout: 35_000 }, async t => {
+  const fixture = await setup(t, undefined, { defer: true });
+  const instance = await fixture.start();
+  try {
+    const origin = instance.url;
+    const connected = await fetch(origin + '/api/connect');
+    const cookie = connected.headers.get('set-cookie')!.split(';', 1)[0];
+    assert(cookie.endsWith(instance.token));
+    const id = randomUUID();
+    const status = async (locked?: string) => {
+      const response = await fetch(origin + '/api/update/status', {
+        method: 'POST',
+        headers: { Cookie: cookie, Origin: origin, 'X-Canvas-Request': '1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ id, blocked: false, locked }),
+      });
+      assert.equal(response.status, 200);
+      return await response.json();
+    };
+    let before = await status();
+    assert.equal(before.phase, 'idle');
+    assert.equal(before.launcherBuild, undefined);
+    for (const [build, head] of [[2, fixture.latest], [3, fixture.following]] as const) {
+      assert(head);
+      fixture.publish(head);
+      const checking = instance.check();
+      let current = before;
+      const until = Date.now() + 10_000;
+      while (current.phase !== 'prepare') {
+        assert(Date.now() < until, fixture.logs.join('\n'));
+        await new Promise(resolve => setTimeout(resolve, 50));
+        current = await status();
+      }
+      await status(current.generation);
+      await checking;
+      const after = await status(); // Same URL and cookie, but new launcher code.
+      assert.equal(after.phase, 'ready');
+      assert.equal(after.launcherBuild, build);
+      assert.notEqual(after.revision, before.revision);
+      const response = await fetch(origin + '/api/bootstrap', { headers: { Cookie: cookie } });
+      assert.equal((await response.json()).build, build);
+      assert.equal(fixture.git('rev-parse', 'HEAD'), head);
+      before = after;
+    }
+  } finally { await instance.close(); }
+  assert.equal(fixture.git('worktree', 'list').split('\n').length, 1);
+  assert.equal(fixture.git('for-each-ref', 'refs/canvas-updater/'), '');
+});
+
+test('a candidate with an incompatible launcher leaves the current version running', { skip: !process.env.npm_execpath, timeout: 30_000 }, async t => {
+  const fixture = await setup(t, undefined, { invalidLauncher: true });
+  assert.equal(await fixture.launch(), 1);
+  assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
+  assert(fixture.logs.some(line => line.includes('does not support launcher handoff')));
 });

@@ -1,6 +1,5 @@
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { shutdownHookConfig } from "./shutdown-hook.mjs";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
@@ -14,7 +13,7 @@ export async function launchCanvas({ dev }) {
   if (!/^\d+$/.test(portText ?? "") || Number(portText) > 65535) throw new Error("Canvas port must be between 0 and 65535.");
   const { startUpdateSupervisor } = await import("./update-supervisor.mjs");
   const supervisor = await startUpdateSupervisor(projectRoot, {
-    port: Number(portText), skipUnsupported: true, dev, shutdownHookConfig: shutdownHookConfig(), onShutdown: () => void stop(),
+    port: Number(portText), skipUnsupported: true, dev, manageShutdownHooks: true, onShutdown: () => void stop(),
   });
 
   let stopping = false;

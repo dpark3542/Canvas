@@ -4,8 +4,9 @@ import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { runShutdownHook } from './shutdown-hook.mjs';
+import { runShutdownHook, shutdownHookConfig as defaultShutdownHookConfig } from './shutdown-hook.mjs';
 
 const exec = promisify(execFile);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -47,18 +48,76 @@ async function body(req) {
   return value;
 }
 
-export async function startUpdateSupervisor(projectRoot, { port = 5173, interval = 180_000, log = console.log, skipUnsupported = false, dev = true, shutdownHook, shutdownHookConfig, onShutdown } = {}) {
+// The host keeps the browser's port and credentials. The replaceable worker
+// owns the app process, request handling, update policy, and shutdown hooks.
+export const updateHandoffVersion = 1;
+
+export async function startUpdateSupervisor(projectRoot, options = {}) {
+  const { port = 5173, onShutdown } = options;
   const stopping = new AbortController();
-  const auth = randomBytes(32).toString('hex');
-  const secret = randomBytes(32).toString('hex');
+  const reservation = createServer();
+  const childPort = await listen(reservation, 0);
+  await new Promise(resolve => reservation.close(resolve));
+  let active, polling, timer, launching = true;
+  const server = createServer((req, res) => {
+    if (launching || !active) return write(res, 503, { error: 'Canvas is starting.' });
+    void active.handle(req, res).catch(() => {
+      if (!res.headersSent) write(res, 500, { error: 'Update supervisor error.' });
+      else res.destroy();
+    });
+  });
+  const publicPort = await listen(server, port);
+  const host = {
+    publicPort, childPort, signal: stopping.signal, tabs: new Map(),
+    auth: randomBytes(32).toString('hex'), secret: randomBytes(32).toString('hex'),
+    adopt(worker) { active = worker; },
+  };
+  function check(startup = false) {
+    if (polling || !active || active.didAutoStop() || host.signal.aborted) return polling;
+    polling = active.check(startup).finally(() => {
+      polling = undefined;
+      if (active?.didAutoStop()) onShutdown?.();
+    });
+    return polling;
+  }
+  async function close() {
+    stopping.abort();
+    clearInterval(timer);
+    try {
+      await polling;
+      await active?.close();
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+  }
+  try {
+    active = await createUpdateWorker(projectRoot, options, host);
+    if (!active) { await close(); return; }
+    await active.start();
+    await check(true);
+    await active.verify();
+    launching = false;
+    timer = setInterval(check, 2400);
+    return { url: 'http://127.0.0.1:' + publicPort, token: host.auth, check, close };
+  } catch (error) {
+    await close().catch(() => {});
+    throw error;
+  }
+}
+
+export async function createUpdateWorker(projectRoot, settings, host, candidate) {
+  const { interval = 180_000, log = console.log, skipUnsupported = false, dev = true, shutdownHook, manageShutdownHooks } = settings;
+  const shutdownHookConfig = settings.shutdownHookConfig ?? (manageShutdownHooks ? defaultShutdownHookConfig() : undefined);
+  const { publicPort, childPort, auth, secret, signal, tabs } = host;
   const tracking = 'refs/canvas-updater/' + randomUUID();
   const options = { cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 };
   const runGit = async (timeout, ...args) => (await exec('git', args, {
     ...options, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
   })).stdout.trim();
   const git = (...args) => runGit(45_000, ...args);
-  let origin, startHead;
-  if (dev) try {
+  let origin = candidate?.origin, startHead = candidate?.head;
+  if (dev && !candidate) try {
     origin = await git('remote', 'get-url', 'origin');
     startHead = await git('rev-parse', 'HEAD');
     if (!hash.test(startHead) || await git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('Unsupported checkout.');
@@ -67,17 +126,13 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     if (!shutdownHook && !shutdownHookConfig && skipUnsupported) return;
     if (!shutdownHook && !shutdownHookConfig) throw new Error('Canvas auto-update runs only from a local main checkout with an origin remote.', { cause: error });
   }
-  const reservation = createServer();
-  const childPort = await listen(reservation, 0);
-  await new Promise(resolve => reservation.close(resolve));
-  const backend = `http://127.0.0.1:${childPort}`;
-  const cookie = `canvas_${childPort}=${auth}`;
+  const backend = 'http://127.0.0.1:' + childPort;
+  const cookie = 'canvas_' + childPort + '=' + auth;
   const roots = new Set();
-  const tabs = new Map();
-  let revision = randomUUID(), phase = 'idle', generation;
-  let working = { root: projectRoot, head: startHead }, child, publicPort, timer, polling;
+  let revision = randomUUID(), phase = candidate ? 'ready' : 'idle', generation;
+  const working = candidate?.stage ?? { root: projectRoot, head: startHead };
+  let child;
   let refused, staged, reportedCheckout = false;
-  let launching = true;
   let reviewed, autoStopped = false, preparingShutdown = false;
 
   function trusted(req) {
@@ -98,7 +153,6 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   const snapshot = () => ({ phase, revision, ...(generation ? { generation } : {}), ...(preparingShutdown ? { shutdown: true } : {}) });
   async function handle(req, res) {
     if (!trusted(req)) return write(res, 403, { error: 'Untrusted browser request.' });
-    if (launching) return write(res, 503, { error: 'Canvas is starting.' });
     let pathname;
     try { pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname); }
     catch { return write(res, 400, { error: 'Invalid request.' }); }
@@ -134,7 +188,6 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     req.pipe(remote);
   }
 
-  const server = createServer((req, res) => { void handle(req, res).catch(() => { if (!res.headersSent) write(res, 500, { error: 'Update supervisor error.' }); else res.destroy(); }); });
   async function drain(action, workVersion, hookPath) {
     return fetch(backend + privatePath, {
       method: 'POST', signal: AbortSignal.timeout(4_000),
@@ -161,7 +214,7 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   async function ready(processChild) {
     const check = async () => {
       const deadline = Date.now() + 30_000;
-      while (Date.now() < deadline && !stopping.signal.aborted && processChild.processChild.exitCode === null && processChild.processChild.signalCode === null) {
+      while (Date.now() < deadline && !signal.aborted && processChild.processChild.exitCode === null && processChild.processChild.signalCode === null) {
         try {
           const response = await fetch(backend + '/api/bootstrap', { headers: { Cookie: cookie }, signal: AbortSignal.timeout(1000) });
           if (response.ok && (await response.json()).metadata) return;
@@ -212,24 +265,24 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     await git('worktree', 'add', '--detach', root, head);
     roots.add(candidate);
     try {
-      const runtime = { ...options, cwd: root, signal: stopping.signal, timeout: 180_000 };
+      const runtime = { ...options, cwd: root, signal, timeout: 180_000 };
       await exec(process.execPath, [process.env.npm_execpath, 'ci', '--prefer-offline', '--no-audit', '--no-fund'], runtime);
       await exec(process.execPath, [process.env.npm_execpath, 'run', 'build'], runtime);
       return candidate;
     } catch (error) { await removeStage(candidate); throw error; }
   }
   async function performUpdate(candidate) {
-    if (stopping.signal.aborted) return false;
+    if (signal.aborted) return false;
     prune();
     if ([...tabs.values()].some(tab => tab.blocked) || !(await drain('check')).ok || !(await cleanAt(working.head))) return false;
     const previous = working;
     phase = 'prepare'; generation = randomUUID();
-    let locked = false, restarted = false;
+    let locked = false, restarted = false, next;
     try {
       const until = Date.now() + 6500;
       for (;;) {
         prune();
-        if ([...tabs.values()].some(tab => tab.blocked) || stopping.signal.aborted || Date.now() > until) return false;
+        if ([...tabs.values()].some(tab => tab.blocked) || signal.aborted || Date.now() > until) return false;
         if ([...tabs.values()].every(tab => tab.locked === generation)) break;
         await delay(100);
       }
@@ -237,26 +290,37 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
       // The set may have changed during Git I/O or the HTTP lock request.
       if ([...tabs.values()].some(tab => tab.blocked || tab.locked !== generation)) return false;
       locked = (await drain('lock')).ok;
-      if (!locked || [...tabs.values()].some(tab => tab.blocked || tab.locked !== generation) || stopping.signal.aborted) return false;
+      if (!locked || [...tabs.values()].some(tab => tab.blocked || tab.locked !== generation) || signal.aborted) return false;
+      const candidateModule = await import(pathToFileURL(join(candidate.root, 'scripts/update-supervisor.mjs')).href);
+      if (candidateModule.updateHandoffVersion !== updateHandoffVersion || typeof candidateModule.createUpdateWorker !== 'function') {
+        throw new Error('The candidate does not support launcher handoff.');
+      }
+      next = await candidateModule.createUpdateWorker(projectRoot, settings, host, { origin, head: candidate.head, stage: candidate });
+      if (!next || !['start', 'verify', 'handle', 'check', 'didAutoStop', 'claim', 'close'].every(method => typeof next[method] === 'function')) {
+        throw new Error('Invalid candidate launcher.');
+      }
+      if ([...tabs.values()].some(tab => tab.blocked || tab.locked !== generation) || signal.aborted) return false;
       phase = 'updating';
       if (!(await stopChild(child, true))) return false;
       child = undefined; restarted = true;
       reviewed = undefined;
-      if (stopping.signal.aborted) return false;
-      child = spawnApp(candidate.root);
-      await ready(child);
+      if (signal.aborted) return false;
+      await next.start();
       if (!(await cleanAt(previous.head))) throw new Error('Checkout changed during the update.');
       await git('merge', '--ff-only', '--no-edit', candidate.head);
-      working = candidate; staged = undefined;
-      revision = randomUUID(); phase = 'ready';
+      next.claim();
+      roots.delete(candidate);
+      staged = undefined;
+      host.adopt(next);
+      next = undefined;
       log(`Canvas updated to ${candidate.head.slice(0, 8)}.`);
-      void removeStage(previous);
+      await cleanup();
       return true;
     } catch (error) {
       refused = candidate.head;
       log(`Canvas update skipped: ${String(error.message).split('\n')[0]}`);
-      if (restarted && !stopping.signal.aborted) {
-        await stopChild(child);
+      if (restarted && !signal.aborted) {
+        if (next) { await next.close(); next = undefined; }
         child = spawnApp(previous.root);
         await ready(child);
         revision = randomUUID(); phase = 'ready';
@@ -264,6 +328,7 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
       }
       return false;
     } finally {
+      if (next && typeof next.close === 'function') await next.close();
       if (locked && !restarted) await drain('unlock').catch(() => {});
       if (phase !== 'ready') phase = 'idle';
       generation = undefined;
@@ -273,12 +338,12 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     const browserBlocked = () => { prune(); return [...tabs.values()].some(tab => tab.blocked || tab.shutdownBlocked); };
     if (!hookPath || !Number.isSafeInteger(workVersion) || workVersion < 1 ||
         (reviewed?.path === hookPath && workVersion <= reviewed.version) ||
-        browserBlocked() || !(await drain('check', workVersion, hookPath)).ok || stopping.signal.aborted) return;
-    if (!(await runShutdownHook(hookPath, projectRoot, stopping.signal))) {
+        browserBlocked() || !(await drain('check', workVersion, hookPath)).ok || signal.aborted) return;
+    if (!(await runShutdownHook(hookPath, projectRoot, signal))) {
       reviewed = { path: hookPath, version: workVersion };
       return;
     }
-    if (browserBlocked() || !(await drain('check', workVersion, hookPath)).ok || stopping.signal.aborted) return;
+    if (browserBlocked() || !(await drain('check', workVersion, hookPath)).ok || signal.aborted) return;
 
     phase = 'prepare'; preparingShutdown = true; generation = randomUUID();
     let locked = false;
@@ -286,12 +351,12 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
       const until = Date.now() + 6500;
       const browserReady = () => [...tabs.values()].every(tab => !tab.blocked && !tab.shutdownBlocked && tab.locked === generation);
       for (;;) {
-        if (browserBlocked() || stopping.signal.aborted || Date.now() > until) return;
+        if (browserBlocked() || signal.aborted || Date.now() > until) return;
         if (browserReady()) break;
         await delay(100);
       }
       locked = (await drain('lock', workVersion, hookPath)).ok;
-      if (!locked || !browserReady() || stopping.signal.aborted) return;
+      if (!locked || !browserReady() || signal.aborted) return;
       phase = 'stopping';
       if (!(await stopChild(child, true, workVersion, hookPath))) return;
       child = undefined;
@@ -305,14 +370,14 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     }
   }
 
-  let lastFetch = 0;
+  let lastFetch = candidate ? Date.now() : 0;
   async function tick(startup = false) {
-    if (stopping.signal.aborted) return;
+    if (signal.aborted) return;
     const status = await drain('status');
     if (!status.ok) return;
     const { enabled, workVersion, hookPath } = await status.json();
     await considerShutdown(workVersion, shutdownHookConfig ? hookPath : shutdownHook);
-    if (autoStopped || stopping.signal.aborted || !origin) return;
+    if (autoStopped || signal.aborted || !origin) return;
     if (enabled !== true) {
       await removeStage(staged); staged = undefined;
       lastFetch = 0;
@@ -348,42 +413,23 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     }
   }
 
-  try {
-    publicPort = await listen(server, port);
-    child = spawnApp(projectRoot);
-    await ready(child);
-    // Use the private backend for the saved toggle and normal drain/rollback
-    // checks, but don't admit browser work before the startup check finishes.
-    if (origin) {
-      await tick(true).catch(reportSkippedUpdate);
-      await ready(child);
-    }
-    launching = false;
-  } catch (error) {
-    await stopChild(child).catch(() => {});
-    server.close();
+  async function cleanup() {
     await Promise.all([...roots].map(removeStage));
     if (origin) await git('update-ref', '-d', tracking).catch(() => {});
-    throw error;
   }
-  const url = `http://127.0.0.1:${publicPort}`;
-  function reportSkippedUpdate(error) {
-    if (!stopping.signal.aborted) log(`Canvas update skipped: ${String(error.message).split('\n')[0]}`);
-  }
-  function check() {
-    if (polling || autoStopped || stopping.signal.aborted) return polling;
-    polling = tick().catch(reportSkippedUpdate)
-      .finally(() => { polling = undefined; if (autoStopped) onShutdown?.(); });
-    return polling;
-  }
-  timer = setInterval(check, 2400);
-  return { url, token: auth, check, async close() {
-    stopping.abort(); clearInterval(timer);
-    await polling;
-    await stopChild(child);
-    server.closeAllConnections();
-    await new Promise(resolve => server.close(resolve));
-    await Promise.all([...roots].map(removeStage));
-    if (origin) await git('update-ref', '-d', tracking).catch(() => {});
-  } };
+  return {
+    handle,
+    async start() { child = spawnApp(working.root); await ready(child); },
+    verify: () => ready(child),
+    check: startup => tick(startup).catch(error => {
+      if (!signal.aborted) log(`Canvas update skipped: ${String(error.message).split('\n')[0]}`);
+    }),
+    didAutoStop: () => autoStopped,
+    claim: () => { if (candidate) roots.add(candidate.stage); },
+    async close() {
+      await stopChild(child).catch(() => {});
+      child = undefined;
+      await cleanup();
+    },
+  };
 }
