@@ -15,7 +15,7 @@ import { openWorkspaceVideo, videoRange } from './videos.ts';
 import { pipeline } from 'node:stream/promises';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 import { listHooks, setHookState } from './hooks.ts';
-import { NOTE_LIMIT } from './context-worker.ts';
+import { NOTE_LIMIT } from '../note-format.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
 function dirnameOf(url: string) { return fileURLToPath(new URL('.', url)); }

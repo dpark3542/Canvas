@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Markdown } from './Conversation.tsx';
 import { Icon } from './Icon.tsx';
+import { NOTE_LIMIT, normalizePolishedNote } from '../note-format.ts';
 
 const legacyKey = (sessionId: string) => `canvas.notes.${sessionId}`;
 const notesKey = (sessionId: string) => `canvas.notes.list.${sessionId}`;
@@ -8,7 +9,6 @@ const draftPrefix = 'canvas.notes.draft.';
 const draftKey = (sessionId: string) => draftPrefix + sessionId;
 const editPrefix = 'canvas.notes.edit.';
 const editKey = (sessionId: string) => editPrefix + sessionId;
-const polishLimit = 16_000;
 type Note = { id: string; text: string; original?: string };
 type NoteEdit = { id: string; previous: string; text: string };
 type NoteState = { notes: Note[]; draft: string };
@@ -18,8 +18,12 @@ function readStoredNotes(sessionId: string): Note[] | undefined {
     const raw = localStorage.getItem(notesKey(sessionId));
     if (raw) {
       const stored: unknown = JSON.parse(raw);
-      if (Array.isArray(stored)) return stored.filter(note => note && typeof note.id === 'string' && typeof note.text === 'string'
-        && (note.original === undefined || typeof note.original === 'string'));
+      if (Array.isArray(stored)) return stored.filter((note): note is Note => note && typeof note.id === 'string' && typeof note.text === 'string'
+        && (note.original === undefined || typeof note.original === 'string')).map(note => {
+          if (note.original === undefined) return note;
+          const text = normalizePolishedNote(note.text, note.original) ?? note.original;
+          return text === note.original ? { id: note.id, text } : { ...note, text };
+        });
     }
     const legacy = localStorage.getItem(legacyKey(sessionId));
     return legacy?.trim() ? [{ id: 'legacy', text: legacy }] : [];
@@ -127,7 +131,7 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
   }
 
   async function polish(note: Note) {
-    if (note.text.length > polishLimit) {
+    if (note.text.length > NOTE_LIMIT) {
       setStatuses(previous => ({ ...previous, [note.id]: 'too-long' }));
       return;
     }
@@ -142,8 +146,8 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
         body: JSON.stringify({ text: note.text }),
       });
       if (!response.ok) throw new Error('Formatting failed.');
-      const result: unknown = (await response.json()).text;
-      if (typeof result !== 'string' || !result.trim() || result.length > polishLimit) throw new Error('Invalid formatting result.');
+      const result = normalizePolishedNote(await response.json(), note.text);
+      if (result === undefined) throw new Error('Invalid formatting result.');
       if (active.current.get(note.id) !== controller) return;
       if (result !== note.text) saveNotes(previous => previous.map(current =>
         current.id === note.id && current.text === note.text ? { ...current, text: result, original: current.text } : current));

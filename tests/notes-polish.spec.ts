@@ -146,3 +146,35 @@ test('deleting a note during polish does not restore it', async ({ page }) => {
     expect(await page.evaluate(id => localStorage.getItem(`canvas.notes.list.${id}`), first)).toBe('[]');
   });
 });
+
+test('auto-polish saves note text rather than a nested JSON envelope or literal newline', async ({ page }) => {
+  await withNotes(page, async (app, fixture, first) => {
+    await setPolish(page, true);
+    await expect.poll(() => app.metadata.get().notePolishEnabled).toBe(true);
+    const original = '- one thought\n- another thought';
+    const expected = '- One thought.\n- Another thought.';
+    fixture.codex.backgroundTransform = () => ({ text: JSON.stringify({ notes: expected.replace('\n', '\\n') }) });
+    await note(page).fill(original);
+    await submit(page);
+    await expect(undo(page)).toBeVisible();
+    await expect(saved(page).locator('.private-note-text li')).toHaveText(['One thought.', 'Another thought.']);
+    await expect.poll(() => page.evaluate(id => JSON.parse(localStorage.getItem('canvas.notes.list.' + id) ?? '[]')[0]?.text, first)).toBe(expected);
+    await undo(page).click();
+    await expect(saved(page).locator('.private-note-text li')).toHaveText(['one thought', 'another thought']);
+  });
+});
+
+test('reopens previously polished wrapper text without rewriting manually entered JSON', async ({ page }) => {
+  await withNotes(page, async (_app, _fixture, first) => {
+    await page.evaluate(id => localStorage.setItem('canvas.notes.list.' + id, JSON.stringify([
+      { id: 'bad-wrapper', text: '{"notes":"- First.\\n- Second."}', original: '- first\n- second' },
+      { id: 'malformed-wrapper', text: '{“notes”:“My other note”.}', original: 'my other note' },
+      { id: 'manual', text: '{"notes":"Example payload"}' },
+    ])), first);
+    await page.reload();
+    await page.getByRole('button', { name: 'Open conversation details' }).click();
+    await expect(saved(page).locator('.private-note-text li')).toHaveText(['First.', 'Second.']);
+    await expect(saved(page).locator('.private-note-text').nth(1)).toHaveText('my other note');
+    await expect(saved(page).locator('.private-note-text').nth(2)).toContainText('{"notes":"Example payload"}');
+  });
+});
