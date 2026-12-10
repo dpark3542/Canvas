@@ -4,7 +4,6 @@ import { once } from 'node:events';
 import { request } from 'node:http';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import type { ToolApproval } from '../approvals.ts';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
@@ -111,12 +110,6 @@ test('drain waits across a detached turn, queued work and an active goal', async
   assert.equal((await command(second, { type: 'goal', action: 'set', objective: 'Stay active for this test' })).status, 200);
   assert.equal((await control('check')).status, 409);
   assert.equal((await command(second, { type: 'goal', action: 'pause' })).status, 200);
-  let approval: ToolApproval | undefined = {
-    id: 'approval', threadId: second, itemId: 'command', kind: 'command', canAllow: true,
-  };
-  Object.assign(fixture.codex, { getApprovals: (id: string) => approval?.threadId === id ? [approval] : [] });
-  assert.equal((await control('lock')).status, 409);
-  approval = undefined;
   assert.equal((await control('lock')).status, 200);
 });
 

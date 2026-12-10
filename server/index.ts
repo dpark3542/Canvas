@@ -4,7 +4,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CanvasCommand } from '../shared.ts';
+import type { CanvasCommand, NewChatSettings } from '../shared.ts';
 import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict } from './agent.ts';
 import { CodexAppServer, type CodexRpc } from './codex.ts';
@@ -119,29 +119,19 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const sessions = new Sessions(cwd, metadata, codex);
   const clients = new Set<ServerResponse>();
   const noteRequests = new Set<AbortController>();
-  const approvalsFor = (key?: string) => {
-    const native = agent.approvalThreadId(key);
-    return native ? (codex.getApprovals?.(native) ?? []).map(approval => ({ ...approval, threadId: key! })) : [];
-  };
   let workVersion = 0;
   const publish = (event: string, value: unknown) => {
     if (event === 'runs' && Array.isArray(value) && value.length) ++workVersion;
     if (event === 'sessions-changed') { sessions.invalidate(); queueMicrotask(() => sessions.discoverInBackground()); }
-    const approvalRecord = event === 'snapshot' ? `event: approvals\ndata: ${JSON.stringify(approvalsFor((value as ReturnType<Agent['snapshot']>).state?.sessionId))}\n\n` : '';
-    const record = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n${approvalRecord}`;
+    const record = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`;
     for (const res of clients) {
       // A suspended tab must not hold up Codex or buffer unbounded transcript data.
       if (res.writableEnded || res.destroyed) { clients.delete(res); continue; }
       if (res.writableLength > 4 * 1024 * 1024) { clients.delete(res); res.destroy(); }
       else res.write(record);
     }
-    if (!clients.size && event !== 'approvals') codex.denyApprovals?.();
   };
   const agent = new Agent(sessions, codex, publish, { attachmentsDir: resolve(dataDir, 'attachments') });
-  const stopApprovalUpdates = codex.onApprovals?.(() => {
-    if (!clients.size) codex.denyApprovals?.();
-    else publish('approvals', approvalsFor(agent.view.state?.sessionId));
-  });
   await codex.start();
   sessions.watch(items => publish('sessions', items));
   sessions.discoverInBackground();
@@ -261,19 +251,19 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           } finally { await video.handle.close().catch(() => {}); }
         }
         if (path === '/api/hooks' && req.method === 'GET') {
-          const threadId = agent.approvalThreadId(agent.view.state?.sessionFile);
+          const threadId = agent.activeNativeThreadId(agent.view.state?.sessionFile);
           return json(res, 200, await listHooks(codex, threadId ? { threadId } : { cwds: [agent.view.cwd || cwd] }));
         }
+        if (path === '/api/new-chat-options' && req.method === 'GET') return json(res, 200, await agent.newChatOptions());
         if (path === '/api/capabilities' && req.method === 'GET') return json(res, 200, await listCapabilities(codex, agent.view.cwd || cwd));
         if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }
         if (path === '/api/events' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
           res.write(`event: snapshot\ndata: ${JSON.stringify(agent.snapshot())}\n\n`);
           res.write(`event: sessions\ndata: ${JSON.stringify(sessions.cached())}\n\n`);
-          res.write(`event: approvals\ndata: ${JSON.stringify(approvalsFor(agent.view.state?.sessionId))}\n\n`);
           clients.add(res);
           const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15_000);
-          res.on('close', () => { clearInterval(heartbeat); clients.delete(res); if (!clients.size) codex.denyApprovals?.(); });
+          res.on('close', () => { clearInterval(heartbeat); clients.delete(res); });
           return;
         }
         if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
@@ -287,29 +277,32 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         }
         const input = await body(req, path === '/api/command' ? PROMPT_REQUEST_BYTES : path === '/api/notes/polish' ? 100_000 : undefined);
         switch (path) {
-          case '/api/new': return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory') }));
+          case '/api/new': {
+            const settings: NewChatSettings = {};
+            if (input.model !== undefined) {
+              if (!input.model || typeof input.model !== 'object') throw new Error('Invalid model.');
+              const model = input.model as Record<string, unknown>;
+              settings.model = { id: text(model.id, 'model id'), provider: text(model.provider, 'model provider') };
+            }
+            if (input.thinkingLevel !== undefined) {
+              const command = controlCommand({ type: 'set_thinking_level', level: input.thinkingLevel });
+              if (command.type === 'set_thinking_level') settings.thinkingLevel = command.level;
+            }
+            return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory'), settings }));
+          }
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'conversation id') }));
           case '/api/history': return json(res, 200, await agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
           case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id'), text(input.submissionId, 'submission id')));
           case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement')));
           case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'conversation id'), input.completed as number));
-          case '/api/approval': {
-            const threadId = text(input.threadId, 'conversation id'), id = text(input.id, 'approval id');
-            if (input.decision !== 'allow' && input.decision !== 'deny') throw new Error('Invalid approval decision.');
-            const native = agent.approvalThreadId(threadId);
-            if (!clients.size || !native || !codex.answerApproval?.(native, id, input.decision)) {
-              throw new Conflict('This tool approval is no longer available in the active chat.');
-            }
-            return json(res, 200, {});
-          }
           case '/api/hooks': {
             const key = text(input.key, 'hook key'), hash = text(input.hash, 'hook version');
             const action = input.action;
             if (action !== 'trust' && action !== 'remove') throw new Error('Invalid hook action.');
             const sessionId = agent.view.state?.sessionId;
             if (input.sessionId !== (sessionId ?? null)) throw new Conflict('The conversation changed.');
-            const threadId = agent.approvalThreadId(agent.view.state?.sessionFile);
+            const threadId = agent.activeNativeThreadId(agent.view.state?.sessionFile);
             const scope = threadId ? { threadId } : { cwds: [agent.view.cwd || cwd] };
             const current = await listHooks(codex, scope);
             const matches = current.hooks.filter(hook => hook.key === key && hook.currentHash === hash);
@@ -426,10 +419,8 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
     server, agent, sessions, metadata, token, url: `http://127.0.0.1:${port}`,
     async close() {
       const closed = new Promise<void>((done, fail) => server.close(error => error ? fail(error) : done()));
-      stopApprovalUpdates?.();
       const closingClients = [...clients];
       clients.clear();
-      codex.denyApprovals?.();
       for (const client of closingClients) client.end();
       // Browsers can leave an interrupted asset request or SSE socket open.
       // This process is shutting down; do not wait for the browser to close it.

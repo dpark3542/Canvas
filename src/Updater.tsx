@@ -156,5 +156,7 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
   }, [enabled]);
 
   const label = phase === 'update' ? 'Updating Canvas' : phase === 'shutdown' ? 'Stopping Canvas' : 'Canvas disconnected';
-  return phase ? <div ref={overlay} className="update-screen" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>{phase === 'update' ? 'Updating…' : phase === 'shutdown' ? 'Stopping…' : label}</div> : null;
+  return phase ? <div ref={overlay} className="update-screen" data-phase={phase} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
+    {phase === 'update' ? <div className="update-badge"><span className="update-spinner" aria-hidden="true" />{label}</div> : phase === 'shutdown' ? 'Stopping…' : label}
+  </div> : null;
 }

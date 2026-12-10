@@ -3,6 +3,7 @@
 - Never install anything globally. npm dependencies belong in this project's `node_modules`; Python, if needed, must use a project-local venv. Browser downloads belong in `.cache/`.
 - Canvas is an interaction layer for Codex app-server, not a new agent harness. Delegate agent behavior and native session storage to Codex.
 - Prefer native browser/Node APIs and simple, focused changes. No database, state library, component framework, or speculative abstractions.
+- Codex native Auto Review is the only permission-review mode in Canvas. Pin `approvalsReviewer: auto_review` at native start, resume, fork, and turn boundaries. Never add manual permission modes, browser approval UI or forwarding, or unconditional grants. Preserve Codex sandbox restrictions.
 - Keep the UI close to Codex: quiet sidebar, readable conversation, rounded composer. Do not add unrelated panels.
 - Drag and drop is king in the sidebar: moving chats between folders, nesting folders, and moving folders to the top level are drag-and-drop actions. New folders start at the top level; renaming only changes the name. Do not add move menus, destination dropdowns, or parent pickers.
 - No description text in Canvas UI. Keep labels, statuses, and actionable errors; omit help copy, descriptions, and explanatory captions.

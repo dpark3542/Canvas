@@ -24,8 +24,9 @@ test('updater waits for drafts, locks typing, restores focus on rollback, and re
     await prompt.clear();
     await expect(overlay).toBeFocused();
     await expect.poll(() => report?.locked).toBe('next');
-    await expect(overlay).toHaveText('Updating…');
-    await expect(overlay).toHaveCSS('background-color', 'rgba(145, 145, 145, 0.62)');
+    await expect(overlay).toHaveText('Updating Canvas');
+    await expect(overlay).toHaveCSS('background-color', 'rgba(62, 62, 66, 0.81)');
+    await expect(overlay.locator('.update-badge')).toHaveCSS('font-size', '13px');
     const bounds = await overlay.boundingBox();
     expect(bounds).toEqual({ x: 0, y: 0, ...page.viewportSize() });
     await page.keyboard.type('blocked');

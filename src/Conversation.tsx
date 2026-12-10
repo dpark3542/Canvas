@@ -284,6 +284,31 @@ function reasoningParts(text: string) {
   return parts;
 }
 
+// A native summary has numbered parts but no title field. A leading
+// Markdown strong span or heading is the provider's title convention.
+function reasoningTitle(part: string) {
+  const first = part.trim().split(/\r?\n/, 1)[0];
+  const heading = /^(?:#{1,6}\s+(.+?)\s*#*|\*\*(\S[^*]*?)\*\*:?|__(\S[^_]*?)__:?)$/u.exec(first);
+  return (heading?.[1] ?? heading?.[2] ?? heading?.[3])?.trim().replace(/`([^`]+)`/g, '$1');
+}
+function reasoningRows(content: string, titlesOnly: boolean) {
+  if (!titlesOnly) return reasoningParts(content).map(text => ({ text, title: false }));
+  const titles: { text: string; title: true }[] = [];
+  let fence: string | undefined;
+  for (const line of content.split(/\r?\n/)) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+      continue;
+    }
+    if (fence) continue;
+    const title = reasoningTitle(line);
+    if (title) titles.push({ text: title, title: true });
+  }
+  return titles;
+}
+
 function ActivityLine({ step, messages, offset, tools, argumentText, busy, active, showAll, onInspect }: ActivityProps) {
   const message = messages[step.message];
   const block = activityBlock(step, messages);
@@ -296,13 +321,13 @@ function ActivityLine({ step, messages, offset, tools, argumentText, busy, activ
       <ToolBlock id={block.id} name={block.name} args={block.arguments} raw={busy ? argumentText[block.id] : undefined} tools={tools} busy={busy} sourceKey={sourceKey} showAll={showAll} activeId={isActive ? lastChild ?? block.id : undefined} onInspect={() => onInspect(step.key)} />
     </div>;
   }
-  const parts = reasoningParts(block.thinking);
+  const parts = reasoningRows(block.thinking, block.source === 'reasoning');
   if (!parts.length) return null;
-  return parts.map((text, index) => {
+  return parts.map(({ text, title }, index) => {
     const latest = isActive && index === parts.length - 1;
     return <div key={`${step.key}:${index}`} className={`activity-item activity-row reasoning-item${latest ? ' live-reasoning' : ''}`} data-activity-key={step.key} data-reasoning-part={index} role="group" aria-label="Reasoning">
       <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span>
-      <Markdown text={text} streaming={latest && busy} />
+      {title ? <span className="reasoning-title">{text}</span> : <Markdown text={text} streaming={latest && busy} />}
     </div>;
   });
 }
@@ -322,8 +347,13 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
       {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{presentation.hint}</span>}
     </div></div>;
   }
+  const reasoning = block.source === 'reasoning';
+  const latest = reasoning ? reasoningRows(block.thinking, true).at(-1) : undefined;
+  const label = latest?.text.split(/\r?\n/, 1)[0].replace(/\*\*|__/g, '').trim();
+  if (reasoning && !label) return null;
   return <div className="live-work-preview activity-row reasoning-preview" data-activity-key={step.key} aria-live="polite"><div className="reasoning-item live-reasoning">
-    <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span><Markdown text={block.thinking} streaming={busy} />
+    <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span>
+    {reasoning ? <span className="reasoning-title reasoning-status" title={label}>{label}</span> : <Markdown text={block.thinking} streaming={busy} />}
   </div></div>;
 }
 type ActivityCluster = { family: string; integration?: string; steps: ActivityStep[]; calls: ToolCall[] };
@@ -348,9 +378,13 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   group: ActivityGroup; state: WorkState; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText'];
   now: number; expanded: boolean; pins: Set<string>; onToggle: (control: HTMLElement) => void; onInspect: (key: string) => void;
 }) {
-  const disclosed = expanded || group.steps.some(step => pins.has(step.key));
+  const steps = group.steps.filter(step => {
+    const block = activityBlock(step, messages);
+    return block?.type !== 'thinking' || block.source !== 'reasoning' || reasoningRows(block.thinking, true).length > 0;
+  });
+  const disclosed = steps.length > 0 && (expanded || steps.some(step => pins.has(step.key)));
   const live = state.kind === 'working';
-  const latest = state.kind === 'working' ? state.latest : undefined;
+  const latest = live ? steps.at(-1) : undefined;
   const note = state.kind === 'working' ? state.note : undefined;
   const [mountedAt] = useState(() => Date.now());
   const timings = group.steps.map(step => {
@@ -362,12 +396,12 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
   return <ActivityStack as="section" className="activity-surface work-log" data-work-id={group.id} data-work-state={state.kind}>
-    {group.steps.length ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
+    {steps.length ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
     {note && !disclosed && <div className="activity-row live-work-preview" role="status">{note}</div>}
     {!note && latest && !disclosed && <LiveActivityPreview step={latest} messages={messages} tools={tools} />}
-    {disclosed && <ActivityStack className="work-log-details">{groupActivity(group.steps, messages, tools).map(cluster => {
+    {disclosed && <ActivityStack className="work-log-details">{groupActivity(steps, messages, tools).map(cluster => {
       if (!cluster.integration && cluster.family !== 'exploration') return row(cluster.steps[0]);
       const exploration = cluster.family === 'exploration' ? explorationSummary(cluster.calls, tools, live) : undefined;
       const working = cluster.calls.some(call => ['running', 'pending'].includes(toolState(tools[call.id], live)));

@@ -4,7 +4,7 @@ import { extname, relative, resolve, sep } from 'node:path';
 import {
   annotatedPrompt, emptyTranscript, messageText, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type ContextItem, type DisplayBlock, type HistoryPage, type ImageBlock, type SessionItem, type Message,
-  type Model, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
+  type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
 import { orderedSessions, UNSORTED } from '../folders.ts';
@@ -28,7 +28,8 @@ type NativeTurn = Native & { id: string; status?: string; error?: unknown; start
 type NativeModel = Native & { id: string; model?: string; displayName?: string; inputModalities?: unknown[]; supportedReasoningEfforts?: unknown[]; defaultReasoningEffort?: unknown };
 type QueuedSubmission = Native & { id: string; input: unknown[]; clientUserMessageId?: string };
 
-type LocalAssistant = { message: Assistant; sealed?: boolean; blocks: Map<string, number>; textBlocks: Map<string, number>; thinkingBlocks: Map<string, number> };
+type ReasoningStream = Map<number, string>;
+type LocalAssistant = { message: Assistant; sealed?: boolean; blocks: Map<string, number>; textBlocks: Map<string, number>; thinkingBlocks: Map<string, number>; reasoning: Map<string, ReasoningStream> };
 type LocalUser = { message: UserMessage; displayed: boolean; queuedContext?: boolean };
 type Run = {
   key: string;
@@ -119,10 +120,18 @@ function itemTime(item: Native, fallback = Date.now()) {
   const value = number(item.startedAtMs) ?? number(item.completedAtMs);
   return value && value > 0 ? value : fallback;
 }
-function thinkingText(item: NativeItem): string {
+function indexedReasoning(value: unknown) {
+  return new Map(array(value).flatMap((part, index) => typeof part === 'string' ? [[index, part] as const] : []));
+}
+function joinReasoning(parts: Map<number, string>) {
+  return [...parts].sort(([a], [b]) => a - b).map(([, part]) => part).filter(part => part.trim()).join('\n\n');
+}
+function reasoningStream(item?: NativeItem): ReasoningStream {
+  return indexedReasoning(item?.summary);
+}
+function thinkingText(item: NativeItem, streamed?: ReasoningStream): string {
   if (item.type !== 'reasoning') return text(item.text) ?? safeJson(item.fragments ?? item);
-  const lines = (value: unknown) => array(value).filter((part): part is string => typeof part === 'string' && !!part.trim()).join('\n\n');
-  return lines(item.summary) || lines(item.content);
+  return joinReasoning(reasoningStream(item)) || (streamed && joinReasoning(streamed)) || '';
 }
 
 function isInside(directory: string, file: string) {
@@ -288,13 +297,13 @@ export class Agent {
     const { messages, tools, ...history } = this.historySlice(this.active);
     return { ...this.view, usage: this.usage.current(), history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions() };
   }
-  approvalThreadId(key?: string) { return key && this.active?.key === key ? this.active.thread.id : undefined; }
+  activeNativeThreadId(key?: string) { return key && this.active?.key === key ? this.active.thread.id : undefined; }
   idleForUpdate() {
     if (this.changing || this.contextJobs.size) return false;
     return [...this.runs.values()].every(run => !run.hydrating && !run.view.transcript.busy &&
       !run.activeTurnId && !run.activeTurns.size && !this.submitting.has(run) &&
       !run.queued.length && !run.awaitingQueuedTurn && !run.restoring.size && !run.contextSending &&
-      run.view.goal?.status !== 'active' && !this.codex.getApprovals?.(run.thread.id)?.length);
+      run.view.goal?.status !== 'active');
   }
   private runningSessions() {
     const active = this.active?.view.transcript.busy ? [this.active.key] : [];
@@ -393,13 +402,42 @@ export class Agent {
     const exact = this.models?.find(model => model.id === run.modelId && model.provider === run.provider);
     return exact ?? this.models?.find(model => model.id === run.modelId);
   }
-  private levelsFor(run: Run): ThinkingLevel[] {
-    const native = run.modelId ? this.modelNative.get(`${run.provider}:${run.modelId}`) ?? [...this.modelNative.values()].find(model => model.id === run.modelId) : undefined;
+  private nativeModel(model: Pick<Model, 'id' | 'provider'>) {
+    return this.modelNative.get(`${model.provider}:${model.id}`) ?? [...this.modelNative.values()].find(item => item.id === model.id);
+  }
+  private availableLevels(native: NativeModel | undefined, effort: ThinkingLevel): ThinkingLevel[] {
     const levels = array(native?.supportedReasoningEfforts).map(option => {
       if (typeof option === 'string') return option;
       return text(record(option)?.reasoningEffort);
     }).filter((value): value is string => !!value).map(value => asThinking(value));
-    return [...new Set(levels.length ? levels : [run.effort])];
+    return [...new Set([...levels, effort])];
+  }
+  private levelsFor(run: Run): ThinkingLevel[] {
+    return this.availableLevels(run.modelId ? this.nativeModel({ id: run.modelId, provider: run.provider }) : undefined, run.effort);
+  }
+  async newChatOptions(cwd = this.view.cwd || this.sessions.cwd): Promise<NewChatOptions> {
+    const [catalog, response] = await Promise.all([
+      this.modelSnapshot().catch(() => []),
+      this.codex.request<{ config?: unknown }>('config/read', { cwd, includeLayers: false }).catch(() => undefined),
+    ]);
+    const config = record(response?.config);
+    const configuredId = text(config?.model), configuredProvider = text(config?.model_provider);
+    const models: NewChatModel[] = catalog.map(model => {
+      const native = this.nativeModel(model);
+      const defaultThinkingLevel = asThinking(native?.defaultReasoningEffort);
+      return { ...model, defaultThinkingLevel, levels: this.availableLevels(native, defaultThinkingLevel) };
+    });
+    let model = configuredId
+      ? models.find(item => item.id === configuredId && (!configuredProvider || item.provider === configuredProvider))
+      : models.find(item => (!configuredProvider || item.provider === configuredProvider) && this.nativeModel(item)?.isDefault === true)
+        ?? models.find(item => !configuredProvider || item.provider === configuredProvider);
+    if (!model && configuredId) {
+      const defaultThinkingLevel = asThinking(config?.model_reasoning_effort);
+      model = { id: configuredId, provider: configuredProvider ?? 'openai', name: configuredId, defaultThinkingLevel, levels: [defaultThinkingLevel] };
+      models.unshift(model);
+    }
+    const thinkingLevel = asThinking(config?.model_reasoning_effort, model?.defaultThinkingLevel);
+    return { models, model, thinkingLevel };
   }
   private stateForBrowser(run: Run): SessionState {
     return {
@@ -576,7 +614,8 @@ export class Agent {
           const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
           const thinking = thinkingText(item);
           assistant.thinkingBlocks.set(item.id, assistant.message.content.length);
-          assistant.message.content.push({ type: 'thinking', thinking, startedAtMs: start ?? undefined, completedAtMs: end ?? undefined });
+          if (item.type === 'reasoning' && !end) assistant.reasoning.set(item.id, reasoningStream(item));
+          assistant.message.content.push({ type: 'thinking', thinking, source: item.type, startedAtMs: start ?? undefined, completedAtMs: end ?? undefined });
           continue;
         }
         if (item.type === 'agentMessage') {
@@ -744,7 +783,7 @@ export class Agent {
     this.publish('metadata', next);
   }
 
-  async open(options: { path?: string; cwd?: string }) {
+  async open(options: { path?: string; cwd?: string; settings?: NewChatSettings }) {
     if (this.changing) throw new Conflict('A conversation change is already in progress.');
     if (this.active && this.submitting.has(this.active)) throw new Conflict('Wait for the submitted prompt to be accepted before switching.');
     if (options.path && options.path === this.active?.key) return { cwd: this.view.cwd, state: this.view.state };
@@ -805,10 +844,21 @@ export class Agent {
       } else {
         const cwd = await realpath(expandPath(options.cwd || this.sessions.cwd));
         if (!(await stat(cwd)).isDirectory()) throw new Error('Working directory is not a directory.');
+        const settings = options.settings;
+        if (settings?.model) {
+          const { id, provider } = settings.model;
+          const matches = (item: Model) => item.id === id && item.provider === provider;
+          if (!(await this.modelSnapshot()).some(matches) && !(await this.newChatOptions(cwd)).models.some(matches)) {
+            throw new Error('The selected model is no longer available.');
+          }
+        }
         await this.sessions.rememberDirectory(cwd);
         if (this.active?.view.transcript.busy) this.detachRunning();
         else await this.retireActive();
-        const response = await this.codex.request<{ thread?: unknown }>('thread/start', { cwd });
+        const response = await this.codex.request<{ thread?: unknown }>('thread/start', {
+          cwd, ...(settings?.model ? { model: settings.model.id, modelProvider: settings.model.provider } : {}),
+          ...(settings?.thinkingLevel ? { config: { model_reasoning_effort: settings.thinkingLevel } } : {}),
+        });
         const run = await this.makeRun(nativeThread(response.thread), cwd, record(response) ?? {});
         // This new native history has no stale Canvas entries to clear.
         run.sentContext = { enabled: this.sessions.metadata.get().contextEnabled === true, epoch: run.contextEpoch, entries: [] };
@@ -1296,7 +1346,7 @@ export class Agent {
     try {
       const { id } = await this.sessions.requireKnown(path);
       const run = this.runs.get(id);
-      if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active' || this.codex.getApprovals?.(id)?.length)) {
+      if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active')) {
         throw new Conflict('Finish the current work, clear queued prompts, and pause any active goal before archiving this chat.');
       }
       // Archive is Canvas display metadata only. Never invoke native archive or delete.
@@ -1422,8 +1472,8 @@ export class Agent {
       case 'item/started': this.itemStarted(run, params); break;
       case 'item/completed': this.itemCompleted(run, params); break;
       case 'item/agentMessage/delta': this.agentDelta(run, params); break;
-      case 'item/reasoning/textDelta':
-      case 'item/reasoning/summaryTextDelta':
+      case 'item/reasoning/textDelta': break; // Content is not a summary or title.
+      case 'item/reasoning/summaryTextDelta': this.reasoningDelta(run, params, true); break;
       case 'item/plan/delta': this.reasoningDelta(run, params); break;
       case 'item/commandExecution/outputDelta':
       case 'item/fileChange/outputDelta':
@@ -1447,7 +1497,7 @@ export class Agent {
     let segment = segments.at(-1);
     if (!segment || segment.sealed) {
       const message: Assistant = { role: 'assistant', content: [], entryId: `assistant:${turnId}:${segments.length}`, timestamp, stopReason: 'pending' };
-      segment = { message, blocks: new Map(), textBlocks: new Map(), thinkingBlocks: new Map() };
+      segment = { message, blocks: new Map(), textBlocks: new Map(), thinkingBlocks: new Map(), reasoning: new Map() };
       segments.push(segment);
       run.assistants.set(turnId, segments);
       if (history) history.push(message);
@@ -1504,10 +1554,11 @@ export class Agent {
       if (assistant.thinkingBlocks.has(item.id)) return;
       const index = assistant.message.content.length;
       assistant.thinkingBlocks.set(item.id, index);
+      if (item.type === 'reasoning') assistant.reasoning.set(item.id, reasoningStream(item));
       const supplied = thinkingText(item);
       const startedAtMs = run.itemTimes.get(item.id);
-      assistant.message.content.push({ type: 'thinking', thinking: supplied, startedAtMs });
-      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index, startedAtMs });
+      assistant.message.content.push({ type: 'thinking', thinking: supplied, source: item.type, startedAtMs });
+      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index, startedAtMs, source: item.type });
       if (supplied.trim()) this.updateAssistant(run, assistant, { type: 'thinking_delta', contentIndex: index, delta: supplied });
       return;
     }
@@ -1547,7 +1598,8 @@ export class Agent {
       const index = assistant.thinkingBlocks.get(item.id) ?? 0;
       const previous = assistant.message.content[index];
       // Some native backends stream the summary but omit it from item/completed.
-      const finished = thinkingText(item);
+      const finished = thinkingText(item, assistant.reasoning.get(item.id));
+      assistant.reasoning.delete(item.id);
       const content = finished.trim() ? finished : previous?.type === 'thinking' ? previous.thinking : '';
       const completedAtMs = number(params.completedAtMs) ?? number(item.completedAtMs) ?? Date.now();
       assistant.message.content[index] = { ...(previous?.type === 'thinking' ? previous : {}), type: 'thinking', thinking: content, completedAtMs };
@@ -1585,20 +1637,35 @@ export class Agent {
     assistant.message.content[index] = { type: 'text', text: (old?.type === 'text' ? old.text : '') + delta };
     this.updateAssistant(run, assistant, { type: 'text_delta', contentIndex: index, delta });
   }
-  private reasoningDelta(run: Run, params: Native) {
+  private reasoningDelta(run: Run, params: Native, summary = false) {
     const turnId = this.turnId(params), itemId = text(params.itemId), delta = text(params.delta);
     if (!turnId || !itemId || delta === undefined) return;
     const assistant = this.assistant(run, turnId, undefined, itemId);
     let index = assistant.thinkingBlocks.get(itemId);
     if (index === undefined) {
       const startedAtMs = run.itemTimes.get(itemId) ?? Date.now();
-      index = assistant.message.content.length; assistant.thinkingBlocks.set(itemId, index); assistant.message.content.push({ type: 'thinking', thinking: '', startedAtMs });
-      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index, startedAtMs });
+      const source = summary ? 'reasoning' : 'plan';
+      index = assistant.message.content.length; assistant.thinkingBlocks.set(itemId, index);
+      assistant.message.content.push({ type: 'thinking', thinking: '', source, startedAtMs });
+      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index, startedAtMs, source });
     }
     const old = assistant.message.content[index];
-    assistant.message.content[index] = { ...(old?.type === 'thinking' ? old : {}), type: 'thinking', thinking: (old?.type === 'thinking' ? old.thinking : '') + delta };
-    this.updateAssistant(run, assistant, { type: 'thinking_delta', contentIndex: index, delta });
+    const previous = old?.type === 'thinking' ? old.thinking : '';
+    let next = previous + delta;
+    if (summary) {
+      let streamed = assistant.reasoning.get(itemId);
+      if (!streamed) { streamed = reasoningStream(); assistant.reasoning.set(itemId, streamed); }
+      const part = number(params.summaryIndex) ?? 0;
+      streamed.set(part, (streamed.get(part) ?? '') + delta);
+      next = joinReasoning(streamed);
+    }
+    if (previous === next) return;
+    assistant.message.content[index] = { ...(old?.type === 'thinking' ? old : {}), type: 'thinking', thinking: next };
+    this.updateAssistant(run, assistant, next.startsWith(previous)
+      ? { type: 'thinking_delta', contentIndex: index, delta: next.slice(previous.length) }
+      : { type: 'thinking_replace', contentIndex: index, content: next });
   }
+
   private toolDelta(run: Run, params: Native) {
     const itemId = text(params.itemId), delta = text(params.delta) ?? text(params.message);
     if (!itemId || delta === undefined) return;

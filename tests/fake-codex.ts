@@ -41,6 +41,7 @@ export class FakeCodex implements CodexRpc {
     this.emit('thread/compacted', { threadId });
   }
   ignoreForkSettings = false;
+  config: Record<string, unknown> = {};
   private sequence = 0;
   private started = false;
 
@@ -107,7 +108,7 @@ export class FakeCodex implements CodexRpc {
     }
     this.requests.push({ method, params: copy(params) });
     switch (method) {
-      case 'config/read': return { config: {} } as T;
+      case 'config/read': return { config: copy(this.config) } as T;
       case 'model/list': return {
         data: [
           { id: 'fixture', model: 'fixture', displayName: 'Fixture', inputModalities: ['text', 'image'], supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'medium' }, { reasoningEffort: 'high' }], defaultReasoningEffort: 'medium', isDefault: true },
@@ -118,7 +119,11 @@ export class FakeCodex implements CodexRpc {
       case 'thread/start': {
         const cwd = typeof params.cwd === 'string' ? params.cwd : process.cwd();
         const now = this.now();
-        const thread: Thread = { id: this.id('thread'), cwd, name: null, model: typeof params.model === 'string' ? params.model : 'fixture', modelProvider: 'openai', reasoningEffort: 'medium', createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' }, turns: [], queue: [], forkedFromId: null };
+        const config = { ...this.config, ...record(params.config) };
+        const model = params.model ?? config.model, provider = params.modelProvider ?? config.model_provider;
+        const thread: Thread = { id: this.id('thread'), cwd, name: null, model: typeof model === 'string' ? model : 'fixture',
+          modelProvider: typeof provider === 'string' ? provider : 'openai',
+          reasoningEffort: typeof config.model_reasoning_effort === 'string' ? config.model_reasoning_effort : 'medium', createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' }, turns: [], queue: [], forkedFromId: null };
         this.threads.set(thread.id, thread);
         this.emit('thread/started', { thread: this.publicThread(thread) });
         return this.response(thread) as T;
@@ -315,24 +320,24 @@ export class FakeCodex implements CodexRpc {
     }
     if (prompt === 'activity-clock-split') {
       const now = this.now();
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['First work segment.'], content: [], startedAtMs: now - 50_000, completedAtMs: now - 42_000 });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**First work segment.**'], content: [], startedAtMs: now - 50_000, completedAtMs: now - 42_000 });
       this.emitAgent(thread, turn, 'An update between work segments.');
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Second work segment.'], content: [], startedAtMs: now - 2_000, completedAtMs: now - 500 });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Second work segment.**'], content: [], startedAtMs: now - 2_000, completedAtMs: now - 500 });
       this.held.set(thread.id, { thread, turn });
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
     if (prompt === 'work-header-boundaries') {
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['First work item.'], content: [] });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**First work item.**'], content: [] });
       this.emitAgent(thread, turn, '  ');
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Second work item.'], content: [] });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Second work item.**'], content: [] });
       this.emitAgent(thread, turn, '');
       this.held.set(thread.id, { thread, turn });
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
     if (prompt === 'codex-tool-activity' || prompt === 'codex-tool-activity-live') {
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Checking the project.'], content: [] });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Checking the project.**'], content: [] });
       for (const [action, command] of [['read', 'cat README.md'], ['search', 'rg Setup README.md']]) {
         this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [{ type: action }], aggregatedOutput: 'Fixture exploration result', exitCode: 0 });
       }
@@ -348,9 +353,9 @@ export class FakeCodex implements CodexRpc {
       const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
       turn.items.push(reasoning);
       this.emit('item/started', { threadId: thread.id, turnId: turn.id, item: copy(reasoning) });
-      this.emit('item/reasoning/summaryTextDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, summaryIndex: 0, delta: 'A real streamed summary.' });
+      this.emit('item/reasoning/summaryTextDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, summaryIndex: 0, delta: '**A real streamed summary.**' });
       this.emit('item/completed', { threadId: thread.id, turnId: turn.id, item: copy(reasoning) });
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['A retained summary.'], content: [] });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**A retained summary.**'], content: [] });
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: [' '], content: [] });
       this.answer(thread, turn, 'Fixture answer after reasoning.');
       return;
@@ -359,8 +364,18 @@ export class FakeCodex implements CodexRpc {
       const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
       turn.items.push(reasoning);
       this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: this.now(), item: copy(reasoning) });
-      const delta = '**Checking layout** with enough words to wrap across multiple lines on a narrow screen. '.repeat(3) + 'LongToken'.repeat(30) + ' and `**literal**`.';
-      this.emit('item/reasoning/summaryTextDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, summaryIndex: 0, delta });
+      const notify = (method: string, value: Record<string, unknown>) =>
+        this.emit(method, { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, ...value });
+      notify('item/reasoning/textDelta', { contentIndex: 0, delta: '**Raw content should not displace the summary.**' });
+      notify('item/reasoning/summaryTextDelta', { summaryIndex: 0, delta: '**Checking layout**\n\nThis is the summary body.' });
+      notify('item/reasoning/summaryTextDelta', { summaryIndex: 1, delta: '**Evaluating the updated layout across a deliberately narrow viewport with a long summary title**' });
+      notify('item/reasoning/summaryTextDelta', { summaryIndex: 0, delta: ' More body text in an earlier part.' });
+      notify('item/reasoning/textDelta', { contentIndex: 1, delta: 'Another content fragment.' });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Untitled summary should stay hidden.\n\n**Emphasis in body** is not a title.'], content: ['**Unrelated raw title**'] });
+      return;
+    }
+    if (prompt === 'body-only-reasoning') {
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Untitled summary should stay hidden.\n\n**Emphasis in body** is not a title.'], content: ['**Unrelated raw title**'] });
       return;
     }
     if (/slow|thinking-live/i.test(prompt)) {

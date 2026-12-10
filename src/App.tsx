@@ -1,7 +1,7 @@
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
+import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -9,8 +9,6 @@ import { RightPane } from './RightPane.tsx';
 import { removeNote } from './Notes.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
 import { Composer } from './Composer.tsx';
-import { ToolApprovalCard } from './ToolApproval.tsx';
-import type { ToolApproval } from '../approvals.ts';
 import { getDraft, loadDraft, saveDraft, type Draft } from './drafts.ts';
 import { hasUnsentDraft, takeUpdateResume, Updater } from './Updater.tsx';
 import { GoalCard, GoalDialog } from './Goal.tsx';
@@ -53,13 +51,14 @@ export function App() {
   const [notice, setNotice] = useState('');
   const [connected, setConnected] = useState(false);
   const [pending, setPending] = useState(false);
-  const [toolApprovals, setToolApprovals] = useState<ToolApproval[]>([]);
   const [restoring, setRestoring] = useState(false);
   const [attachmentReads, setAttachmentReads] = useState(0);
   const restoringRef = useRef(false);
   const [modal, setModal] = useState<Modal>();
   const [models, setModels] = useState<Model[]>([]);
   const [levels, setLevels] = useState<string[]>([]);
+  const [newChatOptions, setNewChatOptions] = useState<NewChatOptions>();
+  const [newChatSettings, setNewChatSettings] = useState<NewChatSettings>({});
   const [sidebarWidth, setSidebarWidth] = useState<number>();
   const [rightResizeWidth, setRightResizeWidth] = useState<number>();
   const rightResize = useRef({ revision: 0, writes: Promise.resolve() });
@@ -170,7 +169,6 @@ export function App() {
           void api('/api/open', { path: resumeSession }).catch(() => { /* Canvas remains usable if the prior chat was removed. */ });
         }
       });
-      listen<ToolApproval[]>('approvals', setToolApprovals);
       listen<SessionItem[]>('sessions', setSessions);
       listen<{ threadId: string; goal: ThreadGoal | null }>('goal', ({ threadId, goal }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal } : v));
       listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
@@ -188,13 +186,24 @@ export function App() {
       listen('sessions-changed', () => { void refreshSessions(); });
       refreshTimer = setInterval(() => { void refreshSessions(); }, 30_000);
       events.onopen = () => setConnected(true);
-      events.onerror = () => { setConnected(false); setToolApprovals([]); setSessionPreview(undefined); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
+      events.onerror = () => { setConnected(false); setSessionPreview(undefined); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
     }
     void connect().catch(error => { if (!disposed) report(error); });
     return () => { disposed = true; clearInterval(refreshTimer); events?.close(); };
   }, []);
   const loadEarlier = useCallback((before: string) => api<HistoryPage>('/api/history', { sessionId, before }), [sessionId]);
   const modelId = view.state?.model?.id, provider = view.state?.model?.provider;
+  useEffect(() => {
+    if (sessionId || !connected) return;
+    let disposed = false;
+    void api<NewChatOptions>('/api/new-chat-options').then(options => { if (!disposed) setNewChatOptions(options); }).catch(() => {});
+    return () => { disposed = true; };
+  }, [sessionId, connected, view.cwd]);
+  const draftModel = newChatSettings.model
+    ? newChatOptions?.models.find(item => item.id === newChatSettings.model?.id && item.provider === newChatSettings.model.provider)
+    : newChatOptions?.model;
+  const draftThinking = newChatSettings.thinkingLevel ?? newChatOptions?.thinkingLevel;
+  const composerModel = view.state ? view.state.model : draftModel;
   useEffect(() => {
     if (!sessionId) { setModels([]); setLevels([]); return; }
     let disposed = false;
@@ -383,9 +392,15 @@ export function App() {
     }
     perform(async () => { await openSession(path); if (narrow) setMobileSidebarOpen(false); });
   }
+  async function createChat(cwd: string) {
+    const settings = !view.state && cwd === (view.cwd || boot?.cwd) ? newChatSettings : {};
+    const result = await api<Pick<Snapshot, 'state'>>('/api/new', { cwd, ...settings });
+    setNewChatSettings({});
+    return result;
+  }
   async function changeGoal(change: GoalAction) {
     const state = view.state ?? (change.action === 'set' && boot
-      ? (await api<Pick<Snapshot, 'state'>>('/api/new', { cwd: view.cwd || boot.cwd })).state : null);
+      ? (await createChat(view.cwd || boot.cwd)).state : null);
     if (!state) throw new Error('No goal in this conversation.');
     try {
       await api('/api/command', { sessionId: state.sessionId, command: { type:'goal', ...change } });
@@ -404,7 +419,7 @@ export function App() {
   }
   function send() {
     if ((!draft.text.trim() && !draft.annotations.length && !draft.images.length) || pending || restoringRef.current || sending.current || !connected || !boot) return;
-    if (draft.images.length && view.state?.model?.input && !view.state.model.input.includes('image')) return;
+    if (draft.images.length && composerModel?.input && !composerModel.input.includes('image')) return;
     const submitted = draft, originalKey = draftKey;
     const goalCommand = !submitted.images.length && !submitted.annotations.length ? goalSlashCommand(submitted.text) : undefined;
     if (goalCommand) {
@@ -424,7 +439,7 @@ export function App() {
     perform(async () => {
       let destination = originalKey;
       try {
-        const state = view.state ?? (await api<Pick<Snapshot, 'state'>>('/api/new', { cwd: view.cwd || boot.cwd })).state!;
+        const state = view.state ?? (await createChat(view.cwd || boot.cwd)).state!;
         if (!view.state) {
           destination = state.sessionId;
           setDrafts(old => { const next = { ...old, [destination]: Object.hasOwn(old, originalKey) ? old[originalKey] : submitted }; delete next[originalKey]; return next; });
@@ -460,7 +475,19 @@ export function App() {
       }
     });
   }
-  function command(command: CanvasCommand) { if (view.state) perform(() => api('/api/command', { sessionId: view.state!.sessionId, command })); }
+  function command(command: CanvasCommand) {
+    if (view.state) {
+      perform(() => api('/api/command', { sessionId: view.state!.sessionId, command }));
+      return;
+    }
+    if (command.type === 'set_model') {
+      const model = newChatOptions?.models.find(item => item.id === command.modelId && item.provider === command.provider);
+      if (model) setNewChatSettings(settings => ({
+        model: { id: model.id, provider: model.provider },
+        thinkingLevel: settings.thinkingLevel && model.levels.includes(settings.thinkingLevel) ? settings.thinkingLevel : model.defaultThinkingLevel,
+      }));
+    } else if (command.type === 'set_thinking_level') setNewChatSettings(settings => ({ ...settings, thinkingLevel: command.level }));
+  }
   const allSessions = active && !sessions.some(s => s.path === active) ? [{ path: active, id: view.state!.sessionId, cwd: view.cwd, name: view.state!.sessionName, created: new Date().toISOString(), modified: new Date().toISOString(), messageCount: 0, firstMessage: 'New chat' }, ...sessions] : sessions;
   const selected = allSessions.find(s => s.path === active);
   const previewSession = sessionPreview && sessions.find(session => session.path === sessionPreview.path);
@@ -524,11 +551,8 @@ export function App() {
         : <Conversation key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !view.transcript.busy && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}
       <div className="composer-area" hidden={!!sessionPreview}>
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
-        {toolApprovals.some(approval => approval.threadId === sessionId) && <div className="tool-approval-stack" aria-label="Pending tool approvals">
-          {toolApprovals.filter(approval => approval.threadId === sessionId).map(approval => <ToolApprovalCard key={approval.id} approval={approval} fileChange={approval.kind === 'file' ? view.transcript.tools[approval.itemId]?.args : undefined} disabled={!connected} onDecision={decision => api('/api/approval', { id: approval.id, threadId: approval.threadId, decision })} />)}
-        </div>}
         {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
-        <Composer key={draftKey} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} models={models} levels={levels} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
+        <Composer key={draftKey} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>
     </main>
     {metadata && !narrow && !rightPaneOpen && <div className="sidebar-rail sidebar-rail-right">
@@ -538,7 +562,7 @@ export function App() {
     {drawer === 'details' && <button className="details-backdrop" aria-label="Dismiss conversation details" tabIndex={-1} onClick={() => setRightPaneOpen(false)} />}
     {metadata && rightPaneOpen && !sessionPreview && <RightPane sessionId={sessionId} contextEnabled={metadata.contextEnabled === true} notePolishEnabled={metadata.notePolishEnabled === true} contexts={sessionContexts} bookmarks={sessionBookmarks} onRemoveContext={id => { void changeContext({ id, type: 'remove' }); }} onEditContext={(id, text) => changeContext({ id, type: 'replace', text })} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={toggleDetailsPane} />}
     {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
-    {modal?.kind === 'new' && <TextDialog title="New chat" label="Working directory" initial={view.cwd || boot?.cwd || ''} submitLabel="Create chat" onClose={() => setModal(undefined)} onSubmit={cwd => transact(async () => { await api('/api/new', { cwd }); if (narrow) setMobileSidebarOpen(false); })} />}
+    {modal?.kind === 'new' && <TextDialog title="New chat" label="Working directory" initial={view.cwd || boot?.cwd || ''} submitLabel="Create chat" onClose={() => setModal(undefined)} onSubmit={cwd => transact(async () => { await createChat(cwd); if (narrow) setMobileSidebarOpen(false); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
     {modal?.kind === 'folder' && metadata && <FolderDialog folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async name => {
       const folder = modal.folder;
@@ -548,7 +572,7 @@ export function App() {
   </div>
     <Updater enabled={!!boot} sessionId={sessionId} isBlocked={() =>
     !connected || pending || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.session-header-edit') ||
-    view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' || toolApprovals.length > 0 ||
+    view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' ||
     !!view.state?.pendingMessageCount || hasUnsentDraft(draft, drafts, metadata?.archivedSessions)
   } />
   </>;

@@ -10,7 +10,7 @@ import { canvasBuildVersion } from '../scripts/build-version.ts';
 test('version counts first-parent history and follows a detached updater snapshot', t => {
   const root = mkdtempSync(join(tmpdir(), 'canvas-build-version-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const repo = join(root, 'project');
+  const repo = join(root, 'project with spaces');
   mkdirSync(repo);
   const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
   git('init', '-b', 'main');

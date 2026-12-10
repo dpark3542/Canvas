@@ -53,7 +53,7 @@ JavaScript scripts run with the same Node executable as Canvas. Shell scripts (`
 - Details → Context collects only explicit assumptions and hard limits on agent actions in the background and silently carries them across turns. Edit or remove entries in Details; use the gear below Usage to enable Context (off by default) or pause it without deleting the list.
 - In Details, submit each private note separately. Notes are followed by Bookmarks and Context. Both desktop sidebars are resizable. Auto-polish notes in the gear menu sends only submitted notes to a separate model for grammar and formatting; notes never enter the chat.
 
-Codex sandbox policy remains Codex-owned. When Codex asks for approval, Canvas shows an inline card with Deny and, when offered, Allow once for the current request. Requested permission grants are limited to the current turn. Canvas never enables session-wide approval and rejects unsupported requests.
+Canvas requires Codex’s native Auto Review. Codex decides whether to allow or deny requests under its configured sandbox. There is no manual approval mode, approval card, or browser endpoint for granting permissions.
 
 Canvas sends the [output guide](./canvas-agent-output.md) as hidden guidance on the first message you send in each session.
 
@@ -94,6 +94,6 @@ Browser tests use an in-process Codex app-server test double and do not spend pr
 
 ### Dev updates
 
-On a local `main` checkout with an `origin` remote, run `npm run dev` and open the printed URL. Auto-update is on by default. Turn it on or off from the gear menu without restarting Canvas. While on, Canvas checks `origin/main` every three minutes. It installs dependencies and builds a candidate in a separate worktree, then waits for every open tab to have no unsent prompts, images, annotations, or note drafts and for Codex to have no active or queued work. The gray **Updating…** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
+On a local `main` checkout with an `origin` remote, run `npm run dev` and open the printed URL. Auto-update is on by default. Turn it on or off from the gear menu without restarting Canvas. While on, Canvas checks `origin/main` before opening the app and every three minutes after that. If Git is unreachable at startup, Canvas opens the local version. It installs dependencies and builds a candidate in a separate worktree, then waits for every open tab to have no unsent prompts, images, annotations, or note drafts and for Codex to have no active or queued work. The **Updating Canvas** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
 
 Local changes and divergent history are never overwritten. If a candidate cannot launch, Canvas restarts the prior version. Auto-update runs newly fetched project code and dependency scripts. Turn it off for any origin you do not trust. On other branches or outside a Git checkout, the dev launcher runs without auto-updates.

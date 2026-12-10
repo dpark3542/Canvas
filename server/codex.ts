@@ -1,6 +1,4 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import type { ApprovalDecision, ToolApproval } from '../approvals.ts';
 
 export type CodexNotification = { method: string; params: Record<string, unknown> };
 export type CodexNoticeListener = (message: string) => void;
@@ -16,10 +14,6 @@ export interface CodexRpc {
   onNotice(listener: CodexNoticeListener): () => void;
   onDisconnect(listener: CodexDisconnectListener): () => void;
   close(): Promise<void>;
-  onApprovals?(listener: () => void): () => void;
-  getApprovals?(threadId: string): ToolApproval[];
-  answerApproval?(threadId: string, id: string, decision: ApprovalDecision): boolean;
-  denyApprovals?(): void;
 }
 
 export class CodexRpcError extends Error {
@@ -36,54 +30,9 @@ export class CodexRpcError extends Error {
 type Pending = { resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 type RpcMessage = { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 
-type Approval = {
-  view: ToolApproval; rpcId: string | number; turnId: string;
-  allow?: Record<string, unknown>; deny: Record<string, unknown>;
-};
-const approvalMethods = new Set([
-  'item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval',
-]);
-const approvalText = (value: unknown) => typeof value === 'string' && value.length ? value : undefined;
-const approvalObject = (value: unknown): Record<string, unknown> | undefined =>
-  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
-
-function nativeApproval(method: string, params: Record<string, unknown>, rpcId: string | number): Approval | undefined {
-  const threadId = approvalText(params.threadId), turnId = approvalText(params.turnId), itemId = approvalText(params.itemId);
-  if (!threadId || !turnId || !itemId) return;
-  const base = { id: randomUUID(), threadId, itemId, reason: approvalText(params.reason), cwd: approvalText(params.cwd) };
-  if (method === 'item/commandExecution/requestApproval') {
-    const offered = params.availableDecisions ?? ['accept', 'decline', 'cancel'];
-    if (!Array.isArray(offered)) return;
-    const deny = offered.includes('decline') ? 'decline' : offered.includes('cancel') ? 'cancel' : undefined;
-    if (!deny) return;
-    const command = approvalText(params.command);
-    const context = approvalObject(params.networkApprovalContext), permissions = approvalObject(params.additionalPermissions);
-    const details = context || permissions ? JSON.stringify({ ...(context && { network: context }), ...(permissions && { additionalPermissions: permissions }) }, null, 2) : undefined;
-    const canAllow = offered.includes('accept') && (params.kind == null || params.kind === 'command') && !!(command || context);
-    return { view: { ...base, kind: 'command', command, details, canAllow }, rpcId, turnId, deny: { decision: deny }, ...(canAllow && { allow: { decision: 'accept' } }) };
-  }
-  if (method === 'item/fileChange/requestApproval') {
-    const offered = params.availableDecisions ?? ['accept', 'decline', 'cancel'];
-    if (!Array.isArray(offered)) return;
-    const deny = offered.includes('decline') ? 'decline' : offered.includes('cancel') ? 'cancel' : undefined;
-    if (!deny) return;
-    const grantRoot = approvalText(params.grantRoot);
-    // A grantRoot can request lasting write access. Only review the current
-    // patch here, never a native request for a broader path grant.
-    const canAllow = offered.includes('accept') && params.grantRoot == null;
-    return { view: { ...base, kind: 'file', details: grantRoot, canAllow }, rpcId, turnId,
-      ...(canAllow && { allow: { decision: 'accept' } }), deny: { decision: deny } };
-  }
-  if (method === 'item/permissions/requestApproval') {
-    const requested = approvalObject(params.permissions);
-    if (!requested || Object.keys(requested).some(key => key !== 'fileSystem' && key !== 'network') ||
-        Object.values(requested).some(value => value != null && !approvalObject(value))) return;
-    const permissions = Object.fromEntries(Object.entries(requested).filter(([, value]) => value != null));
-    const canAllow = Object.keys(permissions).length > 0;
-    return { view: { ...base, kind: 'permissions', details: JSON.stringify(permissions, null, 2), canAllow },
-      rpcId, turnId, ...(canAllow && { allow: { permissions, scope: 'turn' } }), deny: { permissions: {}, scope: 'turn' } };
-  }
-}
+// Set the same native reviewer at every entry point that can start or
+// continue Codex work. Never change the configured sandbox or grant policy.
+const automatedReviewMethods = new Set(['thread/start', 'thread/resume', 'thread/fork', 'turn/start']);
 
 /**
  * Long-lived stdio transport for `codex app-server`.
@@ -102,8 +51,6 @@ export class CodexAppServer implements CodexRpc {
   private readonly notifications = new Set<CodexNotificationListener>();
   private readonly notices = new Set<CodexNoticeListener>();
   private readonly disconnects = new Set<CodexDisconnectListener>();
-  private readonly approvals = new Map<string, Approval>();
-  private readonly approvalListeners = new Set<() => void>();
   private nextId = 1;
   private buffer = '';
   private ready = false;
@@ -126,36 +73,6 @@ export class CodexAppServer implements CodexRpc {
   onDisconnect(listener: CodexDisconnectListener) {
     this.disconnects.add(listener);
     return () => this.disconnects.delete(listener);
-  }
-  onApprovals(listener: () => void) {
-    this.approvalListeners.add(listener);
-    return () => this.approvalListeners.delete(listener);
-  }
-  getApprovals(threadId: string) {
-    return [...this.approvals.values()].filter(({ view }) => view.threadId === threadId).map(({ view }) => view);
-  }
-  answerApproval(threadId: string, id: string, decision: ApprovalDecision) {
-    const approval = this.approvals.get(id);
-    if (!approval || approval.view.threadId !== threadId || !this.child?.stdin.writable) return false;
-    const result = decision === 'allow' ? approval.allow : decision === 'deny' ? approval.deny : undefined;
-    if (!result) return false;
-    this.approvals.delete(id);
-    this.send({ id: approval.rpcId, result });
-    this.approvalsChanged();
-    return true;
-  }
-  denyApprovals() {
-    for (const approval of [...this.approvals.values()]) {
-      if (!this.answerApproval(approval.view.threadId, approval.view.id, 'deny')) this.clearApprovals(item => item === approval);
-    }
-  }
-  private approvalsChanged() { for (const listener of this.approvalListeners) listener(); }
-  private clearApprovals(matches: (approval: Approval) => boolean) {
-    let changed = false;
-    for (const [id, approval] of this.approvals) if (matches(approval)) {
-      this.approvals.delete(id); changed = true;
-    }
-    if (changed) this.approvalsChanged();
   }
   private notice(message: string) {
     for (const listener of this.notices) listener(message);
@@ -199,7 +116,7 @@ export class CodexAppServer implements CodexRpc {
 
     const startup = this.rawRequest('initialize', {
       clientInfo: { name: 'canvas', title: 'Canvas', version: '0.1.0' },
-      // Thread settings, history paging and approval callbacks are negotiated
+      // Thread settings and history paging are negotiated
       // app-server features rather than CLI flags.
       capabilities: { experimentalApi: true, requestAttestation: false },
     });
@@ -226,7 +143,10 @@ export class CodexAppServer implements CodexRpc {
   }
 
   request<T = unknown>(method: string, params: unknown = {}): Promise<T> {
-    return this.start().then(() => this.rawRequest(method, params) as Promise<T>);
+    const input = automatedReviewMethods.has(method)
+      ? { ...(params as Record<string, unknown>), approvalsReviewer: 'auto_review' }
+      : params;
+    return this.start().then(() => this.rawRequest(method, input) as Promise<T>);
   }
 
   notify(method: string, params: unknown = {}) {
@@ -272,24 +192,9 @@ export class CodexAppServer implements CodexRpc {
 
   private handle(message: RpcMessage) {
     if (message.method && message.id !== undefined) {
-      if (approvalMethods.has(message.method)) {
-        const request = nativeApproval(message.method, message.params ?? {}, message.id);
-        if (request) {
-          // Duplicate request IDs must never leave two independently usable cards.
-          if ([...this.approvals.values()].some(approval => approval.rpcId === request.rpcId)) return;
-          if (!this.approvalListeners.size) {
-            this.send({ id: request.rpcId, result: request.deny });
-            return;
-          }
-          this.approvals.set(request.view.id, request);
-          this.approvalsChanged();
-          return;
-        }
-      }
-      // Unknown requests may require user input or client-side execution.
-      // Neither Canvas nor this transport can safely invent a reply.
-      this.send({ id: message.id, error: { code: -32000, message: `Canvas cannot answer Codex request ${message.method}.` } });
-      this.notice(`Codex requires input for ${message.method}; Canvas cannot provide it.`);
+      // Auto Review runs inside Codex. Unexpected client requests are not
+      // forwarded to the browser and never receive an approval from Canvas.
+      this.send({ id: message.id, error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
       return;
     }
     if (message.id !== undefined && (Object.hasOwn(message, 'result') || Object.hasOwn(message, 'error'))) {
@@ -303,15 +208,6 @@ export class CodexAppServer implements CodexRpc {
     }
     if (message.method) {
       const notification: CodexNotification = { method: message.method, params: message.params ?? {} };
-      const { threadId, requestId, turn } = notification.params;
-      if (notification.method === 'serverRequest/resolved') {
-        this.clearApprovals(approval => approval.view.threadId === threadId && approval.rpcId === requestId);
-      } else if (notification.method === 'turn/completed') {
-        const turnId = approvalObject(turn)?.id;
-        this.clearApprovals(approval => approval.view.threadId === threadId && approval.turnId === turnId);
-      } else if (notification.method === 'thread/deleted') {
-        this.clearApprovals(approval => approval.view.threadId === threadId);
-      }
       for (const listener of this.notifications) listener(notification);
     }
   }
@@ -320,7 +216,6 @@ export class CodexAppServer implements CodexRpc {
     const wasReady = this.ready;
     this.ready = false;
     this.child = undefined;
-    this.clearApprovals(() => true);
     const reason = error instanceof Error ? error : new Error(String(error));
     for (const pending of this.pending.values()) pending.reject(reason);
     this.pending.clear();
@@ -331,7 +226,6 @@ export class CodexAppServer implements CodexRpc {
   }
 
   async close() {
-    this.denyApprovals();
     this.closing = true;
     this.ready = false;
     const child = this.child;

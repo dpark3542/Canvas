@@ -1,73 +1,49 @@
-import test from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { approvalTransportFixture } from './codex-approval-fixture.ts';
+import { CodexAppServer } from '../server/codex.ts';
 
-const command = 'item/commandExecution/requestApproval';
-const request = { threadId: 'thread-1', turnId: 'turn-1', itemId: 'item-1', command: 'printf test' };
+// Exercise the real stdio bridge without invoking a provider or any tools.
+function startFixture(t: TestContext) {
+  const mock = `
+    const lines = require('node:readline').createInterface({ input: process.stdin });
+    const send = message => process.stdout.write(JSON.stringify(message) + '\\n');
+    let pending;
+    lines.on('line', line => {
+      const message = JSON.parse(line);
+      if (message.id === undefined) return;
+      if (message.method === 'test/callback') {
+        pending = message.id;
+        send({ id: 'server-callback', method: message.params.method, params: message.params.data });
+      } else if (message.id === 'server-callback') {
+        send({ id: pending, result: message });
+      } else {
+        send({ id: message.id, result: message.params });
+      }
+    });
+  `;
+  const rpc = new CodexAppServer({ cwd: process.cwd(), command: process.execPath, args: ['-e', mock] });
+  t.after(() => rpc.close());
+  return rpc;
+}
 
-test('native approvals are denied without a UI, and unsupported requests fail closed', () => {
-  const { transport, sent } = approvalTransportFixture();
-  transport.handle({ id: 'approval-1', method: command, params: request });
-  assert.deepEqual(sent, [{ id: 'approval-1', result: { decision: 'decline' } }]);
-  transport.handle({ id: 'unsupported', method: 'execCommandApproval', params: {} });
-  transport.handle({ id: 'missing', method: command, params: {} });
-  for (const item of sent.slice(1)) assert(Object.hasOwn(item as object, 'error'));
-});
-
-test('approval decisions apply once to the exact live thread request', () => {
-  const { rpc, transport, sent } = approvalTransportFixture();
-  rpc.onApprovals(() => {});
-  transport.handle({ id: 'native-1', method: command, params: request });
-  transport.handle({ id: 'native-1', method: command, params: request });
-  assert.equal(sent.length, 0);
-  const [card, duplicate] = rpc.getApprovals('thread-1');
-  assert.equal(duplicate, undefined);
-  assert.notEqual(card.id, 'native-1');
-  assert.equal(card.command, request.command);
-  assert.equal(rpc.answerApproval('different-thread', card.id, 'allow'), false);
-  assert.equal(rpc.answerApproval('thread-1', card.id, 'allow'), true);
-  assert.equal(rpc.answerApproval('thread-1', card.id, 'allow'), false);
-  assert.deepEqual(sent, [{ id: 'native-1', result: { decision: 'accept' } }]);
-});
-
-test('does not offer session-wide or unsupported choices; permission grants are turn-scoped', () => {
-  const { rpc, transport, sent } = approvalTransportFixture();
-  rpc.onApprovals(() => {});
-  transport.handle({ id: 13, method: command, params: { ...request, availableDecisions: ['acceptForSession', 'cancel'] } });
-  const [card] = rpc.getApprovals('thread-1');
-  assert.equal(card.canAllow, false);
-  assert.equal(rpc.answerApproval('thread-1', card.id, 'allow'), false);
-  assert.equal(rpc.answerApproval('thread-1', card.id, 'deny'), true);
-  const permissions = { network: { enabled: true } };
-  transport.handle({ id: 14, method: 'item/permissions/requestApproval', params: { ...request, permissions: { ...permissions, fileSystem: null } } });
-  assert.equal(rpc.answerApproval('thread-1', rpc.getApprovals('thread-1')[0].id, 'allow'), true);
-  transport.handle({ id: 15, method: 'item/fileChange/requestApproval', params: { ...request, grantRoot: '/workspace' } });
-  assert.equal(rpc.answerApproval('thread-1', rpc.getApprovals('thread-1')[0].id, 'allow'), false);
-  assert.equal(rpc.answerApproval('thread-1', rpc.getApprovals('thread-1')[0].id, 'deny'), true);
-  transport.handle({ id: 16, method: 'item/fileChange/requestApproval', params: request });
-  assert.equal(rpc.answerApproval('thread-1', rpc.getApprovals('thread-1')[0].id, 'allow'), true);
-  assert.deepEqual(sent, [
-    { id: 13, result: { decision: 'cancel' } },
-    { id: 14, result: { permissions, scope: 'turn' } },
-    { id: 15, result: { decision: 'decline' } },
-    { id: 16, result: { decision: 'accept' } },
-  ]);
-});
-
-test('native resolution, turn end, and transport failure invalidate stale controls', () => {
-  const { rpc, transport, sent } = approvalTransportFixture();
-  rpc.onApprovals(() => {});
-  for (const [id, update] of [
-    [1, { method: 'serverRequest/resolved', params: { threadId: 'thread-1', requestId: 1 } }],
-    [2, { method: 'turn/completed', params: { threadId: 'thread-1', turn: { id: 'turn-1' } } }],
-  ] as const) {
-    transport.handle({ id, method: command, params: request });
-    const [card] = rpc.getApprovals('thread-1');
-    transport.handle(update);
-    assert.equal(rpc.answerApproval('thread-1', card.id, 'allow'), false);
+test('native Auto Review is forced for every thread and turn entry point without changing the sandbox', async t => {
+  const rpc = startFixture(t);
+  for (const method of ['thread/start', 'thread/resume', 'thread/fork', 'turn/start']) {
+    const supplied = { approvalsReviewer: 'user', cwd: '/fixture', approvalPolicy: 'never', sandbox: 'read-only' };
+    assert.deepEqual(await rpc.request(method, supplied), { ...supplied, approvalsReviewer: 'auto_review' });
+    assert.equal(supplied.approvalsReviewer, 'user', 'the input object is not mutated');
   }
-  transport.handle({ id: 3, method: command, params: request });
-  transport.fail(new Error('mock connection lost'));
-  assert.deepEqual(rpc.getApprovals('thread-1'), []);
-  assert.deepEqual(sent, []);
+  assert.deepEqual(await rpc.request('thread/read', { threadId: 'id' }), { threadId: 'id' });
+});
+
+test('unexpected permission requests fail closed and are not forwarded as notices or events', async t => {
+  const rpc = startFixture(t);
+  const events: unknown[] = [];
+  rpc.onNotice(value => events.push(value));
+  rpc.onNotification(value => events.push(value));
+  for (const method of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'execCommandApproval', 'item/tool/requestUserInput']) {
+    const reply = await rpc.request('test/callback', { method, data: { availableDecisions: ['accept'], request: 'not forwarded' } });
+    assert.deepEqual(reply, { id: 'server-callback', error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
+  }
+  assert.deepEqual(events, []);
 });

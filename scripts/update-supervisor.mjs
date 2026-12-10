@@ -52,7 +52,10 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   const secret = randomBytes(32).toString('hex');
   const tracking = 'refs/canvas-updater/' + randomUUID();
   const options = { cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 };
-  const git = async (...args) => (await exec('git', args, { ...options, timeout: 45_000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' } })).stdout.trim();
+  const runGit = async (timeout, ...args) => (await exec('git', args, {
+    ...options, timeout, env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' },
+  })).stdout.trim();
+  const git = (...args) => runGit(45_000, ...args);
   let origin, startHead;
   if (dev) try {
     origin = await git('remote', 'get-url', 'origin');
@@ -73,6 +76,7 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   let revision = randomUUID(), phase = 'idle', generation;
   let working = { root: projectRoot, head: startHead }, child, publicPort, timer, polling;
   let refused, staged, reportedCheckout = false;
+  let launching = true;
   let reviewedWork = 0, autoStopped = false, preparingShutdown = false;
 
   function trusted(req) {
@@ -93,6 +97,7 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   const snapshot = () => ({ phase, revision, ...(generation ? { generation } : {}), ...(preparingShutdown ? { shutdown: true } : {}) });
   async function handle(req, res) {
     if (!trusted(req)) return write(res, 403, { error: 'Untrusted browser request.' });
+    if (launching) return write(res, 503, { error: 'Canvas is starting.' });
     let pathname;
     try { pathname = decodeURIComponent(new URL(req.url ?? '/', 'http://127.0.0.1').pathname); }
     catch { return write(res, 400, { error: 'Invalid request.' }); }
@@ -298,7 +303,7 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   }
 
   let lastFetch = 0;
-  async function tick() {
+  async function tick(startup = false) {
     if (stopping.signal.aborted) return;
     const status = await drain('status');
     if (!status.ok) return;
@@ -319,7 +324,8 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
       }
       reportedCheckout = false;
       lastFetch = Date.now();
-      await git('fetch', '--no-tags', 'origin', '+refs/heads/main:' + tracking);
+      if (startup) log('Checking for Canvas updates…');
+      await runGit(startup ? 6_000 : 45_000, 'fetch', '--no-tags', 'origin', '+refs/heads/main:' + tracking);
       const head = await git('rev-parse', tracking);
       if (!hash.test(head) || head === working.head || head === refused) {
         await removeStage(staged); staged = undefined;
@@ -343,11 +349,27 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     publicPort = await listen(server, port);
     child = spawnApp(projectRoot);
     await ready(child);
-  } catch (error) { await stopChild(child).catch(() => {}); server.close(); throw error; }
+    // Use the private backend for the saved toggle and normal drain/rollback
+    // checks, but don't admit browser work before the startup check finishes.
+    if (origin) {
+      await tick(true).catch(reportSkippedUpdate);
+      await ready(child);
+    }
+    launching = false;
+  } catch (error) {
+    await stopChild(child).catch(() => {});
+    server.close();
+    await Promise.all([...roots].map(removeStage));
+    if (origin) await git('update-ref', '-d', tracking).catch(() => {});
+    throw error;
+  }
   const url = `http://127.0.0.1:${publicPort}`;
+  function reportSkippedUpdate(error) {
+    if (!stopping.signal.aborted) log(`Canvas update skipped: ${String(error.message).split('\n')[0]}`);
+  }
   function check() {
     if (polling || autoStopped || stopping.signal.aborted) return polling;
-    polling = tick().catch(error => { if (!stopping.signal.aborted) log(`Canvas update skipped: ${String(error.message).split('\n')[0]}`); })
+    polling = tick().catch(reportSkippedUpdate)
       .finally(() => { polling = undefined; if (autoStopped) onShutdown?.(); });
     return polling;
   }

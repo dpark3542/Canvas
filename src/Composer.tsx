@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { Model, SessionState } from '../shared.ts';
+import type { Model, SessionState, ThinkingLevel } from '../shared.ts';
 import type { Annotation } from './annotations.ts';
 import { readImages, type Draft } from './drafts.ts';
 import { capabilityEdit, capabilityEnd, capabilityTokenEnd, capabilityMentions, capabilitySelections, capabilityToken, matchCapabilityMentions, moveCapabilities, reservedCapabilityName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
@@ -11,9 +11,9 @@ import { matches, shortcuts } from './shortcuts.ts';
 
 const goalOption = { id: 'goal', kind: 'command', name: 'goal', label: 'Goal', description: '' } as const;
 
-export function Composer({ draft, update, busy, pending, connected, hasMessages, state, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities }: {
+export function Composer({ draft, update, busy, pending, connected, hasMessages, state, model, thinkingLevel, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities }: {
   draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; connected: boolean; hasMessages: boolean;
-  state: SessionState | null; models: Model[]; levels: string[];
+  state: SessionState | null; model?: Model; thinkingLevel?: ThinkingLevel; models: Model[]; levels: string[];
   onSend: () => void; onStop: () => void; onCommand: (command: { type: 'set_model'; provider: string; modelId: string } | { type: 'set_thinking_level'; level: NonNullable<SessionState>['thinkingLevel'] }) => void;
   onAnnotation: (note: Annotation) => void; onError: (error: unknown) => void;
   loadCapabilities: () => Promise<Capability[]>; restoring: boolean; onAttachmentReading: (reading: boolean) => void;
@@ -124,7 +124,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   }, [draft.text, draft.capabilities]);
   const previousNotes = useRef(draft.annotations.length);
   useEffect(() => { if (draft.annotations.length > previousNotes.current) textarea.current?.focus(); previousNotes.current = draft.annotations.length; }, [draft.annotations.length]);
-  const currentModel = state?.model;
+  const currentModel = model;
   const choices = currentModel && !models.some(m => m.id === currentModel.id && m.provider === currentModel.provider) ? [currentModel, ...models] : models;
   const imageUnsupported = !!(draft.images.length && currentModel?.input && !currentModel.input.includes('image'));
   const hasContent = !!(draft.text.trim() || draft.annotations.length || draft.images.length);
@@ -220,8 +220,8 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
         {reading && <span className="attachment-status" role="status">Reading images…</span>}
         <div className="model-controls">
           {!!state?.pendingMessageCount && <span className="queue-status" role="status" title="Codex will apply follow-up messages after the current turn">{state.pendingMessageCount} follow-up{state.pendingMessageCount === 1 ? '' : 's'}</span>}
-          {currentModel ? <span className="select-control"><select aria-label="Model" title="Codex model" disabled={pending || busy || !connected} value={JSON.stringify([currentModel.provider, currentModel.id])} onChange={event => { const [provider, modelId] = JSON.parse(event.target.value); onCommand({ type: 'set_model', provider, modelId }); }}>{[...new Set(choices.map(m => m.provider))].map(provider => <optgroup label={provider} key={provider}>{choices.filter(m => m.provider === provider).map(m => <option key={m.id} value={JSON.stringify([m.provider, m.id])}>{m.name || m.id}</option>)}</optgroup>)}</select><Icon name="chevron" size={12} /></span> : <span className="model-default">Codex defaults</span>}
-          {levels.length > 1 && <span className="select-control"><select aria-label="Thinking level" title="Thinking level" disabled={pending || busy || !connected} value={state?.thinkingLevel} onChange={event => onCommand({ type: 'set_thinking_level', level: event.target.value as SessionState['thinkingLevel'] })}>{levels.map(level => <option key={level} value={level}>{level === 'xhigh' ? 'Extra high' : level[0].toUpperCase() + level.slice(1)}</option>)}</select><Icon name="chevron" size={12} /></span>}
+          {currentModel ? <span className="select-control"><select aria-label="Model" title="Codex model" disabled={pending || busy || !connected} value={JSON.stringify([currentModel.provider, currentModel.id])} onChange={event => { const [provider, modelId] = JSON.parse(event.target.value); onCommand({ type: 'set_model', provider, modelId }); }}>{[...new Set(choices.map(m => m.provider))].map(provider => <optgroup label={provider} key={provider}>{choices.filter(m => m.provider === provider).map(m => <option key={m.id} value={JSON.stringify([m.provider, m.id])}>{m.name || m.id}</option>)}</optgroup>)}</select><Icon name="chevron" size={12} /></span> : null}
+          {levels.length > 1 && <span className="select-control"><select aria-label="Thinking level" title="Thinking level" disabled={pending || busy || !connected} value={thinkingLevel} onChange={event => onCommand({ type: 'set_thinking_level', level: event.target.value as SessionState['thinkingLevel'] })}>{levels.map(level => <option key={level} value={level}>{level === 'xhigh' ? 'Extra high' : level[0].toUpperCase() + level.slice(1)}</option>)}</select><Icon name="chevron" size={12} /></span>}
         </div>
         {busy && hasContent && <button className="send" type="submit" aria-label="Steer response" title="Send to steer Codex · Enter" disabled={!canSend || pending}><Icon name="arrow" size={21} /></button>}
         {busy || pending ? <button className="send" type="button" aria-label="Interrupt generation" title={`Stop and clear pending follow-ups · ${shortcuts.interrupt.label}`} onClick={onStop} disabled={!state || !connected}><Icon name="stop" size={19} /></button> : <button className="send" type="submit" aria-label="Send prompt" title={imageUnsupported ? 'This model does not accept images' : `Send · ${shortcuts.send.label}`} disabled={!canSend || pending}><Icon name="arrow" size={21} /></button>}

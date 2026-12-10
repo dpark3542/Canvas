@@ -17,7 +17,7 @@ test('collapsed desktop sidebars remain as matching rails with their reopen cont
   try {
     await app.agent.open({ cwd: fixture.cwd });
     await page.goto(`${app.url}/#${app.token}`);
-    await expect(page.locator('.sidebar-header .sidebar-brand')).toHaveText(`Canvas ${buildVersion ?? 'version unavailable'}`);
+    await expect(page.locator('.sidebar-header .sidebar-brand')).toHaveText(buildVersion ? `Canvas ${buildVersion}` : 'Canvas');
     const collapseLeft = page.getByRole('button', { name: 'Collapse sidebar' });
     const expandLeft = page.getByRole('button', { name: 'Expand sidebar' });
     const openDetails = page.getByRole('button', { name: 'Open conversation details' });

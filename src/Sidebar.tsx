@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperti
 import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
 import { UNSORTED, dropFolder, folderAncestors, folderChildren, orderedSessions, placeSession, relocateFolder } from '../folders.ts';
 import { HooksMenu } from './HooksMenu.tsx';
+import { UsagePanel } from './UsagePanel.tsx';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import { Icon } from './Icon.tsx';
 import { shortcuts } from './shortcuts.ts';
@@ -229,7 +230,7 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, sessions,
   return <>
     <button className="sidebar-backdrop" aria-label="Close sidebar" tabIndex={-1} onClick={onClose} />
     <aside className="sidebar" ref={sidebar}>
-      <div className="sidebar-header"><div className="sidebar-brand"><strong>Canvas</strong>{' '}<span className="sidebar-version">{__CANVAS_BUILD_VERSION__ ?? 'version unavailable'}</span></div><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button></div>
+      <div className="sidebar-header"><div className="sidebar-brand"><strong>Canvas</strong>{__CANVAS_BUILD_VERSION__ && <>{' '}<span className="sidebar-version">{__CANVAS_BUILD_VERSION__}</span></>}</div><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button></div>
       <div className="sidebar-actions">
         <button className="new-session" onClick={onNew} disabled={pending}><Icon name="edit" />New chat</button>
         <button className="new-session new-folder" onClick={onNewFolder} disabled={pending}><Icon name="folder" />New folder</button>
@@ -243,7 +244,6 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, sessions,
       </div>
       <nav aria-label="Sessions">
         {folderChildren(metadata.groups).map(folder => folderView(folder))}
-        {!sessions.length && <p className="sidebar-empty">Your conversations will appear here.</p>}
       </nav>
       {menuVisible && <div className="menu-panel sidebar-row-context" ref={rowPanel} popover="manual" role="group"
         aria-label={menuSession ? 'Chat actions' : 'Folder actions'}
@@ -272,30 +272,23 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, sessions,
         </>}
       </div>}
       <div className="sidebar-footer">
-        {usage && <div className="usage-panel" role="status" aria-label="Usage"><strong>Usage</strong>{usage.map((line, index) => {
-          const [quota, reset] = line.split(' · Reset ');
-          if (line.startsWith('Reset ')) return <div className="usage-row usage-manual-reset" key={index} title="Manual usage reset availability and expiry"><span>Reset </span><span className="usage-reset">{line.slice(6)}</span></div>;
-          return reset === undefined ? <div key={index}>{line}</div> : <div className="usage-row" key={index}><span>{quota} </span><span className="usage-reset">Reset {reset}</span></div>;
-        })}</div>}
+        {usage && <UsagePanel lines={usage} />}
         <div className="sidebar-footer-controls"><details className="sidebar-settings">
           <summary role="button" aria-label="Settings" title="Settings"><Icon name="settings" /></summary>
           <div className="sidebar-settings-panel" aria-label="Canvas settings">
-            <button type="button" className="context-switch" role="switch" aria-checked={contextEnabled} aria-describedby="context-setting-description"
+            <button type="button" className="context-switch" role="switch" aria-checked={contextEnabled}
               onClick={() => onSave({ ...metadata, contextEnabled: !contextEnabled })}>
               <span>Context</span><span className="context-switch-track" aria-hidden="true" />
             </button>
-            <p id="context-setting-description">Carry explicit assumptions and agent permission limits across turns.</p>
-            <button type="button" className="context-switch" role="switch" aria-checked={notePolishEnabled} aria-describedby="note-polish-setting-description"
+            <button type="button" className="context-switch" role="switch" aria-checked={notePolishEnabled}
               onClick={() => onSave({ ...metadata, notePolishEnabled: !notePolishEnabled })}>
               <span>Auto-polish notes</span><span className="context-switch-track" aria-hidden="true" />
             </button>
-            <p id="note-polish-setting-description">Send only submitted notes to a separate model for grammar and formatting, never to your chat.</p>
             {autoUpdateAvailable && <>
-              <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled} aria-describedby="auto-update-setting-description"
+              <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled}
                 onClick={() => onSave({ ...metadata, autoUpdateEnabled: !autoUpdateEnabled })}>
                 <span>Auto-update</span><span className="context-switch-track" aria-hidden="true" />
               </button>
-              <p id="auto-update-setting-description">Install updates from origin/main when Canvas is idle.</p>
             </>}
           </div>
         </details>

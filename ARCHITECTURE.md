@@ -4,7 +4,7 @@ Canvas is a local browser UI over the Codex app-server JSON-RPC protocol. It is 
 
 ## Codex integration
 
-`server/codex.ts` starts one long-lived `codex app-server --stdio` transport and performs JSON-RPC initialization with the required capabilities. It correlates requests, forwards notifications, reports connection failures, and automatically accepts native command, file-change, and permission approval callbacks. Other callbacks that require real user input or client-side tool execution are rejected.
+`server/codex.ts` starts one long-lived `codex app-server --stdio` transport and performs JSON-RPC initialization with the required capabilities. It correlates requests, forwards notifications, and pins the native Auto Review reviewer at thread and turn boundaries. Canvas never forwards approval requests or grants permissions itself; unsupported client callbacks fail closed.
 
 `server/agent.ts` maps Codex threads, turns, items, deltas, tool lifecycle notifications, interruption, forks, model settings, reasoning effort, and native follow-ups into Canvas's transport-neutral reducer events. A busy thread can remain in the same app-server while Canvas changes views; it is tracked as a background run until the turn completes.
 
@@ -28,7 +28,7 @@ The loopback HTTP server uses a launch-token-to-HttpOnly-cookie handshake and sa
 
 ## Tools and safety
 
-Codex built-in command, file-change, MCP, dynamic-tool, web-search, image-view, and collaboration items are projected into Canvas activity blocks. Canvas does not reinterpret commands or translate shells. Canvas auto-approves Codex command/file/permission callbacks; Codex remains authoritative for sandbox enforcement.
+Codex built-in command, file-change, MCP, dynamic-tool, web-search, image-view, and collaboration items are projected into Canvas activity blocks. Canvas does not reinterpret commands or translate shells. Codex’s native Auto Review handles permission decisions, and Codex remains authoritative for sandbox enforcement.
 
 ## Usage
 
