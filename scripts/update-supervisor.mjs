@@ -41,12 +41,13 @@ async function body(req) {
   }
   const value = JSON.parse(Buffer.concat(chunks).toString());
   if (!value || typeof value.id !== 'string' || !tabId.test(value.id) || typeof value.blocked !== 'boolean' ||
+      (value.shutdownBlocked !== undefined && typeof value.shutdownBlocked !== 'boolean') ||
       (value.locked !== undefined && (typeof value.locked !== 'string' || !tabId.test(value.locked))) ||
       (value.leaving !== undefined && value.leaving !== true)) throw Error();
   return value;
 }
 
-export async function startUpdateSupervisor(projectRoot, { port = 5173, interval = 180_000, log = console.log, skipUnsupported = false, dev = true, shutdownHook, onShutdown } = {}) {
+export async function startUpdateSupervisor(projectRoot, { port = 5173, interval = 180_000, log = console.log, skipUnsupported = false, dev = true, shutdownHook, shutdownHookConfig, onShutdown } = {}) {
   const stopping = new AbortController();
   const auth = randomBytes(32).toString('hex');
   const secret = randomBytes(32).toString('hex');
@@ -63,8 +64,8 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     if (!hash.test(startHead) || await git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('Unsupported checkout.');
   } catch (error) {
     origin = startHead = undefined;
-    if (!shutdownHook && skipUnsupported) return;
-    if (!shutdownHook) throw new Error('Canvas auto-update runs only from a local main checkout with an origin remote.', { cause: error });
+    if (!shutdownHook && !shutdownHookConfig && skipUnsupported) return;
+    if (!shutdownHook && !shutdownHookConfig) throw new Error('Canvas auto-update runs only from a local main checkout with an origin remote.', { cause: error });
   }
   const reservation = createServer();
   const childPort = await listen(reservation, 0);
@@ -77,7 +78,7 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   let working = { root: projectRoot, head: startHead }, child, publicPort, timer, polling;
   let refused, staged, reportedCheckout = false;
   let launching = true;
-  let reviewedWork = 0, autoStopped = false, preparingShutdown = false;
+  let reviewed, autoStopped = false, preparingShutdown = false;
 
   function trusted(req) {
     const host = req.headers.host;
@@ -134,16 +135,17 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
   }
 
   const server = createServer((req, res) => { void handle(req, res).catch(() => { if (!res.headersSent) write(res, 500, { error: 'Update supervisor error.' }); else res.destroy(); }); });
-  async function drain(action, workVersion) {
+  async function drain(action, workVersion, hookPath) {
     return fetch(backend + privatePath, {
       method: 'POST', signal: AbortSignal.timeout(4_000),
       headers: { Origin: backend, Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json', 'X-Canvas-Request': '1' },
-      body: JSON.stringify({ action, workVersion }),
+      body: JSON.stringify({ action, workVersion, hookPath }),
     });
   }
   function spawnApp(root) {
     const env = { ...process.env, CANVAS_SUPERVISOR_TOKEN: secret, CANVAS_LAUNCH_TOKEN: auth,
-      CANVAS_SUPERVISOR_UPDATES: origin ? '1' : '0', CANVAS_SHUTDOWN_HOOK: shutdownHook ?? '' };
+      CANVAS_SUPERVISOR_UPDATES: origin ? '1' : '0', CANVAS_SHUTDOWN_HOOK: shutdownHook ?? '',
+      CANVAS_SHUTDOWN_HOOK_CONFIG: shutdownHookConfig ?? '' };
     if (dev && process.platform === 'win32' && process.arch === 'x64') {
       const binding = join(root, 'node_modules/@rolldown/binding-win32-x64-msvc/rolldown-binding.win32-x64-msvc.node');
       if (existsSync(binding)) env.NAPI_RS_NATIVE_LIBRARY_PATH ??= binding;
@@ -170,10 +172,10 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     };
     await Promise.race([check(), processChild.dead.then(error => { throw error; })]);
   }
-  async function stopChild(instance, locked = false, workVersion) {
+  async function stopChild(instance, locked = false, workVersion, hookPath) {
     if (!instance) return;
     if (locked) {
-      const response = await drain('shutdown', workVersion);
+      const response = await drain('shutdown', workVersion, hookPath);
       if (response.status === 409) return false;
       if (!response.ok) throw new Error('Canvas could not shut down safely.');
     }
@@ -239,7 +241,7 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
       phase = 'updating';
       if (!(await stopChild(child, true))) return false;
       child = undefined; restarted = true;
-      reviewedWork = 0;
+      reviewed = undefined;
       if (stopping.signal.aborted) return false;
       child = spawnApp(candidate.root);
       await ready(child);
@@ -267,30 +269,31 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
       generation = undefined;
     }
   }
-  async function considerShutdown(workVersion) {
-    const browserBlocked = () => { prune(); return [...tabs.values()].some(tab => tab.blocked); };
-    if (!shutdownHook || !Number.isSafeInteger(workVersion) || workVersion <= reviewedWork ||
-        browserBlocked() || !(await drain('check', workVersion)).ok || stopping.signal.aborted) return;
-    if (!(await runShutdownHook(shutdownHook, projectRoot, stopping.signal))) {
-      reviewedWork = workVersion;
+  async function considerShutdown(workVersion, hookPath) {
+    const browserBlocked = () => { prune(); return [...tabs.values()].some(tab => tab.blocked || tab.shutdownBlocked); };
+    if (!hookPath || !Number.isSafeInteger(workVersion) || workVersion < 1 ||
+        (reviewed?.path === hookPath && workVersion <= reviewed.version) ||
+        browserBlocked() || !(await drain('check', workVersion, hookPath)).ok || stopping.signal.aborted) return;
+    if (!(await runShutdownHook(hookPath, projectRoot, stopping.signal))) {
+      reviewed = { path: hookPath, version: workVersion };
       return;
     }
-    if (browserBlocked() || !(await drain('check', workVersion)).ok || stopping.signal.aborted) return;
+    if (browserBlocked() || !(await drain('check', workVersion, hookPath)).ok || stopping.signal.aborted) return;
 
     phase = 'prepare'; preparingShutdown = true; generation = randomUUID();
     let locked = false;
     try {
       const until = Date.now() + 6500;
-      const browserReady = () => [...tabs.values()].every(tab => !tab.blocked && tab.locked === generation);
+      const browserReady = () => [...tabs.values()].every(tab => !tab.blocked && !tab.shutdownBlocked && tab.locked === generation);
       for (;;) {
         if (browserBlocked() || stopping.signal.aborted || Date.now() > until) return;
         if (browserReady()) break;
         await delay(100);
       }
-      locked = (await drain('lock', workVersion)).ok;
+      locked = (await drain('lock', workVersion, hookPath)).ok;
       if (!locked || !browserReady() || stopping.signal.aborted) return;
       phase = 'stopping';
-      if (!(await stopChild(child, true, workVersion))) return;
+      if (!(await stopChild(child, true, workVersion, hookPath))) return;
       child = undefined;
       autoStopped = true;
       log('Canvas stopped by its auto-shutdown hook.');
@@ -307,8 +310,8 @@ export async function startUpdateSupervisor(projectRoot, { port = 5173, interval
     if (stopping.signal.aborted) return;
     const status = await drain('status');
     if (!status.ok) return;
-    const { enabled, workVersion } = await status.json();
-    await considerShutdown(workVersion);
+    const { enabled, workVersion, hookPath } = await status.json();
+    await considerShutdown(workVersion, shutdownHookConfig ? hookPath : shutdownHook);
     if (autoStopped || stopping.signal.aborted || !origin) return;
     if (enabled !== true) {
       await removeStage(staged); staged = undefined;

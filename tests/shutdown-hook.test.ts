@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { join, delimiter, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -42,7 +42,7 @@ async function eventually<T>(check: () => Promise<T | undefined>) {
   throw new Error('Timed out waiting for the Canvas shutdown hook test.');
 }
 
-test('the real launcher stops Canvas only after a fresh successful check and a draft-free lock',
+test('the launcher applies saved hook paths live, and stops only after a fresh check and a draft-free lock',
   { skip: process.platform === 'win32', timeout: 35_000 }, async t => {
     const fixture = await createFixture();
     const marker = join(fixture.root, 'runs');
@@ -77,9 +77,6 @@ test('the real launcher stops Canvas only after a fresh successful check and a d
       }
       process.exit(mode === 'veto' ? 1 : 0);
     `);
-    const settings = join(fixture.root, '.canvas');
-    await mkdir(settings);
-    await writeFile(join(settings, 'hooks.json'), JSON.stringify({ autoShutdown: script }));
     const child = spawn(process.execPath, ['scripts/start.mjs'], {
       env: { ...process.env, HOME: fixture.root, PORT: '0', PATH: fixture.root + delimiter + process.env.PATH,
         CANVAS_TEST_NODE: process.execPath, CANVAS_TEST_CODEX: fake, CANVAS_DATA_DIR: join(fixture.root, 'data') },
@@ -100,12 +97,19 @@ test('the real launcher stops Canvas only after a fresh successful check and a d
       ...(body && { method: 'POST', body: JSON.stringify(body) }),
       headers: { Cookie: cookie, Origin: origin, 'X-Canvas-Request': '1', 'Content-Type': 'application/json', ...headers },
     });
+    assert.equal((await request('shutdown-hook', { path: script })).status, 401);
     const connected = await request('connect', {}, { Authorization: 'Bearer ' + token });
     assert.equal(connected.status, 200);
     cookie = connected.headers.get('set-cookie')!.split(';', 1)[0];
     const boot = await (await request('bootstrap')).json();
-    assert.equal(boot.shutdownHook, resolve(script));
+    assert.equal(boot.shutdownHook, undefined);
+    assert.equal(boot.shutdownHookEditable, true);
     assert.equal(boot.autoUpdateAvailable, undefined);
+    const saveHook = (path: string) => request('shutdown-hook', { path });
+    assert.equal((await saveHook('./relative.mjs')).status, 400);
+    assert.equal((await request('shutdown-hook', { path: script }, { Origin: 'http://example.test' })).status, 403);
+    assert.deepEqual(await (await saveHook(script)).json(), { shutdownHook: resolve(script) });
+    assert.equal((await (await request('bootstrap')).json()).shutdownHook, resolve(script));
     const readRuns = () => readFile(marker, 'utf8').catch(() => '');
     await delay(2500);
     assert.equal(await readRuns(), '', 'do not run at startup');
@@ -123,25 +127,28 @@ test('the real launcher stops Canvas only after a fresh successful check and a d
 
     await writeFile(mode, 'gate');
     const id = randomUUID();
-    const report = async (blocked: boolean, locked?: string) => {
-      const response = await request('update/status', { id, blocked, locked });
+    const report = async (blocked: boolean, locked?: string, shutdownBlocked?: boolean) => {
+      const response = await request('update/status', { id, blocked, locked, shutdownBlocked });
       assert.equal(response.status, 200);
       return response.json();
     };
-    await report(true);
+    await report(false, undefined, true);
     await send('second turn');
     await delay(2500);
-    assert.equal(await readRuns(), 'veto\n', 'a draft blocks even evaluating the predicate');
+    assert.equal(await readRuns(), 'veto\n', 'a saved draft can block evaluating the shutdown predicate without blocking updates');
     await report(false);
     await eventually(async () => (await readRuns()).includes('gate\n') ? true : undefined);
     await send('new turn while an older check is outstanding');
+    assert.deepEqual(await (await saveHook('')).json(), { shutdownHook: null });
     await writeFile(release, 'yes');
     await delay(250);
-    assert.equal((await report(false)).phase, 'idle', 'an old approval cannot stop a newer work cycle');
+    assert.equal((await report(false)).phase, 'idle', 'a cleared hook cannot stop Canvas using an outstanding verdict');
     assert.equal(child.exitCode, null);
+    assert.equal((await (await request('bootstrap')).json()).shutdownHook, undefined);
 
     await writeFile(mode, 'allow');
     await report(false);
+    assert.deepEqual(await (await saveHook(script)).json(), { shutdownHook: resolve(script) });
     const generation = await eventually(async () => {
       const status = await report(false);
       return status.phase === 'prepare' && status.shutdown ? status.generation : undefined;

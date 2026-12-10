@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { loadDraft, type Draft } from './drafts.ts';
-import { hasUnsentNoteDraft } from './Notes.tsx';
 
 const endpoint = '/api/update/status';
 const draftPrefix = 'canvas.draft.';
@@ -15,8 +14,20 @@ export function takeUpdateResume() {
 }
 const hasDraft = (draft: Draft) => !!(draft.text || draft.images.length || draft.annotations.length);
 
-export function hasUnsentDraft(current: Draft, drafts: Record<string, Draft>, archivedSessionIds?: readonly string[]) {
-  if (hasDraft(current) || Object.values(drafts).some(hasDraft) || hasUnsentNoteDraft(undefined, archivedSessionIds)) return true;
+export function hasUnsavedPromptDraft(key: string, current: Draft, drafts: Record<string, Draft>) {
+  const differsFromStorage = (key: string, draft: Draft) => {
+    if (draft.images.length) return true; // Pending images only live in memory.
+    if (!hasDraft(draft)) return false;
+    const saved = loadDraft(key);
+    return draft.text !== saved.text || JSON.stringify(draft.annotations) !== JSON.stringify(saved.annotations) ||
+      JSON.stringify(draft.capabilities ?? []) !== JSON.stringify(saved.capabilities ?? []);
+  };
+  return differsFromStorage(key, current) ||
+    Object.entries(drafts).some(([id, draft]) => id !== key && differsFromStorage(id, draft));
+}
+
+export function hasUnsentPromptDraft(current: Draft, drafts: Record<string, Draft>) {
+  if (hasDraft(current) || Object.values(drafts).some(hasDraft)) return true;
   try {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
@@ -28,11 +39,13 @@ export function hasUnsentDraft(current: Draft, drafts: Record<string, Draft>, ar
 
 type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'stopping' | 'ready'; shutdown?: boolean; generation?: string; revision: string };
 
-export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; isBlocked: () => boolean; sessionId?: string }) {
+export function Updater({ enabled, isBlocked, sessionId, promptText }: {
+  enabled: boolean; isBlocked: (shutdown: boolean) => boolean; sessionId?: string; promptText: string;
+}) {
   const [phase, setPhase] = useState<'update' | 'shutdown' | 'disconnected'>();
-  const latest = useRef({ isBlocked, sessionId });
+  const latest = useRef({ isBlocked, sessionId, promptText });
   const overlay = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { latest.current = { isBlocked, sessionId }; });
+  useLayoutEffect(() => { latest.current = { isBlocked, sessionId, promptText }; });
   useLayoutEffect(() => { if (phase) overlay.current?.focus({ preventScroll: true }); }, [phase]);
 
   useEffect(() => {
@@ -62,10 +75,13 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
     interactionEvents.forEach(type => window.addEventListener(type, blockInteraction, { capture: true, passive: false }));
     document.addEventListener('compositionstart', beginComposition, true);
     document.addEventListener('compositionend', endComposition, true);
-    const blocked = () => composing || latest.current.isBlocked() || !!app.querySelector('.sidebar-resize[data-resizing]') ||
-      !!app.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]')?.value ||
-      !!app.querySelector<HTMLTextAreaElement>('.annotation-editor textarea')?.value ||
-      !!app.querySelector<HTMLTextAreaElement>('textarea.private-notes')?.value.trim();
+    const blocked = (shutdown = false) => {
+      const prompt = app.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]');
+      return composing || (!!prompt && prompt.value !== latest.current.promptText) || latest.current.isBlocked(shutdown) ||
+        !!app.querySelector('.sidebar-resize[data-resizing]') ||
+        !!app.querySelector<HTMLTextAreaElement>('.annotation-editor textarea')?.value ||
+        !!app.querySelector<HTMLTextAreaElement>('textarea.private-notes')?.value.trim();
+    };
     function lock(generation: string, shutdown = false) {
       if (locked === generation) return;
       if (!locked) {
@@ -90,10 +106,11 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
       restoreFocus = undefined;
     }
     function report(leaving = false) {
+      const busy = !leaving && !locked && blocked();
       return fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1' },
-        body: JSON.stringify({ id, blocked: leaving || !!locked ? false : blocked(), locked, ...(leaving ? { leaving: true } : {}) }),
+        body: JSON.stringify({ id, blocked: busy, shutdownBlocked: busy || (!leaving && !locked && blocked(true)), locked, ...(leaving ? { leaving: true } : {}) }),
         ...(leaving ? { keepalive: true } : { signal: controller.signal }),
       });
     }
@@ -112,7 +129,7 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
         revision ??= status.revision;
         if (locked && shuttingDown && status.shutdown) setPhase('shutdown');
         if ((status.phase === 'ready' || status.phase === 'idle') && revision !== status.revision) {
-          // A suspended tab may miss ready; never reload it over an unsent draft.
+          // A suspended tab may miss ready; only reload when its draft can be restored.
           if (locked || !blocked()) {
             stopped = true;
             try {
@@ -124,9 +141,9 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
           }
         } else if (status.phase === 'prepare' && status.generation) {
           if (locked && locked !== status.generation) unlock();
-          if (!locked && !blocked()) { lock(status.generation, status.shutdown); delay = 0; }
+          if (!locked && !blocked(status.shutdown)) { lock(status.generation, status.shutdown); delay = 0; }
         } else if ((status.phase === 'updating' || status.phase === 'stopping') && status.generation) {
-          lock(status.generation, status.shutdown);
+          if (locked || !blocked(status.shutdown)) lock(status.generation, status.shutdown);
         } else {
           unlock();
         }

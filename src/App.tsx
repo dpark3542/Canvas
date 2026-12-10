@@ -6,11 +6,11 @@ import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
 import { RightPane } from './RightPane.tsx';
-import { removeNote } from './Notes.tsx';
+import { hasUnsentNoteDraft, removeNote } from './Notes.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
 import { Composer } from './Composer.tsx';
 import { getDraft, loadDraft, saveDraft, type Draft } from './drafts.ts';
-import { hasUnsentDraft, takeUpdateResume, Updater } from './Updater.tsx';
+import { hasUnsavedPromptDraft, hasUnsentPromptDraft, takeUpdateResume, Updater } from './Updater.tsx';
 import { GoalCard, GoalDialog } from './Goal.tsx';
 import { goalSlashCommand, type GoalAction, type ThreadGoal } from '../goals.ts';
 import { TextDialog, FolderDialog, RewriteDialog } from './Dialog.tsx';
@@ -529,7 +529,10 @@ export function App() {
   const rightWidth = Math.min(rightMax, rightResizeWidth ?? metadata?.rightPaneWidth ?? sidebarSizes.right);
   return <><div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px`, '--right-pane-open-width': `${rightWidth}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
-      {metadata && <Sidebar metadata={metadata} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} shutdownHook={boot?.shutdownHook} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      {metadata && <Sidebar metadata={metadata} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} shutdownHook={boot?.shutdownHook} saveShutdownHook={boot?.shutdownHookEditable ? async path => {
+        const { shutdownHook } = await api<{ shutdownHook: string | null }>('/api/shutdown-hook', { path });
+        setBoot(current => current && { ...current, shutdownHook: shutdownHook ?? undefined });
+      } : undefined} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>
@@ -570,10 +573,11 @@ export function App() {
     }} />}
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
   </div>
-    <Updater enabled={!!boot} sessionId={sessionId} isBlocked={() =>
-    !connected || pending || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.session-header-edit') ||
+    <Updater enabled={!!boot} sessionId={sessionId} promptText={draft.text} isBlocked={shutdown =>
+    !connected || pending || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.session-header-edit, .sidebar-hooks[open] .hook-path[data-unsaved]') ||
     view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' ||
-    !!view.state?.pendingMessageCount || hasUnsentDraft(draft, drafts, metadata?.archivedSessions)
+    !!view.state?.pendingMessageCount || hasUnsentNoteDraft(undefined, metadata?.archivedSessions) ||
+    (shutdown ? hasUnsentPromptDraft(draft, drafts) : hasUnsavedPromptDraft(draftKey, draft, drafts))
   } />
   </>;
 }

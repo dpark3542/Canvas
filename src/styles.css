@@ -137,6 +137,10 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .hook-actions button { padding: 4px 7px; }
 .hook-actions .hook-trust { border: 1px solid var(--border); }
 .hook-error { color: var(--error); }
+.hook-path { display: grid; gap: 4px; margin-top: 7px; }
+.hook-path-controls { display: flex; gap: 5px; }
+.hook-path-controls input { flex: 1; min-width: 0; padding: 5px 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); }
+.hook-path-controls button { padding: 4px 7px; border: 1px solid var(--border); }
 main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; min-width: 0; overflow: hidden; background: var(--surface); border-left: 1px solid var(--border); border-radius: 12px 0 0 12px; }
 .right-pane { grid-area: 1 / 3; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; background: var(--sidebar); border-left: 1px solid var(--border); padding: 12px 10px; scrollbar-width: thin; scrollbar-color: var(--border) transparent; }
 .right-pane-header { display: flex; align-items: center; justify-content: space-between; min-height: 34px; padding: 2px 8px 5px 7px; }

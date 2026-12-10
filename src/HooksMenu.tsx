@@ -6,11 +6,12 @@ type Props = {
   sessionId?: string;
   pending: boolean;
   shutdownHook?: string;
+  saveShutdownHook?: (path: string) => Promise<void>;
   loadHooks: () => Promise<HooksView>;
   changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
 };
 
-export function HooksMenu({ sessionId, pending, shutdownHook, loadHooks, changeHook }: Props) {
+export function HooksMenu({ sessionId, pending, shutdownHook, saveShutdownHook, loadHooks, changeHook }: Props) {
   const [view, setView] = useState<{ sessionId?: string; result: HooksView }>();
   const [saving, setSaving] = useState<string>();
   const [error, setError] = useState('');
@@ -88,9 +89,35 @@ export function HooksMenu({ sessionId, pending, shutdownHook, loadHooks, changeH
         <strong className="hook-section-heading">Canvas Hooks</strong>
         <section className="hook-row" aria-label="Auto-shutdown hook">
           <div className="hook-heading"><strong>Auto-shutdown</strong><span className="hook-state">{shutdownHook ? 'Configured' : 'Off'}</span></div>
-          {shutdownHook && <code className="hook-command">{shutdownHook}</code>}
+          {saveShutdownHook ? <ShutdownPath path={shutdownHook ?? ''} save={saveShutdownHook} pending={pending} />
+            : shutdownHook && <code className="hook-command">{shutdownHook}</code>}
         </section>
       </div>
     </div>
   </details>;
+}
+
+function ShutdownPath({ path, save, pending }: { path: string; save: (path: string) => Promise<void>; pending: boolean }) {
+  const [value, setValue] = useState(path);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { setValue(path); setError(''); }, [path]);
+  const disabled = pending || saving;
+  return <form className="hook-path" data-unsaved={path !== value || undefined} onSubmit={event => {
+    event.preventDefault();
+    if (disabled || path === value) return;
+    setSaving(true);
+    setError('');
+    void save(value).catch(error => {
+      setError(error instanceof Error ? error.message : 'Couldn’t save the script path.');
+    }).finally(() => setSaving(false));
+  }}>
+    <label htmlFor="canvas-shutdown-path">Script path</label>
+    <div className="hook-path-controls">
+      <input id="canvas-shutdown-path" type="text" spellCheck={false} autoComplete="off" maxLength={4096}
+        value={value} disabled={disabled} onChange={event => { setValue(event.target.value); setError(''); }} />
+      <button type="submit" disabled={disabled || value === path}>Save</button>
+    </div>
+    {error && <span className="hook-error" role="alert">{error}</span>}
+  </form>;
 }

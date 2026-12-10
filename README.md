@@ -27,15 +27,9 @@ npm run dev
 
 ### Auto-shutdown hook
 
-To opt in, set the absolute path to a trusted local script in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`):
+In **Hooks → Canvas Hooks → Auto-shutdown**, enter the absolute path to a trusted local script and click **Save**. Clear the path and save to turn it off. The path is stored in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`). There are no launch flags and saving does not require a restart.
 
-```json
-{
-  "autoShutdown": "C:/Users/you/scripts/can-stop.mjs"
-}
-```
-
-Launch normally with `npm run dev` or `npm start`. **Hooks → Canvas Hooks** shows the configured script separately from **Codex Hooks**. Canvas checks the script after work settles, when no sessions are running and no tab has an unsent draft. Exit `0` to allow Canvas to stop; a nonzero exit, failure, or ten-second timeout keeps it running. Canvas checks again before stopping. This closes Canvas and its Codex connection, not the machine. Remove `autoShutdown` to disable it on the next launch.
+Canvas checks the script after work settles, when no sessions are running and no tab has an unsent draft. Exit `0` to allow Canvas to stop; a nonzero exit, failure, or ten-second timeout keeps it running. This closes Canvas and its Codex connection, not the machine.
 
 JavaScript scripts run with the same Node executable as Canvas. Shell scripts (`.sh`) use Bash if available; Windows PowerShell scripts (`.ps1`) use the installed Windows PowerShell and its normal execution policy. Other executable files run directly. The script runs from Canvas's launch directory with your local account permissions. Use a script you trust, ideally outside directories your agents can edit.
 
@@ -94,6 +88,6 @@ Browser tests use an in-process Codex app-server test double and do not spend pr
 
 ### Dev updates
 
-On a local `main` checkout with an `origin` remote, run `npm run dev` and open the printed URL. Auto-update is on by default. Turn it on or off from the gear menu without restarting Canvas. While on, Canvas checks `origin/main` before opening the app and every three minutes after that. If Git is unreachable at startup, Canvas opens the local version. It installs dependencies and builds a candidate in a separate worktree, then waits for every open tab to have no unsent prompts, images, annotations, or note drafts and for Codex to have no active or queued work. The **Updating Canvas** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
+On a local `main` checkout with an `origin` remote, run `npm run dev` and open the printed URL. Auto-update is on by default. Turn it on or off from the gear menu without restarting Canvas. While on, Canvas checks `origin/main` before opening the app and every three minutes after that. If Git is unreachable at startup, Canvas opens the local version. It installs dependencies and builds a candidate in a separate worktree, then waits for active and queued work to finish. Saved prompt text and annotations stay in the browser and do not block an update. Pending images, unfinished annotation or note edits, and drafts the browser could not save still block it. The **Updating Canvas** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat.
 
 Local changes and divergent history are never overwritten. If a candidate cannot launch, Canvas restarts the prior version. Auto-update runs newly fetched project code and dependency scripts. Turn it off for any origin you do not trust. On other branches or outside a Git checkout, the dev launcher runs without auto-updates.
