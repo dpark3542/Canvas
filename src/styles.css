@@ -107,10 +107,8 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .usage-table th { font-weight: 500; }
 .usage-table th:first-child { padding-inline-start: 0; text-align: left; }
 .usage-table :is(th, td):last-child { padding-inline-end: 0; }
-.usage-table thead { border-bottom: 1px solid var(--border); }
 .usage-table tbody { color: var(--text); }
 .usage-table tbody td:last-child { color: var(--muted); }
-.usage-table tfoot { border-top: 1px solid var(--border); }
 .sidebar-footer-controls { display: flex; align-items: center; gap: 6px; position: relative; margin: 1px 0 -3px; }
 .usage-panel + .sidebar-footer-controls { margin-top: 7px; }
 .sidebar-footer-controls > details > summary { display: flex; align-items: center; gap: 6px; min-width: 30px; height: 30px; padding: 0 6px; list-style: none; border-radius: 7px; color: var(--text); cursor: pointer; }
@@ -243,11 +241,11 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .message:hover > .message-actions, .message:focus-within > .message-actions { opacity: 1; }
 .message.user > .message-actions { left: auto; right: 0; bottom: -26px; }
 .message.user { margin: 24px 0 42px auto; max-width: 85%; background: var(--user-bubble); color: var(--user-text); border-radius: 22px; padding: 10px 17px; width: fit-content; }
-.message.user.has-annotations { display: grid; justify-items: end; gap: 7px; background: none; padding: 0; }
+.message.user.has-annotations { display: grid; width: 85%; grid-template-columns: minmax(0, 1fr); justify-items: end; gap: 7px; background: none; padding: 0; }
 .annotated-message-body { min-width: 0; max-width: 100%; background: var(--user-bubble); border-radius: 22px; padding: 10px 17px; }
-.sent-annotations { display: grid; justify-items: end; gap: 6px; max-width: 100%; padding: 0; margin: 0; list-style: none; }
-.sent-annotations > li { min-width: 0; max-width: 100%; }
-.sent-annotation { display: block; text-align: left; cursor: pointer; width: fit-content; min-width: 0; max-width: min(100%, 300px); max-height: 100px; overflow: auto; overscroll-behavior: contain; padding: 7px 10px; border: 1px solid var(--border); border-left: 3px solid #e6c55a; border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
+.sent-annotations { display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: flex-start; gap: 6px; width: 100%; min-width: 0; padding: 0; margin: 0; list-style: none; }
+.sent-annotations > li { flex: 0 1 auto; min-width: 0; max-width: min(100%, 300px); }
+.sent-annotation { display: block; text-align: left; cursor: pointer; width: fit-content; min-width: 0; max-width: 100%; max-height: 100px; overflow: auto; overscroll-behavior: contain; padding: 7px 10px; border: 1px solid var(--border); border-left: 3px solid #e6c55a; border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; line-height: 1.35; white-space: pre-wrap; overflow-wrap: anywhere; }
 .sent-annotation-quote { display: flex; align-items: baseline; gap: 6px; margin: 0 0 3px; color: var(--activity-text); font-size: 12px; }
 .sent-annotation-quote > svg { flex: none; align-self: start; }
 .sent-annotation-quote > span { min-width: 0; }

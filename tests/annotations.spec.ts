@@ -139,3 +139,37 @@ test('sent annotations from older chats load earlier history and scroll smoothly
     await fixture.close();
   }
 });
+
+test('sent cards share rows and each row aligns with the message’s right edge', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    await page.setViewportSize({ width: 1050, height: 850 });
+    const opened = await app.agent.open({ cwd: fixture.cwd });
+    await app.agent.command(opened.state!.sessionId, { type: 'prompt', message: 'Use the annotations above.', annotations: [
+      ...Array.from({ length: 5 }, (_, index) => ({ quote: `Excerpt ${index + 1}`, comment: 'Keep this example compact and readable.', source: 'Codex message · 1' })),
+    ] });
+    await page.goto(`${app.url}/#${app.token}`);
+    const list = page.getByRole('list', { name: 'Sent annotations' });
+    await expect(list.getByRole('listitem')).toHaveCount(5);
+    async function measure() {
+      return list.evaluate(element => {
+        const right = element.parentElement!.querySelector('.annotated-message-body')!.getBoundingClientRect().right;
+        const rows: Record<number, { right: number; count: number }> = {};
+        for (const item of element.querySelectorAll('.sent-annotation')) {
+          const rect = item.getBoundingClientRect();
+          rows[rect.top] = { right: rect.right, count: 1 + (rows[rect.top]?.count ?? 0) };
+        }
+        return { right, rows: Object.values(rows) };
+      });
+    }
+    const desktop = await measure();
+    expect(desktop.rows.length).toBeGreaterThan(1);
+    expect(desktop.rows.some(row => row.count > 1)).toBe(true);
+    for (const row of desktop.rows) expect(row.right).toBeCloseTo(desktop.right, 0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(async () => (await measure()).rows.length).toBeGreaterThan(desktop.rows.length);
+    const mobile = await measure();
+    for (const row of mobile.rows) expect(row.right).toBeCloseTo(mobile.right, 0);
+  } finally { await app.close(); await fixture.close(); }
+});

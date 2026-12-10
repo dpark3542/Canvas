@@ -1,3 +1,4 @@
+import type { UsageReadout } from '../shared.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
 import { UNSORTED, dropFolder, folderAncestors, folderChildren, orderedSessions, placeSession, relocateFolder } from '../folders.ts';
@@ -17,7 +18,7 @@ type RowMenu = { trigger: HTMLButtonElement; x: number; y: number } &
 
 export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onDeleteFolder, onSave, onClose }: {
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
-  metadata: Metadata; autoUpdateAvailable?: boolean; shutdownHook?: string; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
+  metadata: Metadata; autoUpdateAvailable?: boolean; shutdownHook?: string; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: UsageReadout;
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
@@ -272,7 +273,7 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, sessions,
         </>}
       </div>}
       <div className="sidebar-footer">
-        {usage && <UsagePanel lines={usage} />}
+        {usage && <UsagePanel usage={usage} />}
         <div className="sidebar-footer-controls"><details className="sidebar-settings">
           <summary role="button" aria-label="Settings" title="Settings"><Icon name="settings" /></summary>
           <div className="sidebar-settings-panel" aria-label="Canvas settings">

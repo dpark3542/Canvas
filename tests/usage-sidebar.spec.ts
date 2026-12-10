@@ -11,6 +11,15 @@ test('shows the Usage panel only while the Codex auth file exists', async ({ pag
   await mkdir(process.env.CODEX_HOME);
   const auth = join(process.env.CODEX_HOME, 'auth.json');
 
+  const soon = Date.now() + 3 * 86_400_000;
+  const request = fixture.codex.request.bind(fixture.codex);
+  fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+    const result = await request<T>(method, params);
+    return method === 'account/rateLimits/read'
+      ? { ...result, rateLimitResetCredits: { availableCount: 2, credits: [{ expiresAt: soon }] } } as T
+      : result;
+  };
+
   try {
     const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
     try {
@@ -25,16 +34,25 @@ test('shows the Usage panel only while the Codex auth file exists', async ({ pag
 
       await writeFile(auth, 'not real credentials');
       const table = usage.getByRole('table', { name: 'Usage limits' });
-      await expect(table.getByRole('columnheader')).toHaveText(['Window', 'Used', 'Resets']);
+      await expect(table.getByRole('columnheader')).toHaveCount(0);
+      await expect(table.getByRole('rowheader')).toHaveText(['5 hr', 'Week', 'Reset']);
+      await expect(table.locator('tfoot')).toHaveCount(0);
       const primary = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: '5 hr', exact: true }) });
       const weekly = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Week', exact: true }) });
       await expect(primary.getByRole('cell').first()).toHaveText('12.5%');
       await expect(weekly.getByRole('cell').first()).toHaveText('48.2%');
       await expect(primary.getByRole('cell').last()).not.toBeEmpty();
-      await expect(table.getByRole('rowheader', { name: 'Manual reset' })).toBeVisible();
+      const reset = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Reset', exact: true }) });
+      await expect(reset.getByRole('cell')).toHaveText(['2', new Date(soon).toLocaleString([], {
+        weekday: 'short', hour: 'numeric', minute: '2-digit',
+      })]);
+      await expect(reset.getByRole('rowheader')).toHaveCSS('color', await primary.getByRole('rowheader').evaluate(el => getComputedStyle(el).color));
+      await expect(reset.getByRole('cell').first()).toHaveCSS('border-top-width', '0px');
       const primaryUsed = (await primary.getByRole('cell').first().boundingBox())!;
       const weeklyUsed = (await weekly.getByRole('cell').first().boundingBox())!;
+      const resetCount = (await reset.getByRole('cell').first().boundingBox())!;
       expect(primaryUsed.x + primaryUsed.width).toBe(weeklyUsed.x + weeklyUsed.width);
+      expect(resetCount.x + resetCount.width).toBe(weeklyUsed.x + weeklyUsed.width);
       const footer = page.locator('.sidebar-footer');
       await expect(usage).toHaveCSS('border-bottom-width', await footer.evaluate(el => getComputedStyle(el).borderTopWidth));
       await expect(usage).toHaveCSS('border-bottom-color', await footer.evaluate(el => getComputedStyle(el).borderTopColor));

@@ -99,8 +99,10 @@ export type Transcript = {
 };
 export type HistoryPosition = { revision: string; offset: number; before?: string };
 export type HistoryPage = HistoryPosition & Pick<Transcript, 'messages' | 'tools'>;
+export type UsageRow = { label: '5 hr' | 'Week' | 'Reset'; value: string; resets: string };
+export type UsageReadout = { rows?: UsageRow[]; status?: string };
 export type Snapshot = {
-  state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: string[]; error?: string;
+  state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: UsageReadout; error?: string;
   runningSessions: string[]; goal?: ThreadGoal | null;
 };
 export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean; shutdownHook?: string };

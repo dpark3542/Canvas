@@ -1,7 +1,7 @@
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
+import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -182,7 +182,7 @@ export function App() {
       }));
       listen<Metadata>('metadata', setMetadata);
       listen<string>('notice', setNotice);
-      listen<string[] | null>('usage', usage => setView(v => ({ ...v, usage: usage ?? undefined })));
+      listen<UsageReadout | null>('usage', usage => setView(v => ({ ...v, usage: usage ?? undefined })));
       listen('sessions-changed', () => { void refreshSessions(); });
       refreshTimer = setInterval(() => { void refreshSessions(); }, 30_000);
       events.onopen = () => setConnected(true);

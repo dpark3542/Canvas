@@ -1,10 +1,11 @@
 import { statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
+import type { UsageReadout, UsageRow } from '../shared.ts';
 import type { CodexNotification, CodexRpc } from './codex.ts';
 
 const authCheckInterval = 2_000;
-const noSession = ['Open a session to load usage.'];
+const noSession = { status: 'Open a session to load usage.' };
 const refreshInterval = 5 * 60_000;
 type Window = { used: number; resetAt?: number };
 
@@ -21,32 +22,36 @@ function readWindow(value: unknown): Window | undefined {
   const reset = data?.resetsAt ?? data?.reset_at;
   return typeof used === 'number' && Number.isFinite(used) ? { used: Math.max(0, Math.min(100, used)), resetAt: timestamp(reset) } : undefined;
 }
-function quotaLine(label: string, window: Window | undefined, includeDay = false): string {
-  const reset = window?.resetAt === undefined ? 'unavailable' : new Date(window.resetAt).toLocaleString([], {
-    weekday: includeDay ? 'short' : undefined, hour: 'numeric', minute: '2-digit',
+function formatReset(time: number | undefined, now: number) {
+  if (time === undefined) return '—';
+  const soon = time >= now && time - now <= 7 * 86_400_000;
+  return new Date(time).toLocaleString([], {
+    ...(soon ? { weekday: 'short' } : { month: 'short', day: 'numeric' }),
+    hour: 'numeric', minute: '2-digit',
   });
-  return `${label} ${window ? `${window.used.toFixed(1)}% used` : 'unavailable'} · Reset ${reset}`;
 }
-function manualResetLine(payload: unknown): string {
-  const root = record(payload);
+function resetRow(root: Record<string, unknown> | undefined, now: number): UsageRow | undefined {
   const summary = record(root?.rateLimitResetCredits ?? root?.rate_limit_reset_credits);
-  const count = summary?.availableCount ?? summary?.available_count;
-  if (typeof count === 'number' ? count < 1 : typeof count === 'string' ? count === '0' : typeof count === 'bigint' ? count < 1n : true) return 'Reset none';
-  const credits = summary?.credits;
-  if (!Array.isArray(credits) || !credits.length) return 'Reset available';
+  const raw = summary?.availableCount ?? summary?.available_count;
+  const count = typeof raw === 'number' ? raw : typeof raw === 'bigint' || (typeof raw === 'string' && /^\d+$/.test(raw)) ? Number(raw) : NaN;
+  if (!Number.isSafeInteger(count) || count < 0) return;
+  const credits = count > 0 && Array.isArray(summary?.credits) ? summary.credits : [];
   const expiries = credits.map(record).map(credit => timestamp(credit?.expiresAt ?? credit?.expires_at)).filter((value): value is number => value !== undefined);
-  const expiry = expiries.length ? new Date(Math.min(...expiries)).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'expiry unknown';
-  return `Reset ${expiry}`;
+  return { label: 'Reset', value: String(count), resets: formatReset(expiries.length ? Math.min(...expiries) : undefined, now) };
 }
 
-/** Accepts the Codex app-server camelCase response, with the old shape retained for tests/backward compatibility. */
-export function quotaLines(payload: unknown): string[] | undefined {
+/** Codex may send a quota-only notification between full readings. */
+export function quotaReadout(payload: unknown, now = Date.now(), previous?: UsageReadout): UsageReadout | undefined {
   const root = record(payload);
   const limits = record(root?.rateLimits ?? root?.rate_limit) ?? root;
   const primary = readWindow(limits?.primary ?? limits?.primary_window);
   const secondary = readWindow(limits?.secondary ?? limits?.secondary_window);
   if (!primary && !secondary) return;
-  return [quotaLine('5 hr', primary), quotaLine('Week', secondary, true), manualResetLine(payload)];
+  const windowRow = (label: '5 hr' | 'Week', window?: Window): UsageRow => ({
+    label, value: window ? `${window.used.toFixed(1)}%` : '—', resets: formatReset(window?.resetAt, now),
+  });
+  const reset = resetRow(root, now) ?? previous?.rows?.find(row => row.label === 'Reset') ?? { label: 'Reset' as const, value: '—', resets: '—' };
+  return { rows: [windowRow('5 hr', primary), windowRow('Week', secondary), reset] };
 }
 
 function hasCodexAuthFile(path: string): boolean {
@@ -65,21 +70,21 @@ export class CodexUsageService {
   private request?: Promise<void>;
   private active = false;
   private stopped = false;
-  private lastReading?: string[];
-  private lines?: string[];
+  private lastReading?: UsageReadout;
+  private readout?: UsageReadout;
   private authPresent: boolean;
   private authGeneration = 0;
   private readonly authPath: string;
   private readonly unsubscribe: () => void;
   private readonly codex: CodexRpc;
-  private readonly publish: (lines: string[] | undefined) => void;
+  private readonly publish: (readout: UsageReadout | undefined) => void;
 
-  constructor(codex: CodexRpc, publish: (lines: string[] | undefined) => void, cwd = process.cwd()) {
+  constructor(codex: CodexRpc, publish: (readout: UsageReadout | undefined) => void, cwd = process.cwd()) {
     this.codex = codex;
     this.publish = publish;
     this.authPath = resolve(cwd, process.env.CODEX_HOME || resolve(homedir(), '.codex'), 'auth.json');
     this.authPresent = hasCodexAuthFile(this.authPath);
-    if (this.authPresent) this.lines = noSession;
+    if (this.authPresent) this.readout = noSession;
     this.unsubscribe = codex.onNotification(notification => this.notification(notification));
     this.authTimer = setInterval(() => {
       const wasPresent = this.authPresent;
@@ -88,8 +93,8 @@ export class CodexUsageService {
     this.authTimer.unref();
   }
 
-  current(): string[] | undefined {
-    return hasCodexAuthFile(this.authPath) ? this.lines ?? noSession : undefined;
+  current(): UsageReadout | undefined {
+    return hasCodexAuthFile(this.authPath) ? this.readout ?? noSession : undefined;
   }
 
   setActive(active: boolean) {
@@ -102,9 +107,9 @@ export class CodexUsageService {
     void this.refresh();
   }
 
-  private update(lines?: string[]) {
-    this.lines = lines;
-    this.publish(lines);
+  private update(readout?: UsageReadout) {
+    this.readout = readout;
+    this.publish(readout);
   }
 
   private syncAuth() {
@@ -121,25 +126,25 @@ export class CodexUsageService {
 
   private notification(notification: CodexNotification) {
     if (notification.method !== 'account/rateLimits/updated' || !this.syncAuth()) return;
-    const lines = quotaLines({ rateLimits: notification.params.rateLimits });
-    if (lines) { this.lastReading = lines; this.update(lines); }
+    const reading = quotaReadout(notification.params, Date.now(), this.lastReading);
+    if (reading) { this.lastReading = reading; this.update(reading); }
   }
 
   async refresh() {
     if (!this.syncAuth() || !this.active || this.request) return;
     const generation = this.authGeneration;
     const stillAuthorized = () => this.syncAuth() && generation === this.authGeneration;
-    if (!this.lastReading) this.update(['Loading usage…']);
+    if (!this.lastReading) this.update({ status: 'Loading usage…' });
     this.request = (async () => {
       try {
         const value = await this.codex.request('account/rateLimits/read', {});
         if (!stillAuthorized()) return;
-        const lines = quotaLines(value);
-        if (!lines) throw new Error('Usage unavailable');
-        this.lastReading = lines;
-        this.update(lines);
+        const reading = quotaReadout(value, Date.now(), this.lastReading);
+        if (!reading) throw new Error('Usage unavailable');
+        this.lastReading = reading;
+        this.update(reading);
       } catch {
-        if (stillAuthorized()) this.update(this.lastReading ? [...this.lastReading, 'Refresh failed · showing last reading'] : ['Usage unavailable · retrying automatically.']);
+        if (stillAuthorized()) this.update({ ...this.lastReading, status: this.lastReading ? 'Refresh failed · showing last reading' : 'Usage unavailable · retrying automatically.' });
       }
     })();
     try { await this.request; }

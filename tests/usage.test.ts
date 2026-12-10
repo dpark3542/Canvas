@@ -3,22 +3,32 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert/strict';
-import { CodexUsageService, quotaLines } from '../server/usage.ts';
+import { CodexUsageService, quotaReadout } from '../server/usage.ts';
+import type { UsageReadout } from '../shared.ts';
 import { FakeCodex } from './fake-codex.ts';
 
 const checkedAt = Date.UTC(2026, 10, 28, 12);
 
-test('Codex rate-limit responses render separate primary and secondary resets', () => {
-  const lines = quotaLines({ rateLimits: {
-    primary: { usedPercent: 12.5, resetsAt: (checkedAt + 3_600_000) / 1000 },
-    secondary: { usedPercent: 48.2, resetsAt: checkedAt + 3 * 86_400_000 },
-  }, rateLimitResetCredits: { availableCount: 0, credits: [] } })!;
-  assert.deepEqual(lines, [
-    `5 hr 12.5% used · Reset ${new Date(checkedAt + 3_600_000).toLocaleString([], { hour: 'numeric', minute: '2-digit' })}`,
-    `Week 48.2% used · Reset ${new Date(checkedAt + 3 * 86_400_000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}`,
-    'Reset none',
+test('uses weekday for quota and reset times up to one week away, and a date after that', () => {
+  const hour = 3_600_000;
+  const soon = checkedAt + hour, withinWeek = checkedAt + 6 * 24 * hour, late = checkedAt + 8 * 24 * hour;
+  const limits = { primary: { usedPercent: 12.5, resetsAt: soon / 1000 }, secondary: { usedPercent: 48.2, resetsAt: late } };
+  const readout = quotaReadout({ rateLimits: limits, rateLimitResetCredits: {
+    availableCount: '2', credits: [{ expiresAt: late }, { expiresAt: new Date(withinWeek).toISOString() }],
+  } }, checkedAt)!;
+  const weekday = (time: number) => new Date(time).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const date = (time: number) => new Date(time).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  assert.deepEqual(readout.rows, [
+    { label: '5 hr', value: '12.5%', resets: weekday(soon) },
+    { label: 'Week', value: '48.2%', resets: date(late) },
+    { label: 'Reset', value: '2', resets: weekday(withinWeek) },
   ]);
-  assert.equal(quotaLines(null), undefined);
+  assert.deepEqual(quotaReadout({ rateLimits: limits }, checkedAt, readout)?.rows?.at(-1), readout.rows?.at(-1));
+  assert.deepEqual(quotaReadout({ rateLimits: limits, rateLimitResetCredits: { availableCount: 0 } }, checkedAt)?.rows?.at(-1),
+    { label: 'Reset', value: '0', resets: '—' });
+  assert.deepEqual(quotaReadout({ rateLimits: limits }, checkedAt)?.rows?.at(-1),
+    { label: 'Reset', value: '—', resets: '—' });
+  assert.equal(quotaReadout(null), undefined);
 });
 
 test('usage service reads quotas only when a Codex auth file is present', async t => {
@@ -33,7 +43,7 @@ test('usage service reads quotas only when a Codex auth file is present', async 
 
   const codex = new FakeCodex();
   await codex.start();
-  const updates: Array<string[] | undefined> = [];
+  const updates: Array<UsageReadout | undefined> = [];
   const service = new CodexUsageService(codex, lines => updates.push(lines), root);
   t.after(() => service.stop());
   service.setActive(true);
@@ -50,7 +60,7 @@ test('usage service reads quotas only when a Codex auth file is present', async 
   await rm(authPath, { recursive: true });
   await writeFile(authPath, 'not real credentials');
   await service.refresh();
-  assert(service.current()?.[0].startsWith('5 hr 12.5% used'));
+  assert.equal(service.current()?.rows?.[0].value, '12.5%');
   assert.equal(codex.requests.filter(request => request.method === 'account/rateLimits/read').length, 1);
 
   await rm(authPath);
@@ -80,5 +90,5 @@ test('usage checks .codex in the platform home when CODEX_HOME is unset', async 
   assert.equal(service.current(), undefined);
   await mkdir(join(root, '.codex'));
   await writeFile(join(root, '.codex', 'auth.json'), '');
-  assert.deepEqual(service.current(), ['Open a session to load usage.']);
+  assert.deepEqual(service.current(), { status: 'Open a session to load usage.' });
 });
