@@ -70,7 +70,7 @@ export function RightPane({ sessionId, contextEnabled, notePolishEnabled, contex
         </li>)}</ul>
       </div>}
     </details>
-    <details className="right-pane-section" open>
+    <details className="right-pane-section">
       <summary aria-description={contextEnabled ? undefined : 'Context is off.'}><Icon name="context" size={16} /><span>Context</span><span className="right-pane-count">{contexts.length || ''}</span><Icon name="chevron" size={12} /></summary>
       {contexts.length > 0 && <div className="right-pane-body">
         <button className="right-pane-copy" type="button" disabled={copyStatus === 'pending'} onClick={() => void copyContexts()}>

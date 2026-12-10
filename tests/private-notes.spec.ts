@@ -16,6 +16,10 @@ test('submitted notes and drafts stay local and follow their chat across reload'
     const draft = pane.getByRole('textbox', { name: 'Private notes' });
     const notes = pane.getByRole('list', { name: 'Saved notes' }).getByRole('listitem');
     await expect(pane.locator('details > summary')).toHaveText(['Notes', 'Bookmarks', 'Context']);
+    const sections = pane.locator('details');
+    await expect(sections.nth(0)).toHaveJSProperty('open', true);
+    await expect(sections.nth(1)).toHaveJSProperty('open', true);
+    await expect(sections.nth(2)).toHaveJSProperty('open', false);
     await expect(draft).not.toHaveAttribute('placeholder');
     await expect(pane.locator('details').nth(1)).toHaveText('Bookmarks');
     await expect(pane.locator('details').nth(2)).toHaveText('Context');

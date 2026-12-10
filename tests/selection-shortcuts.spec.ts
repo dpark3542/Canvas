@@ -46,6 +46,7 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
     expect(await selected(note)).toBe('');
     expect(await note.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe(2);
 
+    await page.locator('.right-pane summary').filter({ hasText: /^Context/ }).click();
     const row = page.getByText('Assume Boost. Use C++20.', { exact: true });
     await row.evaluate(element => {
       (document.activeElement as HTMLElement | null)?.blur();
@@ -151,6 +152,7 @@ test('plain clicks place a caret first, then expand and share the keyboard undo 
     await page.mouse.click(privateText.x, privateText.y);
     expect(await selected(note)).toBe('Keep');
 
+    await page.locator('.right-pane summary').filter({ hasText: /^Context/ }).click();
     const row = page.getByText('Assume Boost. Use standard C++.', { exact: true });
     const spot = await textPoint(row, 8);
     const selection = () => page.evaluate(() => document.getSelection()?.toString());

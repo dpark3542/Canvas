@@ -82,3 +82,22 @@ test('after an update reload Canvas reopens the previous chat once', async ({ pa
     await fixture.close();
   }
 });
+
+test('a shutdown lock identifies the operation and restores focus if cancelled', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  let phase = 'idle';
+  try {
+    await app.agent.open({ cwd: fixture.cwd });
+    await page.route('**/api/update/status', route => route.fulfill({ json: {
+      phase, revision: 'before', ...(phase === 'prepare' ? { generation: 'stop', shutdown: true } : {}),
+    } }));
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt' });
+    await prompt.focus();
+    phase = 'prepare';
+    await expect(page.getByRole('dialog', { name: 'Stopping Canvas' })).toBeFocused();
+    phase = 'idle';
+    await expect(prompt).toBeFocused();
+  } finally { await app.close(); await fixture.close(); }
+});

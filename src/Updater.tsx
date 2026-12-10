@@ -26,14 +26,14 @@ export function hasUnsentDraft(current: Draft, drafts: Record<string, Draft>, ar
   return false;
 }
 
-type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'ready'; generation?: string; revision: string };
+type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'stopping' | 'ready'; shutdown?: boolean; generation?: string; revision: string };
 
 export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; isBlocked: () => boolean; sessionId?: string }) {
-  const [updating, setUpdating] = useState(false);
+  const [phase, setPhase] = useState<'update' | 'shutdown' | 'disconnected'>();
   const latest = useRef({ isBlocked, sessionId });
   const overlay = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => { latest.current = { isBlocked, sessionId }; });
-  useLayoutEffect(() => { if (updating) overlay.current?.focus({ preventScroll: true }); }, [updating]);
+  useLayoutEffect(() => { if (phase) overlay.current?.focus({ preventScroll: true }); }, [phase]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -42,6 +42,7 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
     if (!app) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let locked: string | undefined;
+    let shuttingDown = false;
     let revision: string | undefined;
     let lockedSession: string | undefined;
     let restoreFocus: HTMLElement | undefined;
@@ -65,7 +66,7 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
       !!app.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]')?.value ||
       !!app.querySelector<HTMLTextAreaElement>('.annotation-editor textarea')?.value ||
       !!app.querySelector<HTMLTextAreaElement>('textarea.private-notes')?.value.trim();
-    function lock(generation: string) {
+    function lock(generation: string, shutdown = false) {
       if (locked === generation) return;
       if (!locked) {
         lockedSession = latest.current.sessionId;
@@ -75,14 +76,16 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
       // Make the UI inert synchronously, before acknowledging to the launcher.
       app!.inert = true;
       restoreFocus?.blur();
-      setUpdating(true);
+      shuttingDown = shutdown;
+      setPhase(shutdown ? 'shutdown' : 'update');
     }
     function unlock() {
       if (!locked) return;
       locked = undefined;
       lockedSession = undefined;
       app!.inert = false;
-      setUpdating(false);
+      shuttingDown = false;
+      setPhase(undefined);
       if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
       restoreFocus = undefined;
     }
@@ -107,6 +110,7 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
         const status = await reply.json() as Reply;
         if (stopped || !status || typeof status.revision !== 'string') return;
         revision ??= status.revision;
+        if (locked && shuttingDown && status.shutdown) setPhase('shutdown');
         if ((status.phase === 'ready' || status.phase === 'idle') && revision !== status.revision) {
           // A suspended tab may miss ready; never reload it over an unsent draft.
           if (locked || !blocked()) {
@@ -120,13 +124,16 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
           }
         } else if (status.phase === 'prepare' && status.generation) {
           if (locked && locked !== status.generation) unlock();
-          if (!locked && !blocked()) { lock(status.generation); delay = 0; }
-        } else if (status.phase === 'updating' && status.generation) {
-          lock(status.generation);
+          if (!locked && !blocked()) { lock(status.generation, status.shutdown); delay = 0; }
+        } else if ((status.phase === 'updating' || status.phase === 'stopping') && status.generation) {
+          lock(status.generation, status.shutdown);
         } else {
           unlock();
         }
-      } catch { /* Stay locked through a transient disconnect; the launcher owns recovery. */ }
+      } catch {
+        // Keep the page locked until the supervisor returns or Canvas is relaunched.
+        if (!stopped && locked && shuttingDown) setPhase('disconnected');
+      }
       finally {
         polling = false;
         if (!stopped && !unavailable) timer = setTimeout(() => { void poll(); }, delay);
@@ -148,5 +155,6 @@ export function Updater({ enabled, isBlocked, sessionId }: { enabled: boolean; i
     };
   }, [enabled]);
 
-  return updating ? <div ref={overlay} className="update-screen" role="dialog" aria-modal="true" aria-label="Updating Canvas" tabIndex={-1}>Updating…</div> : null;
+  const label = phase === 'update' ? 'Updating Canvas' : phase === 'shutdown' ? 'Stopping Canvas' : 'Canvas disconnected';
+  return phase ? <div ref={overlay} className="update-screen" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>{phase === 'update' ? 'Updating…' : phase === 'shutdown' ? 'Stopping…' : label}</div> : null;
 }

@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { Model, SessionState } from '../shared.ts';
 import type { Annotation } from './annotations.ts';
 import { readImages, type Draft } from './drafts.ts';
-import { capabilityMentions, capabilitySelections, capabilityToken, matchCapabilityMentions, moveCapabilities, reservedCapabilityName, type Capability, type CapabilityTag } from '../capabilities.ts';
+import { capabilityEdit, capabilityEnd, capabilityTokenEnd, capabilityMentions, capabilitySelections, capabilityToken, matchCapabilityMentions, moveCapabilities, reservedCapabilityName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
 import { DraftSkillChips } from './DraftSkillChips.tsx';
 import './capability.css';
 import { AnnotationMath } from './AnnotationMath.tsx';
@@ -29,13 +29,18 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   const [selected, setSelected] = useState(0);
   const requested = useRef(false);
   const caret = useRef<number | undefined>(undefined);
+  // A native textarea gives the same offset to both sides of the right
+  // edge. Remember which side an arrow or mouse action chose.
+  const outsideSkill = useRef<number | undefined>(undefined);
+  const enteredSkill = useRef<number | undefined>(undefined);
+  const arrowFrom = useRef<number | undefined>(undefined);
   const mentions = useMemo(() => capabilityMentions(draft.text), [draft.text]);
   const draftTags = useMemo(() => {
     const picked = capabilitySelections<CapabilityTag>(draft.capabilities, draft.text);
     if (!catalog) return picked;
     return [...picked, ...matchCapabilityMentions(mentions, catalog, picked)];
   }, [catalog, draft.capabilities, draft.text, mentions]);
-  const query = typedQuery && !draftTags.some(tag => tag.start === typedQuery.start) ? typedQuery : undefined;
+  const query = typedQuery && !draftTags.some(tag => typedQuery.start >= tag.start && typedQuery.start < capabilityEnd(tag)) ? typedQuery : undefined;
   const candidates = query && !draft.text.slice(0, query.start).trim() ? [goalOption, ...catalog ?? []] : catalog ?? [];
   const options = query ? candidates.filter(item => {
     const name = query.name.toLowerCase();
@@ -43,11 +48,11 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
       (item.name.toLowerCase().includes(name) || item.label.toLowerCase().includes(name));
   }).sort((a, b) => Number(b.name.toLowerCase() === query.name.toLowerCase()) - Number(a.name.toLowerCase() === query.name.toLowerCase())).slice(0, 8) : [];
   const highlighted = Math.min(selected, Math.max(0, options.length - 1));
-  function syncQuery(input: HTMLTextAreaElement) {
+  function syncQuery(input: HTMLTextAreaElement, selections = draft.capabilities) {
     const { selectionStart: end, selectionEnd, value } = input;
     const match = connected && !restoring && end === selectionEnd &&
       capabilityMentions(value, true).find(item => item.start + item.name.length + 1 === end);
-    if (!match || draft.capabilities?.some(item => item.start === match.start && capabilityToken(item.name) === value.slice(match.start, end))) {
+    if (!match || selections?.some(item => match.start >= item.start && match.start < capabilityEnd(item))) {
       setQuery(undefined); return;
     }
     const { start, name } = match;
@@ -66,8 +71,36 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   useEffect(() => {
     document.getElementById(`${menuId}-${highlighted}`)?.scrollIntoView({ block: 'nearest' });
   }, [highlighted, options.length, menuId]);
-  function edit(value: string) {
-    update(old => ({ ...old, text: value, capabilities: moveCapabilities(old.capabilities, old.text, value) }));
+  function rightEdge(position: number, tags: CapabilitySelection[] = draftTags) {
+    return tags.find(tag => tag.kind === 'skill' && capabilityEnd(tag) === position);
+  }
+  function edit(value: string, browserCaret?: number) {
+    if (value === draft.text) return draft.capabilities;
+    let change = capabilityEdit(draft.text, value, browserCaret);
+    const active = rightEdge(change.start);
+    const outside = active && outsideSkill.current === active.start;
+    if (outside && change.start === change.end && /^\S/u.test(value.slice(change.start, change.afterEnd)) &&
+        /[\p{L}\p{N}_/-]/u.test(value[change.start] ?? '') && /\S/u.test(draft.text[change.start - 1] ?? '')) {
+      // Keep the two logical text runs distinct even though the native caret
+      // on either side of the box shares a character offset.
+      value = value.slice(0, change.start) + ' ' + value.slice(change.start);
+      change = { ...change, afterEnd: change.afterEnd + 1 };
+      caret.current = change.afterEnd;
+    }
+    if (active && enteredSkill.current === active.start && !outside && change.start === change.end &&
+      change.start === capabilityTokenEnd(active) && /^\S/u.test(value.slice(change.start, change.afterEnd))) {
+      // Re-entering an empty box should start an argument, not rename /skill.
+      value = value.slice(0, change.start) + ' ' + value.slice(change.start);
+      change = { ...change, afterEnd: change.afterEnd + 1 };
+      caret.current = change.afterEnd;
+    }
+    const existing = capabilitySelections<CapabilityTag>(draft.capabilities, draft.text);
+    const inferred = active && !outside && !existing.some(item => item.start === active.start) ? active : undefined;
+    const capabilities = moveCapabilities(inferred ? [...existing, inferred] : existing, draft.text, value, outside ? undefined : active?.start, change)
+      .filter(item => item.start !== inferred?.start || item.argumentEnd !== undefined);
+    outsideSkill.current = enteredSkill.current = undefined;
+    update(old => ({ ...old, text: value, capabilities }));
+    return capabilities;
   }
   function pick(item: Capability | typeof goalOption) {
     if (!query || !textarea.current) return;
@@ -76,9 +109,10 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
     const text = draft.text.slice(0, start) + insertion + draft.text.slice(end);
     caret.current = start + token.length + 1;
     setQuery(undefined);
+    outsideSkill.current = enteredSkill.current = undefined;
     update(old => {
       const capabilities = moveCapabilities(old.capabilities, old.text, text);
-      return { ...old, text, capabilities: item.kind === 'command' ? capabilities : [...capabilities, { start, id: item.id, name: item.name, kind: item.kind, label: item.label }] };
+      return { ...old, text, capabilities: item.kind === 'command' ? capabilities : [...capabilities, { start, id: item.id, name: item.name, kind: item.kind, label: item.label, ...(item.kind === 'skill' ? { argumentEnd: start + token.length + 1 } : {}) }] };
     });
     textarea.current.focus();
   }
@@ -113,15 +147,41 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
     {draft.images.length > 0 && <div className="attachment-list" aria-label="Image attachments">{draft.images.map(image => <div className="attachment" key={image.id}><img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} /><button type="button" aria-label={`Remove image ${image.name}`} onClick={() => update(old => ({ ...old, images: old.images.filter(i => i.id !== image.id) }))}><Icon name="close" size={13} /></button></div>)}</div>}
     <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend && !pending) onSend(); }}>
       <div className={`composer-draft${draftTags.length ? ' has-skill-chips' : ''}`}>
-      <textarea ref={textarea} readOnly={restoring} aria-label="Prompt" aria-autocomplete="list" aria-controls={query ? menuId : undefined} aria-activedescendant={query && options.length ? `${menuId}-${highlighted}` : undefined} aria-description={`${busy ? 'Enter to steer the running response.' : 'Enter to send.'} Shift+Enter for a new line. Paste an image to attach it. ${shortcuts.expand.label} expands selection; ${shortcuts.shrink.label} shrinks it.`} placeholder={draft.annotations.length ? 'Add a message, or send just your annotations' : busy ? 'Send a message to steer Codex' : hasMessages ? 'Ask for follow-up changes' : 'Ask Codex anything'} value={draft.text} onChange={event => { edit(event.currentTarget.value); syncQuery(event.currentTarget); }} onClick={event => syncQuery(event.currentTarget)} onBlur={() => setQuery(undefined)} onPaste={event => {
+      <textarea ref={textarea} readOnly={restoring} aria-label="Prompt" aria-autocomplete="list" aria-controls={query ? menuId : undefined} aria-activedescendant={query && options.length ? `${menuId}-${highlighted}` : undefined} aria-description={`${busy ? 'Enter to steer the running response.' : 'Enter to send.'} Shift+Enter for a new line. Paste an image to attach it. ${shortcuts.expand.label} expands selection; ${shortcuts.shrink.label} shrinks it.`} placeholder={draft.annotations.length ? 'Add a message, or send just your annotations' : busy ? 'Send a message to steer Codex' : hasMessages ? 'Ask for follow-up changes' : 'Ask Codex anything'} value={draft.text} onChange={event => { const field = event.currentTarget; syncQuery(field, edit(field.value, field.selectionEnd)); }} onClick={event => {
+        const field = event.currentTarget;
+        const position = field.selectionStart;
+        const skill = field.selectionEnd === position && draftTags.find(tag => tag.kind === 'skill' && position >= tag.start && position <= capabilityEnd(tag));
+        const inside = skill && Array.from(field.parentElement!.querySelectorAll<HTMLElement>(`[data-skill-start="${skill.start}"]`)).some(span =>
+          Array.from(span.getClientRects()).some(rect => event.clientX >= rect.left && event.clientX < rect.right && event.clientY >= rect.top && event.clientY < rect.bottom));
+        outsideSkill.current = skill && !inside && position === capabilityEnd(skill) ? skill.start : undefined;
+        enteredSkill.current = skill && inside ? skill.start : undefined;
+        if (skill && inside && position < capabilityTokenEnd(skill)) {
+          const argumentStart = capabilityTokenEnd(skill);
+          const target = /\s/u.test(draft.text[argumentStart] ?? '') && argumentStart < capabilityEnd(skill) ? argumentStart + 1 : argumentStart;
+          field.setSelectionRange(target, target);
+        }
+        syncQuery(field);
+      }} onBlur={() => setQuery(undefined)} onPaste={event => {
         if (restoring) return;
         const images = [...event.clipboardData.items].filter(item => item.kind === 'file' && item.type.startsWith('image/')).map(item => item.getAsFile()).filter((file): file is File => !!file);
         if (!images.length) return;
         event.preventDefault();
         const text = event.clipboardData.getData('text/plain');
-        if (text) { const start = event.currentTarget.selectionStart, end = event.currentTarget.selectionEnd; edit(draft.text.slice(0, start) + text + draft.text.slice(end)); }
+        if (text) { const start = event.currentTarget.selectionStart, end = event.currentTarget.selectionEnd; edit(draft.text.slice(0, start) + text + draft.text.slice(end), start + text.length); }
         void attach(images);
       }} onKeyDown={event => {
+        const field = event.currentTarget;
+        if ((event.key === 'ArrowRight' || event.key === 'ArrowLeft') && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+          !event.nativeEvent.isComposing && field.selectionStart === field.selectionEnd) {
+          arrowFrom.current = field.selectionStart;
+          const edge = rightEdge(field.selectionStart);
+          if (edge && event.key === 'ArrowRight' && outsideSkill.current !== edge.start) {
+            event.preventDefault(); outsideSkill.current = edge.start; enteredSkill.current = undefined; setQuery(undefined); return;
+          }
+          if (edge && event.key === 'ArrowLeft' && outsideSkill.current === edge.start) {
+            event.preventDefault(); outsideSkill.current = undefined; enteredSkill.current = edge.start; return;
+          }
+        }
         if (query && !event.nativeEvent.isComposing) {
           if (event.key === 'Escape') { event.preventDefault(); setQuery(undefined); return; }
           if (options.length && (event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey) {
@@ -133,7 +193,15 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
         }
         if (matches(event.nativeEvent, 'send')) { event.preventDefault(); if (!event.repeat && canSend && !pending) onSend(); }
       }} onKeyUp={event => {
-        if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) syncQuery(event.currentTarget);
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
+          const edge = rightEdge(event.currentTarget.selectionStart);
+          if (event.key === 'End') { outsideSkill.current = edge?.start; enteredSkill.current = undefined; }
+          else if (edge && event.key === 'ArrowLeft' && arrowFrom.current !== undefined && arrowFrom.current > event.currentTarget.selectionStart) {
+            outsideSkill.current = undefined; enteredSkill.current = edge.start;
+          } else if (!edge || edge.start !== outsideSkill.current) outsideSkill.current = undefined;
+          arrowFrom.current = undefined;
+          syncQuery(event.currentTarget);
+        }
       }} />
       {draftTags.length > 0 && <DraftSkillChips input={textarea} text={draft.text} tags={draftTags} />}
       </div>

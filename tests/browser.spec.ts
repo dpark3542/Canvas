@@ -24,7 +24,7 @@ async function createChat(page: Page) {
 
 test('Canvas uses light colors even when the OS prefers dark', async ({ page }) => {
   await page.emulateMedia({ colorScheme: 'dark' });
-  await connect(page); await createChat(page);
+  await connect(page);
   await expect(page.locator('html')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   const colors = () => page.locator('html').evaluate(root => {
     const style = getComputedStyle(root);
@@ -51,16 +51,37 @@ test('Canvas renders a Codex conversation, tool activity, rename and interruptio
   await expect(page.getByText('Fixture reply: use-tool')).toBeVisible();
   await page.getByTitle('Show activity').click();
   await expect(page.locator('.tool-activity')).toHaveCount(1);
-  await page.getByRole('button', { name: 'Rename current session' }).click();
-  await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Codex proof');
-  await page.getByRole('button', { name: 'Save', exact: true }).click();
-  await expect(page.locator('.session-row')).toContainText('Codex proof');
+  await page.getByRole('button', { name: /^Rename session:/ }).click();
+  await page.getByRole('textbox', { name: 'Session name', exact: true }).fill('Codex proof');
+  await page.getByRole('textbox', { name: 'Session name', exact: true }).press('Enter');
+  await expect(page.locator('.session-row[aria-current=page]')).toContainText('Codex proof');
 
   await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('slow');
   await page.getByRole('button', { name: 'Send prompt' }).click();
   await expect(page.getByRole('button', { name: 'Interrupt generation' })).toBeVisible();
   await page.getByRole('button', { name: 'Interrupt generation' }).click();
   await expect(page.getByText('Interrupted')).toBeVisible();
+});
+
+test('clicking the chat title renames inline and keeps an unsuccessful edit for retry', async ({ page }) => {
+  await connect(page); await createChat(page);
+  const header = page.locator('.session-header');
+  const title = header.getByRole('button', { name: 'Rename session: New chat', exact: true });
+  await expect(header.getByRole('button')).toHaveCount(1);
+  await title.click();
+  const edit = header.getByRole('textbox', { name: 'Session name', exact: true });
+  await expect(edit).toBeFocused();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  expect(await edit.evaluate(node => [(node as HTMLInputElement).selectionStart, (node as HTMLInputElement).selectionEnd])).toEqual([0, 'New chat'.length]);
+  await edit.fill('Rename in place');
+  await page.route('**/api/rename', route => route.fulfill({ status: 409, json: { error: 'Rename failed' } }));
+  await edit.press('Enter');
+  await expect(page.getByRole('alert')).toContainText('Rename failed');
+  await expect(edit).toHaveValue('Rename in place');
+  await page.unroute('**/api/rename');
+  await edit.press('Enter');
+  await expect(header.getByRole('button', { name: 'Rename session: Rename in place' })).toBeFocused();
+  await expect(page.locator('.session-row[aria-current=page]')).toContainText('Rename in place');
 });
 
 test('a turn finished in the background stays unread until its conversation is reopened', async ({ page }) => {
@@ -71,9 +92,9 @@ test('a turn finished in the background stays unread until its conversation is r
   const row = (name: string) => page.locator('.session-row').filter({ hasText: name });
   async function createNamedChat(name: string) {
     await createChat(page);
-    await page.getByRole('button', { name: 'Rename current session' }).click();
-    await page.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await page.getByRole('button', { name: /^Rename session:/ }).click();
+    await page.getByRole('textbox', { name: 'Session name', exact: true }).fill(name);
+    await page.getByRole('textbox', { name: 'Session name', exact: true }).press('Enter');
     await expect(row(name)).toHaveAttribute('aria-current', 'page');
   }
 

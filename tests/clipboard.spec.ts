@@ -31,6 +31,7 @@ test('copy context reports failure and waits for a successful retry', async ({ p
     await page.goto(`${app.url}/#${app.token}`);
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
+    await page.locator('.right-pane summary').filter({ hasText: /^Context/ }).click();
     await pane.getByRole('button', { name: 'Copy context' }).click();
     await expect(pane.getByRole('alert')).toHaveText('Couldn’t copy context.');
     await expect(pane.getByRole('button', { name: 'Copied', exact: true })).toHaveCount(0);

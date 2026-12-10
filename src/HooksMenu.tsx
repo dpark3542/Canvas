@@ -5,11 +5,12 @@ import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 type Props = {
   sessionId?: string;
   pending: boolean;
+  shutdownHook?: string;
   loadHooks: () => Promise<HooksView>;
   changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
 };
 
-export function HooksMenu({ sessionId, pending, loadHooks, changeHook }: Props) {
+export function HooksMenu({ sessionId, pending, shutdownHook, loadHooks, changeHook }: Props) {
   const [view, setView] = useState<{ sessionId?: string; result: HooksView }>();
   const [saving, setSaving] = useState<string>();
   const [error, setError] = useState('');
@@ -47,7 +48,6 @@ export function HooksMenu({ sessionId, pending, loadHooks, changeHook }: Props) 
       }
     } finally { if (request === generation.current) setSaving(undefined); }
   }
-  if (result?.available === false) return null;
   const hooks = result?.hooks ?? [];
   const needsReview = (hook: CanvasHook) => hook.trust === 'untrusted' || hook.trust === 'modified';
   const count = hooks.filter(needsReview).length;
@@ -66,9 +66,10 @@ export function HooksMenu({ sessionId, pending, loadHooks, changeHook }: Props) 
         if (details.current) { details.current.open = false; details.current.querySelector('summary')?.focus(); }
       }}>×</button></header>
       <div className="hooks-rows">
+        <strong className="hook-section-heading">Codex Hooks</strong>
         {error && <span className="hook-error" role="alert">{error}</span>}
         {!result && !error && <span role="status">Loading…</span>}
-        {result && !hooks.length && <span role="status">No hooks</span>}
+        {result && !hooks.length && <span role="status">{result.available ? 'No hooks' : 'Unavailable'}</span>}
         {[...hooks].sort((a, b) => Number(needsReview(b)) - Number(needsReview(a))).map(hook => {
           const review = needsReview(hook);
           const source = hook.source[0]?.toUpperCase() + hook.source.slice(1);
@@ -84,6 +85,11 @@ export function HooksMenu({ sessionId, pending, loadHooks, changeHook }: Props) 
             </div>}
           </section>;
         })}
+        <strong className="hook-section-heading">Canvas Hooks</strong>
+        <section className="hook-row" aria-label="Auto-shutdown hook">
+          <div className="hook-heading"><strong>Auto-shutdown</strong><span className="hook-state">{shutdownHook ? 'Configured' : 'Off'}</span></div>
+          {shutdownHook && <code className="hook-command">{shutdownHook}</code>}
+        </section>
       </div>
     </div>
   </details>;

@@ -27,8 +27,14 @@ test('opens text-entry dialogs with the input focused, without clicking it', asy
     await page.getByRole('button', { name: 'New chat', exact: true }).click();
     await typeInDialog('New chat', 'Working directory');
 
-    await page.getByRole('button', { name: 'Rename current session', exact: true }).click();
-    await typeInDialog('Rename chat', 'Name');
+    const title = page.getByRole('button', { name: 'Rename session: Example chat', exact: true });
+    await title.click();
+    const name = page.getByRole('textbox', { name: 'Session name', exact: true });
+    await expect(name).toBeFocused();
+    await name.fill('Discard this title');
+    await name.press('Escape');
+    await expect(title).toBeFocused();
+    await expect(name).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Example folder', exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: 'Rename', exact: true }).click();

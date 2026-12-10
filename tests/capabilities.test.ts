@@ -57,3 +57,18 @@ test('retains legacy dollar metadata only when restoring existing messages', asy
   assert.deepEqual(none.inputs, []);
   assert.equal(codex.requests.length, 0);
 });
+
+test('skill argument boundaries survive edits and persist separately from native skill inputs', async () => {
+  const message = '✨ /imagegen a 🐈 /fixture-docs then explain';
+  const tag = { ...skill, start: message.indexOf('/imagegen'), argumentEnd: message.indexOf(' then') };
+  const resolved = await resolveCapabilities(new FakeCodex(), '/fixture', message, [tag]);
+  assert.equal(resolved.tags.length, 1, 'a slash inside the argument is literal text');
+  assert.equal(resolved.tags[0].argumentEnd, tag.argumentEnd);
+  assert.deepEqual(resolved.inputs, [{ type: 'skill', name: 'imagegen', path: skill.id }]);
+  assert.deepEqual(restoreCapabilities({ text_elements: resolved.elements }, message), resolved.tags);
+  const edited = message.replace('a 🐈', 'two 🐈');
+  assert.deepEqual(moveCapabilities([tag], message, edited), [{ ...tag, argumentEnd: tag.argumentEnd + 2 }]);
+  const boundary = message.slice(0, tag.argumentEnd);
+  assert.deepEqual(moveCapabilities([tag], boundary, boundary + ' outside'), [tag]);
+  assert.deepEqual(moveCapabilities([tag], boundary, boundary + ' inside', tag.start), [{ ...tag, argumentEnd: tag.argumentEnd + 7 }]);
+});

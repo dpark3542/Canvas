@@ -9,7 +9,7 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "build": "tsc --noEmit && vite build",
-    "start": "node server/index.ts",
+    "start": "node scripts/start.mjs",
     "check": "tsc --noEmit",
     "test": "node --test tests/*.test.ts",
     "test:browser": "node scripts/playwright.mjs test",

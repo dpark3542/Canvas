@@ -42,6 +42,9 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     await trigger.focus();
     await trigger.press('Enter');
     const panel = page.locator('.hooks-popover');
+    await expect(panel.getByText('Codex Hooks', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Canvas Hooks', { exact: true })).toBeVisible();
+    await expect(panel.getByRole('region', { name: 'Auto-shutdown hook' })).toHaveText('Auto-shutdownOff');
     const row = panel.getByRole('region', { name: 'Stop hook' });
     await expect(row.getByText('Needs review · Skipped')).toBeVisible();
     await expect(row.getByText(project.command, { exact: true })).toBeVisible();
@@ -66,5 +69,22 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     expect(writes[1]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.enabled`, mergeStrategy: 'upsert', value: false }], reloadUserConfig: true });
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
+  } finally { await app.close(); await fixture.close(); }
+});
+
+test('Canvas Hooks stays visible when Codex hooks are unavailable', async ({ page }) => {
+  const fixture = await createFixture();
+  const shutdownHook = join(fixture.root, 'idle check.mjs');
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true,
+    codex: fixture.codex, supervisor: { token: 'a'.repeat(64), launchToken: 'b'.repeat(64), shutdownHook, updates: false, shutdown() {} } });
+  try {
+    await page.route('**/api/hooks', route => route.fulfill({ json: { available: false, hooks: [] } }));
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.getByRole('button', { name: 'Hooks', exact: true }).click();
+    const panel = page.locator('.hooks-popover');
+    await expect(panel.getByText('Unavailable', { exact: true })).toBeVisible();
+    const hook = panel.getByRole('region', { name: 'Auto-shutdown hook' });
+    await expect(hook.getByText('Configured', { exact: true })).toBeVisible();
+    await expect(hook.getByText(shutdownHook, { exact: true })).toBeVisible();
   } finally { await app.close(); await fixture.close(); }
 });

@@ -1117,7 +1117,7 @@ export class Agent {
       const item = record(raw);
       if (item?.type === 'text' && typeof item.text === 'string') {
         const offset = messages.length ? messages.join('\n').length + 1 : 0;
-        capabilities.push(...restoreCapabilities(item, item.text).map(tag => ({ ...tag, start: tag.start + offset })));
+        capabilities.push(...restoreCapabilities(item, item.text).map(tag => ({ ...tag, start: tag.start + offset, ...(tag.argumentEnd !== undefined ? { argumentEnd: tag.argumentEnd + offset } : {}) })));
         messages.push(item.text); continue;
       }
       if (item && capabilities.some(tag => tag.name === item.name && (tag.kind === 'skill' ? item.type === 'skill' && tag.id === item.path : item.type === 'mention' && 'plugin://' + tag.id === item.path))) continue;

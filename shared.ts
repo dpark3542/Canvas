@@ -98,7 +98,7 @@ export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: string[]; error?: string;
   runningSessions: string[]; goal?: ThreadGoal | null;
 };
-export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean };
+export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean; shutdownHook?: string };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
   | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; capabilities?: CapabilitySelection[]; streamingBehavior?: 'steer' | 'followUp' }

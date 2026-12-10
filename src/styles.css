@@ -123,6 +123,7 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .hooks-popover > header { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
 .hooks-popover > header button { width: 26px; height: 26px; padding: 0; font-size: 20px; color: var(--muted); }
 .hooks-rows { padding: 9px; overflow: auto; display: grid; gap: 7px; }
+.hook-section-heading { color: var(--muted); font-size: 12px; }
 .hook-row { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .hook-row[data-review] { border-color: color-mix(in srgb, var(--sidebar-running) 30%, var(--border)); }
 .hook-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -165,6 +166,9 @@ main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; m
 .bookmark-list li > button:not(.bookmark-target) { color: var(--text); }
 .session-header { display: flex; align-items: center; padding: 10px 20px; gap: 8px; min-height: 52px; font-size: 14px; flex-shrink: 0; }
 .session-header > strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-header-title { min-width: 0; margin-left: -6px; padding: 3px 6px; text-align: left; font-size: inherit; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session-header-edit { width: min(100%, 360px); min-width: 0; margin-left: -6px; }
+.session-header-edit input { width: 100%; min-width: 0; padding: 2px 5px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); font: inherit; font-weight: 550; }
 .connection { margin-left: auto; font-size: 12px; color: var(--muted); flex-shrink: 0; }
 .conversation { position: relative; overflow: auto; flex: 1; min-height: 0; padding: 16px 20px 24px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; overflow-anchor: none; }
 .conversation-inner { min-width: 0; display: flow-root; }

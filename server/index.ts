@@ -105,7 +105,7 @@ export function controlCommand(value: unknown): CanvasCommand {
   }
 }
 
-type Supervisor = { token: string; launchToken: string; shutdown: () => void };
+type Supervisor = { token: string; launchToken: string; shutdown: () => void; shutdownHook?: string; updates?: boolean };
 
 export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean; codex?: CodexRpc; codexCommand?: string; supervisor?: Supervisor } = {}) {
   const supervisor = options.supervisor;
@@ -123,7 +123,9 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
     const native = agent.approvalThreadId(key);
     return native ? (codex.getApprovals?.(native) ?? []).map(approval => ({ ...approval, threadId: key! })) : [];
   };
+  let workVersion = 0;
   const publish = (event: string, value: unknown) => {
+    if (event === 'runs' && Array.isArray(value) && value.length) ++workVersion;
     if (event === 'sessions-changed') { sessions.invalidate(); queueMicrotask(() => sessions.discoverInBackground()); }
     const approvalRecord = event === 'snapshot' ? `event: approvals\ndata: ${JSON.stringify(approvalsFor((value as ReturnType<Agent['snapshot']>).state?.sessionId))}\n\n` : '';
     const record = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n${approvalRecord}`;
@@ -177,16 +179,18 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             draining = false;
             return json(res, 200, { locked: false });
           }
-          const enabled = metadata.get().autoUpdateEnabled !== false;
-          if (input.action === 'status') return json(res, 200, { enabled });
-          if (!enabled) throw new Conflict('Canvas auto-update is off.');
+          const enabled = supervisor.updates !== false && metadata.get().autoUpdateEnabled !== false;
+          if (input.action === 'status') return json(res, 200, { enabled, ...(supervisor.shutdownHook ? { workVersion } : {}) });
+          if (input.workVersion !== undefined) {
+            if (!supervisor.shutdownHook || !workVersion || input.workVersion !== workVersion) throw new Conflict('Canvas work changed.');
+          } else if (!enabled) throw new Conflict('Canvas auto-update is off.');
           if (input.action === 'check') {
             if (draining || !idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
             return json(res, 200, { ready: true });
           }
           if (input.action === 'lock') {
             // Admission and the idle check have no await between them.
-            if (!idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
+            if (draining || !idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
             draining = true;
             return json(res, 200, { locked: true });
           }
@@ -216,7 +220,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         res.setHeader('Cache-Control', 'no-store');
         if (path === '/api/bootstrap' && req.method === 'GET') {
           sessions.discoverInBackground();
-          return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd, ...(supervisor ? { autoUpdateAvailable: true } : {}) });
+          return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd, ...(supervisor && supervisor.updates !== false ? { autoUpdateAvailable: true } : {}), ...(supervisor?.shutdownHook ? { shutdownHook: supervisor.shutdownHook } : {}) });
         }
         if (path === '/api/chat-image' && req.method === 'GET') {
           const session = agent.view.state?.sessionId;
@@ -442,12 +446,16 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
 if (isMainModule(import.meta.url)) {
   const supervisorToken = process.env.CANVAS_SUPERVISOR_TOKEN;
   const launchToken = process.env.CANVAS_LAUNCH_TOKEN;
+  const shutdownHook = process.env.CANVAS_SHUTDOWN_HOOK;
+  const updates = process.env.CANVAS_SUPERVISOR_UPDATES !== '0';
+  delete process.env.CANVAS_SHUTDOWN_HOOK;
+  delete process.env.CANVAS_SUPERVISOR_UPDATES;
   delete process.env.CANVAS_SUPERVISOR_TOKEN;
   delete process.env.CANVAS_LAUNCH_TOKEN;
   const app = await createCanvasServer({
     dev: process.argv.includes('--dev'), port: launchPort(), dataDir: process.env.CANVAS_DATA_DIR,
     ...(supervisorToken !== undefined || launchToken !== undefined ? {
-      supervisor: { token: supervisorToken ?? '', launchToken: launchToken ?? '', shutdown: () => stop() },
+      supervisor: { token: supervisorToken ?? '', launchToken: launchToken ?? '', shutdown: () => stop(), shutdownHook, updates },
     } : {}),
   });
   if (supervisorToken === undefined) console.log(`\nCanvas · Codex\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Codex.\n`);

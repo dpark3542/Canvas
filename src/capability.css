@@ -49,3 +49,10 @@
   .composer-draft.has-skill-chips textarea::selection { color: HighlightText; }
   .draft-skill-surface { display: none; }
 }
+
+.skill-box, .capability-chip.skill-box {
+  display: inline; font: inherit; color: inherit; white-space: pre-wrap; vertical-align: baseline;
+  background: transparent; box-shadow: 0 0 0 1px var(--skill-text); border-radius: 4px;
+  box-decoration-break: clone; -webkit-box-decoration-break: clone;
+}
+.capability-chip.skill-box { padding-inline: 3px; overflow-wrap: anywhere; }

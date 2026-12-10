@@ -19,6 +19,8 @@ import { TextDialog, FolderDialog, RewriteDialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
 import { SelectionExpansion } from './selection.ts';
 import { matches, shortcuts } from './shortcuts.ts';
+import { SessionHeaderTitle } from './SessionHeaderTitle.tsx';
+import { useUnreadNotifications } from './unreadNotifications.ts';
 import { listenForSessionMouseButtons, SessionHistory } from './sessionHistory.ts';
 
 let pendingWrites = 0;
@@ -238,6 +240,9 @@ export function App() {
     readLatest.current();
     return () => { readLatest.current = () => {}; };
   }, [active, receipt?.read, receipt?.completed, focused, view.transcript.busy, modal, drawer, view.error]);
+  const requestNotificationPermission = useUnreadNotifications(metadata, connected,
+    (path, completed) => sentReceipts.current.get(path) === completed,
+    path => { if (connected && !openingSession.current && !metadata?.archivedSessions?.includes(path)) resume(path); });
   async function transact(action: () => Promise<unknown>) { setPending(true); setNotice(''); try { await action(); } finally { setPending(false); } }
   function perform(action: () => Promise<unknown>) { void transact(action).catch(report); }
   async function savePreferences(next: Preferences) {
@@ -414,6 +419,7 @@ export function App() {
       else perform(async () => { await changeGoal(goalCommand); consume(); });
       return;
     }
+    requestNotificationPermission();
     sending.current = true;
     perform(async () => {
       let destination = originalKey;
@@ -496,7 +502,7 @@ export function App() {
   const rightWidth = Math.min(rightMax, rightResizeWidth ?? metadata?.rightPaneWidth ?? sidebarSizes.right);
   return <><div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px`, '--right-pane-open-width': `${rightWidth}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
-      {metadata && <Sidebar metadata={metadata} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      {metadata && <Sidebar metadata={metadata} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} shutdownHook={boot?.shutdownHook} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={() => setModal({ kind: 'new' })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>
@@ -505,8 +511,10 @@ export function App() {
     <main className={hasMessages || sessionPreview ? undefined : 'new-chat'} inert={!!drawer || !!sessionPreview} aria-busy={sessionPreview ? true : undefined}>
       <header className="session-header">
         {metadata && narrow && <button ref={sidebarToggle} className="icon-button" aria-label="Expand sidebar" aria-expanded={!sidebarHidden} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebar}><Icon name="panel" /></button>}
-        <strong title={title}>{title}</strong>
-        {selected && !sessionPreview && <button className="icon-button" aria-label="Rename current session" title="Rename session" onClick={() => setModal({ kind: 'rename', session: selected })}><Icon name="more" /></button>}
+        {selected && !sessionPreview
+          ? <SessionHeaderTitle key={selected.path} title={title} disabled={pending || !connected}
+              rename={name => { setNotice(''); return api('/api/rename', { path: selected.path, name }); }} report={report} />
+          : <strong title={title}>{title}</strong>}
         {metadata && narrow && <button ref={detailsToggle} className="icon-button right-pane-toggle" type="button" aria-label={rightPaneOpen ? 'Close conversation details' : 'Open conversation details'} aria-expanded={rightPaneOpen} title={rightPaneOpen ? 'Close details' : 'Open details'} onClick={() => setRightPaneOpen(open => !open)}><Icon name="panelRight" /></button>}
         <span className="connection" role="status">{connected ? '' : boot ? 'Reconnecting…' : 'Connecting…'}</span>
       </header>
@@ -539,7 +547,7 @@ export function App() {
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
   </div>
     <Updater enabled={!!boot} sessionId={sessionId} isBlocked={() =>
-    !connected || pending || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal ||
+    !connected || pending || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.session-header-edit') ||
     view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' || toolApprovals.length > 0 ||
     !!view.state?.pendingMessageCount || hasUnsentDraft(draft, drafts, metadata?.archivedSessions)
   } />

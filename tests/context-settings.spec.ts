@@ -40,7 +40,10 @@ test('sidebar gear pauses Context without losing entries, and edits retain rule 
     await expect(toggle).not.toBeChecked();
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
-    await expect(pane.locator('summary[aria-description]')).toHaveAttribute('aria-description', 'Context is off.');
+    const section = pane.locator('summary[aria-description]');
+    await expect(section).toHaveAttribute('aria-description', 'Context is off.');
+    await expect(pane.getByText(guardrail.text, { exact: true })).toBeHidden();
+    await section.click();
     await expect(pane.getByText(guardrail.text, { exact: true })).toBeVisible();
     await pane.getByRole('button', { name: `Edit context: ${guardrail.text}`, exact: true }).click();
     const editor = pane.getByRole('textbox', { name: 'Context text' });

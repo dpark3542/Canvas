@@ -25,6 +25,20 @@ For development:
 npm run dev
 ```
 
+### Auto-shutdown hook
+
+To opt in, set the absolute path to a trusted local script in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`):
+
+```json
+{
+  "autoShutdown": "C:/Users/you/scripts/can-stop.mjs"
+}
+```
+
+Launch normally with `npm run dev` or `npm start`. **Hooks → Canvas Hooks** shows the configured script separately from **Codex Hooks**. Canvas checks the script after work settles, when no sessions are running and no tab has an unsent draft. Exit `0` to allow Canvas to stop; a nonzero exit, failure, or ten-second timeout keeps it running. Canvas checks again before stopping. This closes Canvas and its Codex connection, not the machine. Remove `autoShutdown` to disable it on the next launch.
+
+JavaScript scripts run with the same Node executable as Canvas. Shell scripts (`.sh`) use Bash if available; Windows PowerShell scripts (`.ps1`) use the installed Windows PowerShell and its normal execution policy. Other executable files run directly. The script runs from Canvas's launch directory with your local account permissions. Use a script you trust, ideally outside directories your agents can edit.
+
 ## Behavior
 
 - Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat removes Codex history (and may remove spawned subagent chats) without another prompt. New folder creates a top-level folder immediately; use drag and drop to move it. Delete folder keeps the chats and moves them to Unsorted.
@@ -34,6 +48,7 @@ npm run dev
 - Editing a sent message replaces that turn and later replies in the same Canvas chat. The edited message keeps its images and uses the current model and thinking level. Earlier versions are retained in Codex, not shown as extra Canvas chats.
 - Canvas preloads one recent page for up to five chats per folder. Opening an existing chat reuses that page and resumes with metadata only; older pages load as needed to fill the pane or on scroll. Older Codex versions without paged reads use full resume. It supports background runs while switching conversations, and retains folders, drafts, Context, bookmarks, unread receipts, and preferences.
 - Click selectable text or use Ctrl/⌘+. to grow a text selection; Ctrl/⌘+Shift+. shrinks it. Mouse back and forward buttons revisit chats in the current tab.
+- In desktop Firefox, allow notifications when Firefox asks on your first send. The browser’s site permission controls delivery. Canvas alerts you to new unread chat updates while a Canvas tab is open; clicking an alert opens that chat. No chat text is included in the alert.
 - Sidebar usage is shown only when the Codex home directory contains an `auth.json` file. Canvas checks only file metadata; Codex reads the credentials and reports usage via its app server.
 - Details → Context collects only explicit assumptions and hard limits on agent actions in the background and silently carries them across turns. Edit or remove entries in Details; use the gear below Usage to enable Context (off by default) or pause it without deleting the list.
 - In Details, submit each private note separately. Notes are followed by Bookmarks and Context. Both desktop sidebars are resizable. Auto-polish notes in the gear menu sends only submitted notes to a separate model for grammar and formatting; notes never enter the chat.
@@ -47,7 +62,7 @@ To show a screenshot or plot inline, save it inside the chat’s working directo
 
 ## Skills and plugins
 
-Type `/` in the composer to find installed Codex skills and plugins. A complete, unique name such as `/imagegen` works without selecting it. Canvas shows these mentions as purple chips; dollar signs are available for LaTeX. At the start of a message, the same picker offers the built-in `/goal` command.
+Type `/` in the composer to find installed Codex skills and plugins. A complete, unique name such as `/imagegen` works without selecting it. Canvas shows these mentions as purple chips. Text you type after a matched skill stays inside its chip as an optional argument. Press Right Arrow at the end or click outside to return to ordinary text. The grouping stays visible after sending. Dollar signs are available for LaTeX. At the start of a message, the same picker offers the built-in `/goal` command.
 
 ## Goals
 

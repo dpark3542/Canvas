@@ -8,7 +8,7 @@ import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, ToolBlock, ToolOutput } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
-import { capabilityToken, type CapabilityTag } from '../capabilities.ts';
+import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { Annotations } from './Annotations.tsx';
 import { AnnotationMath } from './AnnotationMath.tsx';
 import type { Annotation } from './annotations.ts';
@@ -167,7 +167,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     let value = text;
     if (capabilities) for (let index = capabilities.length - 1; index >= 0; index--) {
       const tag = capabilities[index], trigger = text[tag.start] === '$' ? '$' : '/', token = capabilityToken(tag.name, trigger);
-      value = value.slice(0, tag.start) + `[${trigger === '$' ? '\\' : ''}${token}](#canvas-capability-${index})` + value.slice(tag.start + token.length);
+      value = value.slice(0, tag.start) + `[${trigger === '$' ? '\\' : ''}${token}](#canvas-capability-${index})` + value.slice(capabilityEnd(tag));
     }
     return normalizeMathDelimiters(value);
   }, [capabilities, text]);
@@ -188,7 +188,11 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     a: ({ href, title, children }) => {
       const match = href?.match(/^#canvas-capability-(\d+)$/);
       const tag = match ? capabilities?.[Number(match[1])] : undefined;
-      if (tag) return <span className="capability-chip" title={capabilityToken(tag.name, text[tag.start] === '$' ? '$' : '/')}><Icon name="sparkles" size={12} />{tag.label}</span>;
+      if (tag) {
+        const token = capabilityToken(tag.name, text[tag.start] === '$' ? '$' : '/');
+        if (tag.kind === 'skill') return <span className="capability-chip skill-box">{token}{text.slice(capabilityTokenEnd(tag), capabilityEnd(tag)).trimEnd()}</span>;
+        return <span className="capability-chip" title={token}><Icon name="sparkles" size={12} />{tag.label}</span>;
+      }
       const url = transcriptLink(href);
       if (!url) return <>{children}</>;
       return <a href={url.href} title={title ?? url.href} target={url.protocol === 'mailto:' ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>;

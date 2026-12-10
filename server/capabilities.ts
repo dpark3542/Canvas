@@ -1,4 +1,4 @@
-import { capabilityMentions, capabilitySelections, capabilityToken, matchCapabilityMentions, reservedCapabilityName, validName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
+import { capabilityMentions, capabilitySelections, capabilityTokenEnd, capabilityToken, matchCapabilityMentions, reservedCapabilityName, validName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
 import type { CodexRpc } from './codex.ts';
 
 type RecordValue = Record<string, unknown>;
@@ -52,7 +52,7 @@ export async function resolveCapabilities(codex: CodexRpc, cwd: string, message:
   const elements = tags.map(tag => {
     const start = Buffer.byteLength(message.slice(0, tag.start));
     return { byteRange: { start, end: start + Buffer.byteLength(capabilityToken(tag.name)) },
-      placeholder: marker + JSON.stringify({ kind: tag.kind, name: tag.name, label: tag.label, id: tag.id }) };
+      placeholder: marker + JSON.stringify({ kind: tag.kind, name: tag.name, label: tag.label, id: tag.id, ...(tag.argumentEnd !== undefined ? { argumentLength: tag.argumentEnd - capabilityTokenEnd(tag) } : {}) }) };
   });
   const inputs = [...new Map(tags.map(tag => [tag.kind + ':' + tag.id, tag])).values()].map(tag =>
     tag.kind === 'skill' ? { type: 'skill', name: tag.name, path: tag.id } :
@@ -74,7 +74,10 @@ export function restoreCapabilities(input: RecordValue, text: string): Capabilit
       if (typeof tag.label !== 'string' || !tag.label || tag.label.length > 300 || !validName(tag.name)) return [];
       const token = bytes.subarray(start, end).toString();
       if (token !== capabilityToken(tag.name) && token !== capabilityToken(tag.name, '$')) return [];
-      return [{ ...tag, start: bytes.subarray(0, start).toString().length }];
+      const { argumentLength, ...capability } = tag;
+      const argumentEnd = typeof argumentLength === 'number' && Number.isSafeInteger(argumentLength) && argumentLength > 0
+        ? bytes.subarray(0, end).toString().length + argumentLength : undefined;
+      return [{ ...capability, start: bytes.subarray(0, start).toString().length, ...(argumentEnd !== undefined ? { argumentEnd } : {}) }];
     } catch { return []; }
   });
   return capabilitySelections<CapabilityTag>(raw, text, true);

@@ -6,6 +6,7 @@
 - Keep the UI close to Codex: quiet sidebar, readable conversation, rounded composer. Do not add unrelated panels.
 - Drag and drop is king in the sidebar: moving chats between folders, nesting folders, and moving folders to the top level are drag-and-drop actions. New folders start at the top level; renaming only changes the name. Do not add move menus, destination dropdowns, or parent pickers.
 - No description text in Canvas UI. Keep labels, statuses, and actionable errors; omit help copy, descriptions, and explanatory captions.
+- Do not add launch flags for Canvas features. Use persistent settings and keep normal start commands unchanged.
 - Keep changes within the requested scope. Do not add unsolicited features, UI controls, or alternative workflows.
 - Canvas’s displayed patch version comes from first-parent Git history. Keep main fast-forward-only; never force-push it or bump package.json just for the displayed version.
 - Run `npm run check`, `npm test`, and `npm run build`. Browser tests use `npm run test:browser` (install the browser locally with `npm run test:browser:install`).

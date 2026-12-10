@@ -1,5 +1,5 @@
 export type Capability = { id: string; kind: 'skill' | 'plugin'; name: string; label: string; description: string };
-export type CapabilitySelection = Pick<Capability, 'id' | 'name' | 'kind'> & { start: number };
+export type CapabilitySelection = Pick<Capability, 'id' | 'name' | 'kind'> & { start: number; argumentEnd?: number };
 export type CapabilityTag = CapabilitySelection & { label: string };
 
 export function capabilityToken(name: string, trigger: '/' | '$' = '/') { return trigger + name; }
@@ -21,6 +21,9 @@ export function capabilityAt(text: string, selection: Pick<CapabilitySelection, 
     !/[\p{L}\p{N}_-]/u.test(next);
 }
 
+export function capabilityTokenEnd(item: CapabilitySelection) { return item.start + item.name.length + 1; }
+export function capabilityEnd(item: CapabilitySelection) { return item.argumentEnd ?? capabilityTokenEnd(item); }
+
 export function capabilitySelections<T extends CapabilitySelection>(value: unknown, text: string, allowLegacy = false): T[] {
   if (!Array.isArray(value) || !value.length) return [];
   const mentions = new Map(capabilityMentions(text).map(item => [item.start, item.name]));
@@ -28,18 +31,42 @@ export function capabilitySelections<T extends CapabilitySelection>(value: unkno
     typeof item.id === 'string' && item.id.length > 0 && item.id.length <= 4096 &&
     validName(item.name) && Number.isSafeInteger(item.start) && item.start >= 0 &&
     (mentions.get(item.start) === item.name || (allowLegacy && capabilityAt(text, item, '$')))).sort((a, b) => a.start - b.start);
-  return sorted.filter((item, index) => !index || item.start >= sorted[index - 1].start + capabilityToken(sorted[index - 1].name).length);
+  const result: T[] = [];
+  for (const tag of sorted) {
+    const previous = result.at(-1);
+    if (previous && tag.start < capabilityEnd(previous)) continue;
+    const { argumentEnd, ...bare } = tag;
+    const tokenEnd = capabilityTokenEnd(tag);
+    result.push((tag.kind === 'skill' && Number.isSafeInteger(argumentEnd) && argumentEnd > tokenEnd &&
+      argumentEnd <= text.length && /\s/u.test(text[tokenEnd] ?? '') ? tag : bare) as T);
+  }
+  return result;
 }
 
-// Preserve selections before or after a contiguous edit, never inside it.
-export function moveCapabilities<T extends CapabilitySelection>(items: T[] | undefined, before: string, after: string): T[] {
-  if (!items?.length || before === after) return items ?? [];
+export function capabilityEdit(before: string, after: string, caret?: number) {
   let start = 0, tail = 0;
-  while (start < Math.min(before.length, after.length) && before[start] === after[start]) start++;
+  // End at the browser's insertion caret if available. The same repeated
+  // characters can occur on both sides of the edit.
+  while (start < Math.min(before.length, after.length, caret ?? Infinity) && before[start] === after[start]) start++;
   while (tail < Math.min(before.length, after.length) - start && before[before.length - tail - 1] === after[after.length - tail - 1]) tail++;
-  const end = before.length - tail;
-  return capabilitySelections<T>(items.flatMap(item => item.start >= end ? [{ ...item, start: item.start + after.length - before.length }] :
-    item.start + capabilityToken(item.name).length <= start ? [item] : []), after);
+  return { start, end: before.length - tail, afterEnd: after.length - tail };
+}
+
+export function moveCapabilities<T extends CapabilitySelection>(items: T[] | undefined, before: string, after: string,
+  activeSkill?: number, edit = capabilityEdit(before, after)): T[] {
+  if (!items?.length || before === after) return items ?? [];
+  const { start, end, afterEnd } = edit;
+  const delta = after.length - before.length;
+  return capabilitySelections<T>(items.flatMap(item => {
+    const tokenEnd = capabilityTokenEnd(item), boxEnd = capabilityEnd(item);
+    if (item.start >= end) return [{ ...item, start: item.start + delta,
+      ...(item.argumentEnd !== undefined ? { argumentEnd: boxEnd + delta } : {}) }];
+    if (start < tokenEnd) return [];
+    if (start < boxEnd || (start === boxEnd && item.start === activeSkill && item.kind === 'skill')) {
+      return [{ ...item, argumentEnd: end <= boxEnd ? boxEnd + delta : afterEnd }];
+    }
+    return [item];
+  }), after);
 }
 
 export function capabilityMentions(message: string, includeEmpty = false) {
@@ -81,7 +108,7 @@ export function matchCapabilityMentions(mentions: ReturnType<typeof capabilityMe
   for (const { name, start } of mentions) {
     if (found.length + selected.length >= 24) break;
     const match = unique.get(name);
-    if (match && !selected.some(tag => tag.start === start)) {
+    if (match && !selected.some(tag => start >= tag.start && start < capabilityEnd(tag))) {
       const { id, kind, label } = match;
       found.push({ id, kind, label, name, start });
     }

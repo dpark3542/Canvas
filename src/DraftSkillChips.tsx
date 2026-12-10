@@ -1,5 +1,5 @@
 import { Fragment, useLayoutEffect, useRef, type RefObject } from 'react';
-import { capabilitySelections, capabilityToken, type CapabilityTag } from '../capabilities.ts';
+import { capabilityEnd, capabilitySelections, capabilityToken, capabilityTokenEnd, type CapabilityTag } from '../capabilities.ts';
 import { Icon } from './Icon.tsx';
 
 // Keep the native textarea for mobile keyboards, IME, selection and undo.
@@ -36,12 +36,16 @@ export function DraftSkillChips({ input, text, tags }: {
       {capabilitySelections<CapabilityTag>(tags, text).map(tag => {
         const prefix = text.slice(from, tag.start);
         const token = capabilityToken(tag.name);
-        from = tag.start + token.length;
-        return <Fragment key={tag.start}>{prefix}<span className="draft-skill-token">
+        from = capabilityEnd(tag);
+        const argument = text.slice(capabilityTokenEnd(tag), from);
+        if (tag.kind === 'skill') return <Fragment key={tag.start}>{prefix}<span className="skill-box draft-skill-argument-box" data-skill-start={tag.start}>
+          <span className="draft-skill-chip">{token}</span><span className="capability-argument">{argument}</span>
+        </span></Fragment>;
+        return <Fragment key={tag.start}>{prefix}<span className="draft-skill-token" data-skill-start={tag.start}>
           <span className="draft-skill-original">{token}</span><span className="capability-chip draft-skill-chip">
             <Icon name="sparkles" size={11} /><span>{typeof tag.label === 'string' && tag.label ? tag.label : tag.name}</span>
           </span>
-        </span></Fragment>;
+        </span>{argument}</Fragment>;
       })}
       {text.slice(from)}{'\u200b'}
     </div>

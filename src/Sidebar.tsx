@@ -14,9 +14,9 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type RowMenu = { trigger: HTMLButtonElement; x: number; y: number } &
   ({ kind: 'session'; key: string } | { kind: 'folder'; key: string });
 
-export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onDeleteFolder, onSave, onClose }: {
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
-  metadata: Metadata; autoUpdateAvailable?: boolean; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
+  metadata: Metadata; autoUpdateAvailable?: boolean; shutdownHook?: string; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: string[];
   onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
@@ -299,7 +299,7 @@ export function Sidebar({ metadata, autoUpdateAvailable, sessions, active, sessi
             </>}
           </div>
         </details>
-        <HooksMenu sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
+        <HooksMenu shutdownHook={shutdownHook} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
         </div>
       </div>
     </aside>
