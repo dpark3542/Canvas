@@ -8,14 +8,15 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFixture } from './fixture.ts';
 // @ts-expect-error Runtime JavaScript launcher, not bundled into Canvas.
-import { readShutdownHook, runShutdownHook } from '../scripts/shutdown-hook.mjs';
+import { createShutdownSchedule, readShutdownHook, runShutdownHook } from '../scripts/shutdown-hook.mjs';
 
-test('the shutdown hook receives one literal path and only a successful exit allows stopping', async t => {
+test('the shutdown hook accepts only a successful timezone-qualified timestamp', async t => {
   const fixture = await createFixture();
   t.after(() => fixture.close());
   const script = join(fixture.root, 'predicate with spaces.mjs');
   const signal = new AbortController().signal;
-  await writeFile(script, 'process.exit(0)');
+  const timestamp = '2026-12-11T18:30:00-05:00';
+  await writeFile(script, `console.log('${timestamp}')`);
   const config = join(fixture.root, 'hooks.json');
   assert.equal(await readShutdownHook(config), undefined);
   await writeFile(config, '{}');
@@ -26,11 +27,51 @@ test('the shutdown hook receives one literal path and only a successful exit all
   await assert.rejects(readShutdownHook(config), /absolute path/);
   await writeFile(config, JSON.stringify({ autoShutdown: fixture.root }));
   await assert.rejects(readShutdownHook(config), /existing script/);
-  assert.equal(await runShutdownHook(script, fixture.cwd, signal), true);
-  await writeFile(script, 'console.log("true"); process.exit(1)');
-  assert.equal(await runShutdownHook(script, fixture.cwd, signal), false);
+  assert.equal(await runShutdownHook(script, fixture.cwd, signal), Date.parse(timestamp));
+  for (const output of ['', 'null', 'true', '2026-12-11T23:00:00', '2026-02-29T00:00:00Z', timestamp + '\nextra']) {
+    await writeFile(script, `console.log(${JSON.stringify(output)})`);
+    assert.equal(await runShutdownHook(script, fixture.cwd, signal), undefined);
+  }
+  await writeFile(script, `console.log('${timestamp}'); process.exit(1)`);
+  assert.equal(await runShutdownHook(script, fixture.cwd, signal), undefined);
   await writeFile(script, 'setInterval(() => {}, 1_000)');
-  assert.equal(await runShutdownHook(script, fixture.cwd, signal, 100), false);
+  assert.equal(await runShutdownHook(script, fixture.cwd, signal, 100), undefined);
+});
+
+test('a later deadline moves the cutoff; confirmation schedules no more script calls', () => {
+  const schedule = createShutdownSchedule(10);
+  assert.equal(schedule.shouldCheck(0), true);
+  schedule.record(100, 0);
+  assert.equal(schedule.shouldCheck(89), false);
+  assert.equal(schedule.shouldCheck(90), true);
+  schedule.record(150, 90);
+  assert.equal(schedule.due(100), false);
+  assert.equal(schedule.shouldCheck(139), false);
+  assert.equal(schedule.shouldCheck(140), true);
+  schedule.record(150, 140);
+  assert.equal(schedule.due(149), false);
+  assert.equal(schedule.due(150), true);
+  assert.equal(schedule.due(200), true);
+  assert.equal(schedule.shouldCheck(150), false);
+  assert.equal(schedule.shouldCheck(200), false);
+  const handedOff = createShutdownSchedule(10, schedule.snapshot());
+  assert.equal(handedOff.shouldCheck(150), false);
+  assert.equal(handedOff.due(150), true);
+});
+
+test('a backwards or invalid result does not authorize shutdown and retries without a tight loop', () => {
+  const schedule = createShutdownSchedule(10);
+  schedule.record(100, 0);
+  schedule.record(80, 90);
+  assert.equal(schedule.due(100), false);
+  assert.equal(schedule.shouldCheck(99), false);
+  assert.equal(schedule.shouldCheck(100), true);
+  schedule.record(undefined, 100);
+  assert.equal(schedule.due(105), false);
+  assert.equal(schedule.shouldCheck(109), false);
+  assert.equal(schedule.shouldCheck(110), true);
+  schedule.record(100, 110);
+  assert.equal(schedule.due(110), true);
 });
 
 async function eventually<T>(check: () => Promise<T | undefined>) {
@@ -42,7 +83,7 @@ async function eventually<T>(check: () => Promise<T | undefined>) {
   throw new Error('Timed out waiting for the Canvas shutdown hook test.');
 }
 
-test('the launcher applies saved hook paths live, and stops only after a fresh check and a draft-free lock',
+test('the launcher discards a cleared hook and stops after the confirmed deadline without rerunning the hook',
   { skip: process.platform === 'win32', timeout: 35_000 }, async t => {
     const fixture = await createFixture();
     const marker = join(fixture.root, 'runs');
@@ -66,7 +107,7 @@ test('the launcher applies saved hook paths live, and stops only after a fresh c
       }
     `);
     const script = join(fixture.root, 'predicate with spaces.mjs');
-    await writeFile(mode, 'veto');
+    await writeFile(mode, 'gate');
     await writeFile(script, `
       import { appendFile, readFile } from 'node:fs/promises';
       import { setTimeout as delay } from 'node:timers/promises';
@@ -75,7 +116,7 @@ test('the launcher applies saved hook paths live, and stops only after a fresh c
       if (mode === 'gate') {
         while (!await readFile(${JSON.stringify(release)}, 'utf8').catch(() => '')) await delay(30);
       }
-      process.exit(mode === 'veto' ? 1 : 0);
+      console.log(mode === 'gate' ? '2020-01-01T00:00:00Z' : mode);
     `);
     const child = spawn(process.execPath, ['scripts/start.mjs'], {
       env: { ...process.env, HOME: fixture.root, PORT: '0', PATH: fixture.root + delimiter + process.env.PATH,
@@ -111,49 +152,37 @@ test('the launcher applies saved hook paths live, and stops only after a fresh c
     assert.deepEqual(await (await saveHook(script)).json(), { shutdownHook: resolve(script) });
     assert.equal((await (await request('bootstrap')).json()).shutdownHook, resolve(script));
     const readRuns = () => readFile(marker, 'utf8').catch(() => '');
-    await delay(2500);
-    assert.equal(await readRuns(), '', 'do not run at startup');
-    const opened = await request('new', { cwd: fixture.cwd });
-    assert.equal(opened.status, 200);
-    const { state: { sessionId } } = await opened.json();
-    const send = async (message: string) => {
-      const response = await request('command', { sessionId, command: { type: 'prompt', message } });
-      assert.equal(response.status, 200);
-      await response.text();
-    };
-    await send('first turn');
-    await eventually(async () => (await readRuns()).includes('veto\n') ? true : undefined);
-    assert.equal((await request('bootstrap')).status, 200);
-
-    await writeFile(mode, 'gate');
     const id = randomUUID();
     const report = async (blocked: boolean, locked?: string, shutdownBlocked?: boolean) => {
       const response = await request('update/status', { id, blocked, locked, shutdownBlocked });
       assert.equal(response.status, 200);
       return response.json();
     };
-    await report(false, undefined, true);
-    await send('second turn');
-    await delay(2500);
-    assert.equal(await readRuns(), 'veto\n', 'a saved draft can block evaluating the shutdown predicate without blocking updates');
-    await report(false);
     await eventually(async () => (await readRuns()).includes('gate\n') ? true : undefined);
-    await send('new turn while an older check is outstanding');
     assert.deepEqual(await (await saveHook('')).json(), { shutdownHook: null });
     await writeFile(release, 'yes');
     await delay(250);
-    assert.equal((await report(false)).phase, 'idle', 'a cleared hook cannot stop Canvas using an outstanding verdict');
+    assert.equal((await report(false)).phase, 'idle', 'a cleared hook cannot stop Canvas using an outstanding result');
     assert.equal(child.exitCode, null);
     assert.equal((await (await request('bootstrap')).json()).shutdownHook, undefined);
 
-    await writeFile(mode, 'allow');
-    await report(false);
+    const deadline = Date.now() + 6500;
+    const timestamp = new Date(deadline).toISOString();
+    await writeFile(mode, timestamp);
+    await report(false, undefined, true);
     assert.deepEqual(await (await saveHook(script)).json(), { shutdownHook: resolve(script) });
+    await eventually(async () => (await readRuns()) === `gate\n${timestamp}\n${timestamp}\n` ? true : undefined);
+    // A later result after the cutoff is not read, even if a draft delays shutdown.
+    await writeFile(mode, new Date(deadline + 3_600_000).toISOString());
+    await delay(Math.max(0, deadline - Date.now()) + 3000);
+    assert.equal((await report(false, undefined, true)).phase, 'idle');
+    assert.equal(child.exitCode, null);
+    assert.equal(await readRuns(), `gate\n${timestamp}\n${timestamp}\n`);
     const generation = await eventually(async () => {
       const status = await report(false);
       return status.phase === 'prepare' && status.shutdown ? status.generation : undefined;
     });
-    assert.equal(await readRuns(), 'veto\ngate\nallow\n');
+    assert.equal(await readRuns(), `gate\n${timestamp}\n${timestamp}\n`);
     await report(false, generation);
     assert.deepEqual(await exited, [0, null]);
     assert.match(stdout, /Canvas stopped by its auto-shutdown hook/);

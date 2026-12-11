@@ -29,7 +29,9 @@ npm run dev
 
 In **Hooks → Canvas Hooks → Auto-shutdown**, enter the absolute path to a trusted local script and click **Save**. Clear the path and save to turn it off. The path is stored in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`). There are no launch flags and saving does not require a restart.
 
-Canvas checks the script after work settles, when no sessions are running and no tab has an unsent draft. Exit `0` to allow Canvas to stop; a nonzero exit, failure, or ten-second timeout keeps it running. This closes Canvas and its Codex connection, not the machine.
+On success, the script should print one timezone-qualified timestamp (for example, `2026-12-11T23:00:00Z`) or `null` for no scheduled shutdown. Canvas checks again one minute before the reported deadline, or on the next check if the deadline is already less than a minute away. A later timestamp moves the cutoff. If the timestamp is unchanged, Canvas stops when that time arrives and Canvas is idle, without calling the script again. Open tabs and unsent drafts still block shutdown.
+
+A missing, invalid, or earlier timestamp, a nonzero exit, or a ten-second timeout keeps Canvas running. Canvas retries after one minute. An exit code alone no longer schedules shutdown. This closes Canvas and its Codex connection, not the machine.
 
 JavaScript scripts run with the same Node executable as Canvas. Shell scripts (`.sh`) use Bash if available; Windows PowerShell scripts (`.ps1`) use the installed Windows PowerShell and its normal execution policy. Other executable files run directly. The script runs from Canvas's launch directory with your local account permissions. Use a script you trust, ideally outside directories your agents can edit.
 

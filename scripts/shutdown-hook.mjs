@@ -46,6 +46,41 @@ export async function writeShutdownHook(config, path) {
   return next;
 }
 
+// One minute before the deadline is the last chance to extend it.
+export const shutdownLead = 60_000;
+
+export function createShutdownSchedule(lead = shutdownLead, state = {}) {
+  let { deadline, confirmed = false, nextCheck = -Infinity } = state;
+  return {
+    shouldCheck: now => !confirmed && now >= nextCheck,
+    due: now => confirmed && now >= deadline,
+    snapshot: () => ({ deadline, confirmed, nextCheck }),
+    record(value, now) {
+      if (confirmed) return;
+      if (!Number.isFinite(value) || (deadline !== undefined && value < deadline)) {
+        // An absent, invalid, or decreasing result never authorizes shutdown.
+        nextCheck = now + lead;
+      } else if (value === deadline) {
+        confirmed = true;
+      } else {
+        deadline = value;
+        nextCheck = value - lead;
+      }
+    },
+  };
+}
+
+function parseDeadline(stdout) {
+  const raw = stdout.trim();
+  const date = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(raw);
+  if (!date) return;
+  const [, y, m, d] = date.map(Number);
+  const leap = !(y % 4) && (y % 100 !== 0 || y % 400 === 0);
+  if (d > [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][m - 1]) return;
+  const deadline = Date.parse(raw);
+  return Number.isFinite(deadline) ? deadline : undefined;
+}
+
 export function runShutdownHook(path, cwd, signal, timeout = 10_000) {
   const extension = extname(path).toLowerCase();
   const [file, args] = ['.js', '.mjs', '.cjs'].includes(extension) ? [process.execPath, [path]]
@@ -55,6 +90,6 @@ export function runShutdownHook(path, cwd, signal, timeout = 10_000) {
     // The configured file is trusted local code. Never treat a path as a
     // shell command, pass chat text to the script, or expose stdout to the UI.
     execFile(file, args, { cwd, signal, timeout, killSignal: 'SIGKILL', windowsHide: true, maxBuffer: 64 * 1024 },
-      error => resolve(!error));
+      (error, stdout) => resolve(error ? undefined : parseDeadline(stdout)));
   });
 }

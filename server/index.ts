@@ -123,7 +123,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const sessions = new Sessions(cwd, metadata, codex, options.homeDirectory);
   const clients = new Set<ServerResponse>();
   const noteRequests = new Set<AbortController>();
-  let workVersion = 0;
+  let workVersion = 0, hookVersion = 0;
   const currentHook = async (): Promise<string | undefined> => supervisor?.shutdownHookConfig
     ? readShutdownHook(supervisor.shutdownHookConfig).catch(() => undefined) : supervisor?.shutdownHook;
   const publish = (event: string, value: unknown) => {
@@ -178,11 +178,13 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           const enabled = supervisor.updates !== false && metadata.get().autoUpdateEnabled !== false;
           if (input.action === 'status') {
             const hookPath = await currentHook();
-            return json(res, 200, { enabled, ...(hookPath ? { workVersion, hookPath } : {}) });
+            return json(res, 200, { enabled, ...(hookPath ? { workVersion, hookPath, hookVersion } : {}) });
           }
           if (input.workVersion !== undefined) {
             const hookPath = await currentHook();
-            if (!hookPath || !workVersion || input.workVersion !== workVersion ||
+            const currentHookVersion = input.hookVersion === hookVersion;
+            if (!hookPath || input.workVersion !== workVersion ||
+                (input.hookVersion === undefined ? !workVersion : !currentHookVersion) ||
                 (supervisor.shutdownHookConfig && input.hookPath !== hookPath)) throw new Conflict('Canvas work or hook changed.');
           } else if (!enabled) throw new Conflict('Canvas auto-update is off.');
           if (input.action === 'check') {
@@ -312,6 +314,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             const shutdownHook = await writeShutdownHook(supervisor.shutdownHookConfig, input.path);
             // Do not let a verdict on the previous path stop Canvas, even if
             // someone changes the setting back before the check finishes.
+            ++hookVersion;
             if (workVersion) ++workVersion;
             return json(res, 200, { shutdownHook: shutdownHook ?? null });
           }
