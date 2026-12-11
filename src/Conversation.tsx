@@ -492,6 +492,7 @@ export function Conversation({ transcript, sessionId, cwd, vscodeSSHHost, histor
   const anchor = useRef<{ node: HTMLElement; top: number } | undefined>(undefined);
   const prepended = useRef<{ height: number; top: number; offset: number } | undefined>(undefined);
   const requested = useRef<string | undefined>(undefined);
+  const earlierRequest = useRef<{ cursor: string; page: Promise<HistoryPage> } | undefined>(undefined);
   const earlierArmed = useRef(false);
   const membership = useRef(new Map<string, string>());
   const reading = useRef(onReadingChange); reading.current = onReadingChange;
@@ -558,10 +559,23 @@ export function Conversation({ transcript, sessionId, cwd, vscodeSSHHost, histor
     observer.observe(inner.current!); observer.observe(scroller.current!);
     return () => observer.disconnect();
   }, []);
+  const requestEarlier = useCallback((cursor: string) => {
+    if (earlierRequest.current?.cursor === cursor) return earlierRequest.current.page;
+    const request = { cursor, page: onLoadEarlier(cursor) };
+    earlierRequest.current = request;
+    // A speculative failure is invisible. An actual read can try again, and
+    // only the visible read path should report a history error.
+    void request.page.catch(() => {
+      if (earlierRequest.current === request) earlierRequest.current = undefined;
+    });
+    return request.page;
+  }, [onLoadEarlier]);
   const armEarlier = useCallback(() => {
-    if (!before || loading || error) return;
+    if (!before || loading || error || requested.current === before) return;
+    const element = scroller.current;
+    if (element && element.scrollTop <= element.clientHeight * 1.5 + 160) void requestEarlier(before);
     earlierArmed.current = true; setReadingEarlier(true);
-  }, [before, loading, error]);
+  }, [before, loading, error, requestEarlier]);
   const loadEarlier = useCallback(async (mode: 'read' | 'fill') => {
     if (!scroller.current || !before || requested.current === before) return;
     requested.current = before; earlierArmed.current = false;
@@ -570,19 +584,21 @@ export function Conversation({ transcript, sessionId, cwd, vscodeSSHHost, histor
     }
     setLoading(true); setError('');
     try {
-      const page = await onLoadEarlier(before);
+      const page = await requestEarlier(before);
       if (!scroller.current) return;
       if (page.revision !== history.revision || page.offset + page.messages.length !== offset) throw new Error('The conversation changed. Reopen it to load earlier messages.');
+      if (earlierRequest.current?.cursor === before) earlierRequest.current = undefined;
       rememberAnchor();
       prepended.current = { height: inner.current!.offsetHeight, top: scroller.current.scrollTop, offset: page.offset };
       setPages(previous => [page, ...previous]);
     } catch (error) {
+      if (earlierRequest.current?.cursor === before) earlierRequest.current = undefined;
       requested.current = undefined;
       if (scroller.current) setError(error instanceof Error ? error.message : String(error));
     } finally {
       if (scroller.current) { earlierArmed.current = false; setLoading(false); setReadingEarlier(false); }
     }
-  }, [before, history.revision, offset, onLoadEarlier]);
+  }, [before, history.revision, offset, requestEarlier]);
   useEffect(() => {
     if (!searchFocus || !onSearchFocusDone) return;
     const target = inner.current?.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(searchFocus)}"]`);

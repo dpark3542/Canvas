@@ -123,6 +123,14 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .inline-preference-label svg { flex: none; }
 button.inline-preference-row > :last-child { min-width: 0; padding: 2px 5px; text-align: right; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .inline-preference-edit input { width: 100%; min-width: 0; padding: 2px 5px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); font: inherit; text-align: right; color: var(--text); }
+.directory-suggestions {
+  max-height: min(165px, 30dvh); margin: 3px 8px; padding: 3px; overflow-y: auto; overscroll-behavior: contain;
+  list-style: none; border: 1px solid var(--border); border-radius: 7px; background: var(--surface);
+}
+.directory-suggestions li { display: flex; align-items: center; gap: 7px; padding: 4px 6px; border-radius: 4px; cursor: pointer; }
+.directory-suggestions li:hover, .directory-suggestions li[aria-selected="true"] { background: var(--hover); }
+.directory-suggestions li svg { flex: none; }
+.directory-suggestions li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-preference [role="alert"] { display: block; margin: 3px 8px; font-size: 12px; color: var(--error); }
 .context-switch { width: 100%; padding: 7px 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; color: var(--text); }
 .context-switch-track { position: relative; width: 25px; height: 15px; flex: none; border: 1px solid var(--muted); border-radius: 999px; }
@@ -144,6 +152,7 @@ button.inline-preference-row > :last-child { min-width: 0; padding: 2px 5px; tex
 .hook-command { display: block; margin-top: 7px; padding: 6px 7px; border-radius: 5px; background: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; }
 .hook-actions { display: flex; justify-content: flex-end; gap: 5px; margin-top: 5px; }
 .hook-actions button { padding: 4px 7px; }
+.hook-actions .hook-remove { display: inline-grid; place-items: center; min-width: 30px; min-height: 28px; }
 .hook-actions .hook-trust { border: 1px solid var(--border); }
 .hook-error { color: var(--error); }
 .hook-path { display: grid; gap: 4px; margin-top: 7px; }

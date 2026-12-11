@@ -9,6 +9,12 @@ import { Icon } from './Icon.tsx';
 import { shortcuts } from './shortcuts.ts';
 import { validVSCodeSSHHost } from './workspaceFileLink.ts';
 
+type DirectorySuggestion = { path: string; name: string };
+async function loadDirectorySuggestions(query: string, signal: AbortSignal): Promise<DirectorySuggestion[]> {
+  const response = await fetch(`/api/directory-suggestions?${new URLSearchParams({ q: query })}`, { signal });
+  return response.ok ? (await response.json()).directories : [];
+}
+
 const sessionDragType = 'application/x-canvas-codex-session';
 const folderDragType = 'application/x-canvas-codex-folder';
 export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>) {
@@ -277,7 +283,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
           <button disabled={pending} onClick={() => { closeRowMenu(true); onNew(menuFolder.id); }}><Icon name="plus" size={16} />New chat</button>
           <button onClick={() => { closeRowMenu(true); onRenameFolder(menuFolder); }}><Icon name="edit" size={16} />Rename</button>
           {menuFolder.id !== UNSORTED && <InlinePreference key={menuFolder.id} label="Working directory" icon={<Icon name="folder" size={16} />} value={menuFolder.cwd ?? homeDirectory}
-            maxLength={4096} save={cwd => onChangeFolderDirectory(menuFolder, cwd)} disabled={pending} validate={cwd => cwd ? undefined : 'Enter a working directory.'} />}
+            maxLength={4096} suggest={loadDirectorySuggestions} save={cwd => onChangeFolderDirectory(menuFolder, cwd)} disabled={pending} validate={cwd => cwd ? undefined : 'Enter a working directory.'} />}
           {menuFolder.id !== UNSORTED && <button disabled={pending} onClick={() => { closeRowMenu(); onDeleteFolder(menuFolder); }}><Icon name="trash" size={16} />Delete folder</button>}
         </>}
       </div>}
@@ -314,9 +320,10 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   </>;
 }
 
-function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disabled, validate, save }: {
+function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disabled, validate, save, suggest }: {
   label: string; icon?: ReactNode; value: string; emptyLabel?: string; maxLength: number; disabled?: boolean;
   validate: (value: string) => string | undefined; save: (value: string) => unknown;
+  suggest?: (query: string, signal: AbortSignal) => Promise<DirectorySuggestion[]>;
 }) {
   const id = useId();
   const [draft, setDraft] = useState<string>();
@@ -327,6 +334,37 @@ function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disa
   const restoreFocus = useRef(false);
   const inFlight = useRef(false);
   const editing = draft !== undefined;
+  const [suggestionQuery, setSuggestionQuery] = useState<string>();
+  const [suggestions, setSuggestions] = useState<{ query: string; matches: DirectorySuggestion[] }>();
+  const [highlight, setHighlight] = useState(-1);
+  const openList = !!suggest && editing && !saving && suggestionQuery !== undefined && suggestionQuery === suggestions?.query;
+  const matches = openList ? suggestions.matches : [];
+  const listId = `${id}-directories`;
+  const active = highlight >= 0 && highlight < matches.length ? `${listId}-${highlight}` : undefined;
+
+  useEffect(() => {
+    if (!suggest || !editing || suggestionQuery === undefined) return;
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      void suggest(suggestionQuery, controller.signal).then(matches => {
+        if (!controller.signal.aborted) setSuggestions({ query: suggestionQuery, matches });
+      }).catch(() => {});
+    }, 140);
+    return () => { clearTimeout(timer); controller.abort(); };
+  }, [suggest, editing, suggestionQuery]);
+
+  function hideSuggestions() {
+    setSuggestionQuery(undefined);
+    setSuggestions(undefined);
+    setHighlight(-1);
+  }
+  function complete(path: string) {
+    setDraft(path);
+    setError('');
+    hideSuggestions();
+    input.current?.focus({ preventScroll: true });
+  }
+
   useLayoutEffect(() => {
     if (editing) {
       input.current?.focus({ preventScroll: true });
@@ -338,6 +376,7 @@ function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disa
   }, [editing]);
   function close(focus: boolean) {
     restoreFocus.current = focus;
+    hideSuggestions();
     setDraft(undefined);
     setError('');
   }
@@ -369,15 +408,39 @@ function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disa
       <label htmlFor={id} className="inline-preference-label">{icon}{label}</label>
       <input ref={input} id={id} value={draft} maxLength={maxLength} spellCheck={false} autoComplete="off" autoCapitalize="off"
         placeholder={emptyLabel} readOnly={saving} aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined}
-        onChange={event => { setDraft(event.currentTarget.value); setError(''); }}
+        role={suggest ? 'combobox' : undefined} aria-autocomplete={suggest ? 'list' : undefined}
+        aria-expanded={suggest ? matches.length > 0 : undefined} aria-controls={matches.length ? listId : undefined} aria-activedescendant={active}
+        onChange={event => {
+          const value = event.currentTarget.value;
+          setDraft(value); setError(''); setHighlight(-1);
+          if (suggest && suggestionQuery !== value) { setSuggestions(undefined); setSuggestionQuery(value); }
+        }}
         onBlur={() => { if (!inFlight.current) close(false); }}
         onKeyDown={event => {
-          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
-          event.preventDefault();
-          event.stopPropagation();
-          if (!inFlight.current) close(true);
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          if (suggest && (event.key === 'ArrowDown' || event.key === 'ArrowUp') && !saving) {
+            event.preventDefault();
+            if (!matches.length) { setSuggestionQuery(draft); return; }
+            const index = highlight < 0 ? (event.key === 'ArrowDown' ? 0 : matches.length - 1)
+              : (highlight + (event.key === 'ArrowDown' ? 1 : -1) + matches.length) % matches.length;
+            setHighlight(index);
+            document.getElementById(`${listId}-${index}`)?.scrollIntoView({ block: 'nearest' });
+          } else if (event.key === 'Enter' && active) {
+            event.preventDefault();
+            complete(matches[highlight].path);
+          } else if (event.key === 'Escape') {
+            event.preventDefault();
+            event.stopPropagation();
+            if (!inFlight.current) close(true);
+          }
         }} />
     </form>}
+    {matches.length > 0 && <ul className="directory-suggestions" role="listbox" aria-label="Matching directories" id={listId}>
+      {matches.map(({ path, name }, index) => <li key={path} id={`${listId}-${index}`} role="option" aria-selected={index === highlight} title={path}
+        onPointerDown={event => event.preventDefault()} onClick={() => complete(path)}>
+        <Icon name="folder" size={14} /><span>{name}</span>
+      </li>)}
+    </ul>}
     {error && <span id={`${id}-error`} role="alert">{error}</span>}
   </div>;
 }

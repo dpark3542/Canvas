@@ -22,7 +22,7 @@ import { useUnreadNotifications } from './unreadNotifications.ts';
 import { listenForSessionMouseButtons, SessionHistory } from './sessionHistory.ts';
 
 import { listenForDoubleShift, SearchAll } from './SearchAll.tsx';
-import type { SearchResult } from '../search.ts';
+import type { SearchDetail, SearchResult } from '../search.ts';
 import { loadVSCodeSSHHost, vscodeSSHHostKey } from './workspaceFileLink.ts';
 
 let pendingWrites = 0;
@@ -87,6 +87,11 @@ export function App() {
   const [annotationFocus, setAnnotationFocus] = useState<{ id: string; request: number }>();
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchFocus, setSearchFocus] = useState<{ path: string; key: string }>();
+  const [detailSearchFocus, setDetailSearchFocus] = useState<{ path: string; target: SearchDetail }>();
+  const finishDetailSearch = useCallback((found: boolean) => {
+    setDetailSearchFocus(undefined);
+    if (!found) setNotice('This result is no longer available.');
+  }, []);
   const finishSearchJump = useCallback((found: boolean) => {
     setSearchFocus(undefined);
     if (!found) setNotice('This message is no longer available.');
@@ -263,6 +268,9 @@ export function App() {
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
   }, [metadata, view.transcript.busy, sessionId, narrow, drawer]);
   const active = view.state?.sessionFile;
+  useEffect(() => {
+    if (detailSearchFocus?.path === active && detailSearchFocus) setRightPaneOpen(true);
+  }, [active, detailSearchFocus]);
   const receipt = active ? metadata?.sessionActivity?.[active] : undefined;
   useLayoutEffect(() => {
     // Re-check actual committed geometry, not a possibly stale "at bottom" bit:
@@ -544,11 +552,18 @@ export function App() {
   }
   function openSearchResult(result: SearchResult) {
     setSearchOpen(false);
-    setSearchFocus(result.hit ? { path: result.path, key: `${result.hit.role}:id:${encodeURIComponent(result.hit.entryId)}` } : undefined);
+    const { target, path } = result;
+    if (target.kind === 'message') {
+      setSearchFocus({ path, key: `${target.role}:id:${encodeURIComponent(target.entryId)}` });
+      setDetailSearchFocus(undefined);
+    } else {
+      setSearchFocus(undefined);
+      setDetailSearchFocus({ path, target });
+    }
     if (narrow) { setMobileSidebarOpen(false); setRightPaneOpen(false); }
     if (result.path !== active) perform(async () => {
       try { await openSession(result.path); }
-      catch (error) { setSearchFocus(undefined); throw error; }
+      catch (error) { setSearchFocus(undefined); setDetailSearchFocus(undefined); throw error; }
     });
   }
   const openBookmark = useCallback((bookmark: Bookmark) => {
@@ -600,7 +615,7 @@ export function App() {
     </div>}
     {metadata && rightPaneOpen && !narrow && <SidebarResize side="right" width={rightWidth} max={rightMax} onResize={previewDetailsWidth} onCommit={saveDetailsWidth} />}
     {drawer === 'details' && <button className="details-backdrop" aria-label="Dismiss conversation details" tabIndex={-1} onClick={() => setRightPaneOpen(false)} />}
-    {metadata && rightPaneOpen && !sessionPreview && <RightPane sessionId={sessionId} contextEnabled={metadata.contextEnabled === true} notePolishEnabled={metadata.notePolishEnabled === true} contexts={sessionContexts} bookmarks={sessionBookmarks} onRemoveContext={id => { void changeContext({ id, type: 'remove' }); }} onEditContext={(id, text) => changeContext({ id, type: 'replace', text })} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={toggleDetailsPane} />}
+    {metadata && rightPaneOpen && !sessionPreview && <RightPane searchFocus={detailSearchFocus?.path === active ? detailSearchFocus?.target : undefined} onSearchFocusDone={finishDetailSearch} sessionId={sessionId} contextEnabled={metadata.contextEnabled === true} notePolishEnabled={metadata.notePolishEnabled === true} contexts={sessionContexts} bookmarks={sessionBookmarks} onRemoveContext={id => { void changeContext({ id, type: 'remove' }); }} onEditContext={(id, text) => changeContext({ id, type: 'replace', text })} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={toggleDetailsPane} />}
     {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
     {modal?.kind === 'folder' && metadata && <FolderDialog folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async name => {
@@ -609,7 +624,7 @@ export function App() {
     }} />}
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
   </div>
-    {searchOpen && <SearchAll onClose={() => setSearchOpen(false)} onChoose={openSearchResult} />}
+    {searchOpen && <SearchAll sessions={allSessions} metadata={metadata} onClose={() => setSearchOpen(false)} onChoose={openSearchResult} />}
     <Updater enabled={!!boot} sessionId={sessionId} promptText={draft.text} isBlocked={shutdown =>
     !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.session-header-edit, .sidebar-hooks[open] .hook-path[data-unsaved], .sidebar-settings[open] .inline-preference-edit, .sidebar-row-context:popover-open .inline-preference-edit') ||
     view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' ||

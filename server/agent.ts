@@ -851,7 +851,7 @@ export class Agent {
       const resolved = new Map<string, string>();
       const directory = async (value: string) => {
         let cwd = resolved.get(value);
-        if (!cwd) { cwd = await workingDirectory(value); resolved.set(value, cwd); }
+        if (!cwd) { cwd = await workingDirectory(value, this.sessions.homeDirectory); resolved.set(value, cwd); }
         return cwd;
       };
       for (const folder of next.groups) {

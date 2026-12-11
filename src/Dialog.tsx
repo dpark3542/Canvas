@@ -2,7 +2,9 @@ import { useLayoutEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Folder } from '../shared.ts';
 import { Icon } from './Icon.tsx';
 
-export function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function Dialog({ title, onClose, children, className, hideHeader = false, dismissOnBackdrop = false }: {
+  title: string; onClose: () => void; children: ReactNode; className?: string; hideHeader?: boolean; dismissOnBackdrop?: boolean;
+}) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   useLayoutEffect(() => {
@@ -12,8 +14,10 @@ export function Dialog({ title, onClose, children }: { title: string; onClose: (
     dialog.querySelector<HTMLElement>('[data-dialog-autofocus]')?.focus({ preventScroll: true });
     return () => dialog.close();
   }, []);
-  return <dialog ref={ref} aria-labelledby={titleId} onCancel={event => { event.preventDefault(); onClose(); }}>
-    <div className="dialog-header"><h2 id={titleId}>{title}</h2><button type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button></div>
+  return <dialog ref={ref} className={className} aria-label={hideHeader ? title : undefined} aria-labelledby={hideHeader ? undefined : titleId}
+    onPointerDown={event => { if (dismissOnBackdrop && event.target === event.currentTarget) onClose(); }}
+    onCancel={event => { event.preventDefault(); onClose(); }}>
+    {!hideHeader && <div className="dialog-header"><h2 id={titleId}>{title}</h2><button type="button" aria-label="Close dialog" onClick={onClose}><Icon name="close" /></button></div>}
     {children}
   </dialog>;
 }

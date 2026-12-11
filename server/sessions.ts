@@ -11,16 +11,16 @@ function isHomeRelative(path: string) {
   return path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'));
 }
 
-export function expandPath(path: string, cwd = process.cwd()): string {
-  return resolve(cwd, path === '~' ? homedir() : isHomeRelative(path) ? resolve(homedir(), path.slice(2)) : path);
+export function expandPath(path: string, cwd = process.cwd(), home = homedir()): string {
+  return resolve(cwd, path === '~' ? home : isHomeRelative(path) ? resolve(home, path.slice(2)) : path);
 }
 
-export async function workingDirectory(value: string): Promise<string> {
+export async function workingDirectory(value: string, home = homedir()): Promise<string> {
   if (value.includes('\0') || (!isAbsolute(value) && value !== '~' && !isHomeRelative(value))) {
     throw new Error('Enter an absolute working directory.');
   }
   try {
-    const cwd = await realpath(expandPath(value));
+    const cwd = await realpath(expandPath(value, process.cwd(), home));
     if ((await stat(cwd)).isDirectory()) return cwd;
   } catch { /* Report only the actionable error, not internal paths. */ }
   throw new Error('Working directory does not exist or is not a directory.');

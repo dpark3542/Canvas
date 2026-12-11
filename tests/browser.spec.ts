@@ -190,6 +190,42 @@ test('history fills the measured viewport and stops once it is full', async ({ p
 });
 
 
+test('approaching older history warms one page and prepends it without a scroll jump', async ({ page }) => {
+  const chat = fixture.codex.seedHistory(fixture.cwd, 100);
+  await connect(page);
+  const conversation = page.getByLabel('Conversation', { exact: true });
+  const history = (request: import('@playwright/test').Request) =>
+    new URL(request.url()).pathname === '/api/history' && request.postDataJSON().sessionId === chat.id;
+  let historyRequests = 0;
+  page.on('request', request => { if (history(request)) historyRequests++; });
+  await page.locator(`[data-session-path="${chat.id}"]`).click();
+  await expect(conversation.getByText('History reply 99', { exact: true })).toBeInViewport();
+  const earliest = conversation.locator('[data-message]').first();
+  const firstBody = await earliest.textContent();
+  expect(historyRequests).toBe(0);
+
+  const prefetched = page.waitForResponse(response => history(response.request()));
+  await conversation.evaluate(el => { el.scrollTop = Math.floor(el.clientHeight); });
+  expect((await prefetched).ok()).toBe(true);
+  expect(historyRequests).toBe(1);
+  await expect(earliest).toHaveText(firstBody!);
+  await expect(conversation.getByRole('button', { name: 'Loading earlier messages' })).toHaveCount(0);
+
+  const { key, top } = await conversation.evaluate(el => {
+    el.scrollTop = 75;
+    const view = el.getBoundingClientRect();
+    const anchor = [...el.querySelectorAll<HTMLElement>('[data-message-key]')].find(row => row.getBoundingClientRect().bottom > view.top)!;
+    return { key: anchor.dataset.messageKey!, top: anchor.getBoundingClientRect().top - view.top };
+  });
+  await expect(earliest).not.toHaveText(firstBody!);
+  await expect.poll(() => conversation.evaluate((el, { key, top }) => {
+    const anchor = el.querySelector(`[data-message-key="${CSS.escape(key)}"]`)!;
+    return Math.abs(anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - top);
+  }, { key, top })).toBeLessThan(2);
+  expect(historyRequests).toBe(1);
+});
+
+
 test('web links are native anchors and unsupported destinations stay plain text', async ({ page }) => {
   await connect(page); await createChat(page);
   const destination = 'https://example.test/docs';

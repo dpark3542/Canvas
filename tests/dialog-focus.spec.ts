@@ -26,7 +26,7 @@ test('opens text-entry dialogs with the input focused, without clicking it', asy
 
     await page.getByRole('button', { name: 'Example folder', exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: /^Edit Working directory:/ }).click();
-    const path = page.getByRole('textbox', { name: 'Working directory', exact: true });
+    const path = page.getByRole('combobox', { name: 'Working directory', exact: true });
     await expect(path).toBeFocused();
     await path.press('Escape');
     await expect(path).toHaveCount(0);

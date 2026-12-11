@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { newUnsortedChat } from './browser-helpers.ts';
-import { join } from 'node:path';
+import { basename, join, sep } from 'node:path';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
@@ -17,14 +18,24 @@ test('New chat starts at home; moving it changes future turns without replacing 
     const directory = actions.getByRole('button', { name: /^Edit Working directory:/ });
     await expect(directory.locator('svg[aria-hidden=true]')).toBeVisible();
     await directory.click();
-    const path = actions.getByRole('textbox', { name: 'Working directory' });
+    const path = actions.getByRole('combobox', { name: 'Working directory' });
     await expect(path).toBeFocused();
     await expect(actions.locator('label svg[aria-hidden=true]')).toBeVisible();
     await expect(path).toHaveValue(fixture.cwd);
     await path.fill(join(fixture.root, 'missing'));
     await path.press('Enter');
     await expect(actions.getByRole('alert')).toContainText('does not exist');
-    await path.fill(fixture.otherCwd);
+    // Prefix matches only directories; arrows select a candidate without saving.
+    await writeFile(join(fixture.root, 'other-file.txt'), '');
+    await path.fill(join(fixture.root, 'other'));
+    const list = actions.getByRole('listbox', { name: 'Matching directories' });
+    await expect(list.getByRole('option')).toHaveText([basename(fixture.otherCwd)]);
+    await path.press('ArrowDown');
+    await expect(list.getByRole('option')).toHaveAttribute('aria-selected', 'true');
+    await path.press('Enter');
+    await expect(path).toHaveValue(fixture.otherCwd);
+    await expect(path).toBeFocused();
+    await expect(directory).toHaveCount(0);
     await path.press('Enter');
     await expect(path).toHaveCount(0);
     await expect(directory).toHaveAttribute('title', fixture.otherCwd);
@@ -101,5 +112,35 @@ test('the first folder menu action starts a chat in that folder’s working dire
     await actions.getByRole('button').first().click();
     await expect.poll(() => app.agent.view.state?.sessionId).not.toBe(sid);
     expect(app.agent.view.cwd).toBe(fixture.cwd);
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('folder autocomplete drills down and saves a home-relative choice by click', async ({ page }) => {
+  const fixture = await createFixture();
+  const project = join(fixture.cwd, 'Projects with spaces');
+  const child = join(project, 'Trace');
+  await mkdir(child, { recursive: true });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.metadata.update(value => ({
+      ...value, groups: [...value.groups, { id: 'research', name: 'Research', collapsed: false }],
+    }));
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.getByRole('button', { name: 'Research', exact: true }).click({ button: 'right' });
+    const actions = page.getByRole('group', { name: 'Folder actions' });
+    const directory = actions.getByRole('button', { name: /^Edit Working directory:/ });
+    await directory.click();
+    const path = actions.getByRole('combobox', { name: 'Working directory' });
+    const choices = actions.getByRole('listbox', { name: 'Matching directories' });
+    await path.fill('~/pro');
+    await choices.getByRole('option', { name: 'Projects with spaces' }).click();
+    await expect(path).toHaveValue('~/Projects with spaces');
+    await path.press('End');
+    await path.pressSequentially('/Tr');
+    await choices.getByRole('option', { name: 'Trace', exact: true }).click();
+    await expect(path).toHaveValue('~/Projects with spaces/Trace');
+    await path.press('Enter');
+    await expect(directory).toHaveAttribute('title', child);
+    expect(app.metadata.get().groups.find(folder => folder.id === 'research')?.cwd?.split(sep).at(-1)).toBe('Trace');
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });

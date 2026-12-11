@@ -82,7 +82,8 @@ export function HooksMenu({ sessionId, pending, shutdownHook, saveShutdownHook, 
             {hook.matcher && <div className="hook-source">Matcher · <code>{hook.matcher}</code></div>}
             {hook.trust !== 'managed' && <div className="hook-actions">
               {review && hook.canTrust && <button type="button" className="hook-trust" disabled={pending || !!saving} onClick={() => void change('trust', hook)}>Trust</button>}
-              <button type="button" disabled={pending || !!saving} onClick={() => void change('remove', hook)}>Remove</button>
+              <button type="button" className="hook-remove" aria-label="Remove" title="Remove hook" disabled={pending || !!saving}
+                onClick={() => void change('remove', hook)}><Icon name="trash" size={16} /></button>
             </div>}
           </section>;
         })}

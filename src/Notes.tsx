@@ -13,7 +13,7 @@ type Note = { id: string; text: string; original?: string };
 type NoteEdit = { id: string; previous: string; text: string };
 type NoteState = { notes: Note[]; draft: string };
 
-function readStoredNotes(sessionId: string): Note[] | undefined {
+export function readStoredNotes(sessionId: string): Note[] | undefined {
   try {
     const raw = localStorage.getItem(notesKey(sessionId));
     if (raw) {
@@ -221,7 +221,7 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
 
   return <>
     {state.notes.length > 0 && <ul className="private-notes-list" aria-label="Saved notes">
-      {state.notes.map(note => <li key={note.id} className={edit?.id === note.id ? 'private-note-editing' : undefined}>
+      {state.notes.map(note => <li key={note.id} data-detail-id={note.id} tabIndex={-1} className={edit?.id === note.id ? 'private-note-editing' : undefined}>
         {edit?.id === note.id ? <form className="private-note-editor" onSubmit={event => {
           event.preventDefault();
           saveEdit(event.currentTarget.parentElement!);
@@ -274,7 +274,7 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
 }
 
 export function Notes({ sessionId, autoPolish }: { sessionId?: string; autoPolish: boolean }) {
-  return <details className="right-pane-section" open>
+  return <details className="right-pane-section" data-detail-kind="note" open>
     <summary><Icon name="file" size={16} /><span>Notes</span><Icon name="chevron" size={12} /></summary>
     {sessionId && <div className="right-pane-body">
       <NoteEditor key={sessionId} sessionId={sessionId} autoPolish={autoPolish} />

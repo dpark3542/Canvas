@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import type { SearchDetail } from '../search.ts';
 import type { Bookmark, ContextItem } from '../shared.ts';
 import { copyText } from './CopyButton.tsx';
 import { Icon } from './Icon.tsx';
@@ -14,7 +15,7 @@ function ContextRow({ context, onRemove, onEdit }: {
     setDraft(undefined);
     requestAnimationFrame(() => editButton.current?.focus());
   }
-  return <li>{draft === undefined ? <>
+  return <li data-detail-id={context.id} tabIndex={-1}>{draft === undefined ? <>
     <span>{context.text}</span>
     <button ref={editButton} type="button" aria-label={`Edit context: ${context.text}`} title="Edit context" onClick={() => setDraft(context.text)}><Icon name="edit" size={14} /></button>
     <button type="button" aria-label={`Remove context: ${context.text}`} title="Remove context" onClick={() => onRemove(context.id)}><Icon name="close" size={13} /></button>
@@ -36,11 +37,24 @@ function ContextRow({ context, onRemove, onEdit }: {
   </form>}</li>;
 }
 
-export function RightPane({ sessionId, contextEnabled, notePolishEnabled, contexts, bookmarks, onRemoveContext, onEditContext, onToggleBookmark, onOpenBookmark, onClose }: {
+export function RightPane({ sessionId, contextEnabled, notePolishEnabled, contexts, bookmarks, onRemoveContext, onEditContext, onToggleBookmark, onOpenBookmark, searchFocus, onSearchFocusDone, onClose }: {
   sessionId?: string; contextEnabled: boolean; notePolishEnabled: boolean; contexts: ContextItem[]; bookmarks: Bookmark[];
   onRemoveContext: (id: string) => void; onEditContext: (id: string, text: string) => Promise<boolean>;
+  searchFocus?: SearchDetail; onSearchFocusDone: (found: boolean) => void;
   onToggleBookmark: (bookmark: Bookmark) => void; onOpenBookmark: (bookmark: Bookmark) => void; onClose: () => void;
 }) {
+  const pane = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!searchFocus) return;
+    const section = pane.current?.querySelector<HTMLDetailsElement>(`[data-detail-kind="${searchFocus.kind}"]`);
+    const row = section?.querySelector<HTMLElement>(`[data-detail-id="${CSS.escape(searchFocus.id)}"]`);
+    if (row && section) {
+      section.open = true;
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'nearest', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    }
+    onSearchFocusDone(!!row);
+  }, [searchFocus, onSearchFocusDone]);
   const [copyStatus, setCopyStatus] = useState<'idle' | 'pending' | 'copied' | 'failed'>('idle');
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copyAttempt = useRef(0);
@@ -58,19 +72,19 @@ export function RightPane({ sessionId, contextEnabled, notePolishEnabled, contex
       if (attempt === copyAttempt.current) setCopyStatus('failed');
     }
   };
-  return <aside className="right-pane" aria-label="Conversation details">
+  return <aside ref={pane} className="right-pane" aria-label="Conversation details">
     <div className="right-pane-header"><button className="icon-button" type="button" aria-label="Close conversation details" title="Close details" onClick={onClose}><Icon name="panelRight" /></button><strong>Details</strong></div>
     <Notes sessionId={sessionId} autoPolish={notePolishEnabled} />
-    <details className="right-pane-section" open>
+    <details className="right-pane-section" data-detail-kind="bookmark" open>
       <summary><Icon name="bookmark" size={16} /><span>Bookmarks</span><span className="right-pane-count">{bookmarks.length || ''}</span><Icon name="chevron" size={12} /></summary>
       {bookmarks.length > 0 && <div className="right-pane-body">
-        <ul className="bookmark-list">{bookmarks.map(bookmark => <li key={bookmark.id}>
+        <ul className="bookmark-list">{bookmarks.map(bookmark => <li key={bookmark.id} data-detail-id={bookmark.id} tabIndex={-1}>
           <button className="bookmark-target" type="button" title="Show in conversation" onClick={() => onOpenBookmark(bookmark)}><Icon name={bookmark.kind} size={14} />{bookmark.label}</button>
           <button type="button" aria-label={`Remove bookmark: ${bookmark.label}`} title="Remove bookmark" onClick={() => onToggleBookmark(bookmark)}><Icon name="bookmark" size={15} /></button>
         </li>)}</ul>
       </div>}
     </details>
-    <details className="right-pane-section">
+    <details className="right-pane-section" data-detail-kind="context">
       <summary aria-description={contextEnabled ? undefined : 'Context is off.'}><Icon name="context" size={16} /><span>Context</span><span className="right-pane-count">{contexts.length || ''}</span><Icon name="chevron" size={12} /></summary>
       {contexts.length > 0 && <div className="right-pane-body">
         <button className="right-pane-copy" type="button" disabled={copyStatus === 'pending'} onClick={() => void copyContexts()}>

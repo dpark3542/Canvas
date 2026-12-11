@@ -16,7 +16,8 @@ import { openWorkspaceVideo, videoRange } from './videos.ts';
 import { pipeline } from 'node:stream/promises';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 import { listHooks, setHookState } from './hooks.ts';
-import { searchAll } from './search.ts';
+import { searchAll, previewSearchMessage } from './search.ts';
+import { suggestDirectories } from './directory-suggestions.ts';
 import { NOTE_LIMIT } from '../note-format.ts';
 // @ts-expect-error Shared with the unbundled JavaScript launcher.
 import { readShutdownHook, writeShutdownHook } from '../scripts/shutdown-hook.mjs';
@@ -277,15 +278,31 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           const directory = agent.view.state ? agent.view.cwd : await workingDirectory(sessions.homeDirectory);
           return json(res, 200, await listCapabilities(codex, directory));
         }
-        if (path === '/api/search' && req.method === 'GET') {
+        if ((path === '/api/search' || path === '/api/search/preview') && req.method === 'GET') {
           const controller = new AbortController();
           const close = () => controller.abort();
           res.once('close', close);
           try {
+            if (path === '/api/search/preview') {
+              const get = (key: string) => url.searchParams.get(key) ?? '';
+              const preview = await previewSearchMessage(agent, sessions, get('chat'), get('role'), get('entry'), controller.signal);
+              if (!controller.signal.aborted) return preview ? json(res, 200, preview) : json(res, 404, { error: 'This message is no longer available.' });
+              return;
+            }
             const result = await searchAll(agent, sessions, url.searchParams.get('q'), controller.signal);
             if (!controller.signal.aborted) return json(res, 200, result);
             return;
           } finally { res.off('close', close); }
+        }
+        if (path === '/api/directory-suggestions' && req.method === 'GET') {
+          const controller = new AbortController();
+          const cancel = () => controller.abort();
+          res.once('close', cancel);
+          try {
+            const directories = await suggestDirectories(url.searchParams.get('q') ?? '', sessions.homeDirectory, controller.signal);
+            if (!controller.signal.aborted) return json(res, 200, { directories });
+            return;
+          } finally { res.off('close', cancel); }
         }
         if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }
         if (path === '/api/events' && req.method === 'GET') {

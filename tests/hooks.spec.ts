@@ -65,7 +65,10 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     await expect(row.getByText('Trusted', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Hooks', exact: true })).toHaveText('');
     expect(writes[0]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.trusted_hash`, mergeStrategy: 'upsert', value: hash }], reloadUserConfig: true });
-    await row.getByRole('button', { name: 'Remove', exact: true }).click();
+    const remove = row.getByRole('button', { name: 'Remove', exact: true });
+    await expect(remove.locator('svg')).toBeVisible();
+    await expect(remove).toHaveText('');
+    await remove.click();
     await expect(row).toHaveCount(0);
     expect(writes[1]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.enabled`, mergeStrategy: 'upsert', value: false }], reloadUserConfig: true });
     await page.keyboard.press('Escape');

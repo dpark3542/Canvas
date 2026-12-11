@@ -1,20 +1,32 @@
-import { searchQueryLimit, type SearchResult } from '../search.ts';
-import { messageText } from '../shared.ts';
+import { literalSearchPattern, normalizeSearchText, searchExcerpt, searchQueryLimit, searchResultLimit, type SearchMessage, type SearchResult } from '../search.ts';
+import { UNSORTED } from '../folders.ts';
+import { messageText, type Message } from '../shared.ts';
 import type { Agent } from './agent.ts';
 import type { Sessions } from './sessions.ts';
 
-function excerpt(value: string, query: string) {
-  const index = value.toLowerCase().indexOf(query);
-  if (index < 0) return;
-  const from = Math.max(0, index - 55);
-  const to = Math.min(value.length, index + query.length + 85);
-  return (from ? '…' : '') + value.slice(from, to) + (to < value.length ? '…' : '');
+function searchableText(message: Message) {
+  // Keep previews and search restricted to the same text, excluding reasoning and tool output.
+  if (message.role === 'assistant') return message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n\n');
+  return message.role === 'user' ? messageText(message) : '';
+}
+
+export async function previewSearchMessage(agent: Agent, sessions: Sessions, path: string, role: string, entryId: string, signal: AbortSignal) {
+  if (!path || !entryId || (role !== 'user' && role !== 'assistant')) return;
+  const session = await sessions.requireKnown(path).catch(() => undefined);
+  if (!session) return;
+  for await (const messages of agent.searchMessages(session, signal)) {
+    const message = messages.find(value => value.entryId === entryId && value.role === role);
+    if (message && !signal.aborted && !sessions.metadata.get().archivedSessions?.includes(path) && sessions.versions(path).at(-1) === session.id) {
+      return { text: searchableText(message) };
+    }
+  }
 }
 
 export async function searchAll(agent: Agent, sessions: Sessions, raw: string | null, signal: AbortSignal) {
-  const query = raw?.trim().replace(/\s+/g, ' ').toLowerCase() ?? '';
+  const query = normalizeSearchText(raw ?? '');
   if (query.length > searchQueryLimit) throw new Error('Search query is too long.');
   if (!query) return { results: [], incomplete: false };
+  const literal = literalSearchPattern(query);
   const list = await sessions.list();
   const metadata = sessions.metadata.get();
   const groups = new Map(metadata.groups.map(folder => [folder.id, folder.name]));
@@ -23,27 +35,22 @@ export async function searchAll(agent: Agent, sessions: Sessions, raw: string | 
     session, result: {
       path: session.path,
       title: session.name?.trim() || session.firstMessage.trim().replace(/\s+/g, ' ').slice(0, 80) || 'New chat',
-      folder: groups.get(metadata.sessionGroups[session.path]),
-    } satisfies SearchResult,
+      folder: groups.get(metadata.sessionGroups[session.path] ?? UNSORTED),
+    },
   }));
-  const resultLimit = 50;
-  const results: SearchResult[] = chats.filter(({ result }) => result.title.toLowerCase().includes(query)).slice(0, 15).map(({ result }) => result);
+  const results: SearchResult<SearchMessage>[] = [];
   let incomplete = false;
   for (const { session, result } of chats) {
-    if (signal.aborted || results.length >= resultLimit) break;
+    if (signal.aborted || results.length >= searchResultLimit) break;
     try {
       for await (const messages of agent.searchMessages(session, signal)) {
         for (const message of messages) {
           if ((message.role !== 'user' && message.role !== 'assistant') || !message.entryId) continue;
-          // Do not index reasoning, system injections, or tool output.
-          const content = message.role === 'assistant'
-            ? message.content.flatMap(block => block.type === 'text' ? [block.text] : []).join('\n\n')
-            : messageText(message);
-          const found = excerpt(content.replace(/\s+/g, ' '), query);
-          if (found) results.push({ ...result, hit: { role: message.role, entryId: message.entryId, excerpt: found } });
-          if (results.length >= resultLimit) break;
+          const found = searchExcerpt(searchableText(message), literal);
+          if (found) results.push({ ...result, target: { kind: 'message', role: message.role, entryId: message.entryId }, ...found });
+          if (results.length >= searchResultLimit) break;
         }
-        if (results.length >= resultLimit) break;
+        if (results.length >= searchResultLimit) break;
       }
     } catch {
       // One unavailable thread must not hide matches in the other chats.
