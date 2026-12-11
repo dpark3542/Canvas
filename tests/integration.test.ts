@@ -7,7 +7,7 @@ import { createFixture, seedHistory } from './fixture.ts';
 
 test('Codex app-server backend creates, streams, interrupts, switches background runs, and pages history', { timeout: 30_000 }, async t => {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
   t.after(async () => { await app.close(); await fixture.close(); });
   const origin = app.url;
   const connected = await fetch(origin + '/api/connect', { method: 'POST', headers: { Origin: origin, 'X-Canvas-Request': '1', Authorization: `Bearer ${app.token}` } });

@@ -1,4 +1,5 @@
 import { test, expect, type Locator, type Page } from '@playwright/test';
+import { newUnsortedChat } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
@@ -80,8 +81,7 @@ test('skips empty thinking entries and keeps a real summary when completion omit
     await expect(reasoning.nth(1)).toHaveText('A retained summary.');
     await expect(page.getByText('Thinking is not available for this response.')).toHaveCount(0);
 
-    await page.getByRole('button', { name: 'New chat', exact: true }).click();
-    await page.getByRole('button', { name: 'Create chat', exact: true }).click();
+    await newUnsortedChat(page);
     await page.getByRole('button', { name: /^missing-thinking Finished/ }).click();
     await page.getByTitle('Show activity').click();
     await expect(reasoning).toHaveCount(1);
@@ -126,8 +126,7 @@ test('each work list has an independent timer and retains its own duration on re
     await expect(rows.last()).toHaveText(/^Working for (?:[2-9]|1[0-5])s…$/);
     fixture.releaseThoughts();
     await expect(rows).toHaveText(['Worked for 8s', 'Worked for 1s']);
-    await page.getByRole('button', { name: 'New chat', exact: true }).click();
-    await page.getByRole('button', { name: 'Create chat', exact: true }).click();
+    await newUnsortedChat(page);
     await page.getByRole('button', { name: /^activity-clock-split Finished/ }).click();
     await expect(rows).toHaveText(['Worked for 8s', 'Worked for 1s']);
   });

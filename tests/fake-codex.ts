@@ -254,6 +254,7 @@ export class FakeCodex implements CodexRpc {
       }
       case 'turn/start': {
         const thread = this.requireThread(params);
+        if (typeof params.cwd === 'string') thread.cwd = params.cwd;
         if (inputText(Array.isArray(params.input) ? params.input : []) === 'fixture-reject-edit') throw new Error('Fixture rejected the replacement.');
         const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now(), model: thread.model, reasoningEffort: thread.reasoningEffort };
         thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();

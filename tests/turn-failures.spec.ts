@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { newUnsortedChat } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
@@ -15,8 +16,7 @@ test('keeps an early Codex error below its prompt when reopening', async ({ page
     await expect(conversation.getByText('fail-before-reply', { exact: true })).toBeVisible();
     await expect(conversation.getByText('Fixture Codex could not connect to the model.', { exact: true })).toBeVisible({ timeout: 4000 });
     await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-    await page.getByRole('button', { name: 'New chat', exact: true }).click();
-    await page.getByRole('button', { name: 'Create chat', exact: true }).click();
+    await newUnsortedChat(page);
     await expect(conversation.getByText('fail-before-reply', { exact: true })).toHaveCount(0);
     await page.getByRole('button', { name: /^fail-before-reply Finished/ }).click();
     const user = conversation.getByRole('article', { name: 'You message' }).filter({ hasText: 'fail-before-reply' });

@@ -6,7 +6,7 @@ import { createFixture } from './fixture.ts';
 test('new chats display actual Codex defaults before creating a thread and use picker changes on the first turn', async ({ page }) => {
   const fixture = await createFixture();
   fixture.codex.config = { model: 'fixture-text', model_reasoning_effort: 'low' };
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     await page.goto(`${app.url}/#${app.token}`);
     const model = page.getByRole('combobox', { name: 'Model', exact: true });
@@ -34,7 +34,7 @@ test('new chats display actual Codex defaults before creating a thread and use p
 
 test('an untouched first draft leaves model and thinking defaults to Codex', async ({ page }) => {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     await page.goto(`${app.url}/#${app.token}`);
     await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toHaveValue(JSON.stringify(['openai', 'fixture']));

@@ -35,7 +35,9 @@ JavaScript scripts run with the same Node executable as Canvas. Shell scripts (`
 
 ## Behavior
 
-- Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat removes Codex history (and may remove spawned subagent chats) without another prompt. New folder creates a top-level folder immediately; use drag and drop to move it. Delete folder keeps the chats and moves them to Unsorted.
+- Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat removes Codex history (and may remove spawned subagent chats) without another prompt. **New folder** creates a top-level folder immediately. Right-click a folder to create a **New chat** there or edit its **Working directory** in place. Right-click **Unsorted** to start a chat in your home directory. Dragging a chat into a folder changes the directory for future turns without moving files or forking the chat. Dragging it back to Unsorted or deleting its folder returns it to the home directory.
+- Press **Shift** twice to search chat titles and messages across Canvas.
+- Click a Markdown file reference such as `[main.ts](./src/main.ts:42)` to open it at that line in desktop VS Code. For a remote Canvas server, click **Settings → VS Code SSH host**, enter your VS Code Remote - SSH alias, and press Enter. Canvas remembers it in this browser for this Canvas URL. Clear it to open local files again.
 - Stream text, reasoning, built-in tool activity, output, errors, and cancellation through the Canvas transcript.
 - Select a Codex model and reasoning effort; attach PNG, JPEG, GIF, or WebP images (six max, 8 MiB each, 16 MiB total).
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.
@@ -52,7 +54,7 @@ Canvas requires Codex’s native Auto Review. Codex decides whether to allow or 
 Canvas sends the [output guide](./canvas-agent-output.md) as hidden guidance on the first message you send in each session.
 
 ## Images and videos in agent replies
-To show a screenshot or plot inline, save it inside the chat’s working directory and reference it in the reply with Markdown, for example `![Build screenshot](./screenshots/build.png)`. PNG, JPEG, GIF, and WebP files up to 12 MiB are supported. Use the same syntax for a video, for example `![Demo](./recordings/demo.webm)`. Workspace MP4 and WebM videos play inline with playback controls and no autoplay. Files outside the workspace and remote embeds aren’t loaded.
+To show a screenshot or plot inline, reference it with Markdown, for example `![Build screenshot](./screenshots/build.png)`. PNG, JPEG, GIF, and WebP files up to 12 MiB are supported. Use the same syntax for a video, for example `![Demo](./recordings/demo.webm)`. Workspace MP4 and WebM videos play inline with playback controls and no autoplay. Files outside the workspace and remote embeds aren’t loaded.
 
 ## Skills and plugins
 
@@ -73,7 +75,6 @@ The header version is derived from the Git revision at build or dev startup. Its
 - Codex conversations: Codex's native storage (`~/.codex` by default).
 - Canvas folders, preferences, inferred context, bookmarks, completion receipts, and private persisted image attachments: `.canvas/` (or `CANVAS_DATA_DIR`).
 
-Pi sessions are not migrated or opened by Canvas.
 
 ## Checks
 

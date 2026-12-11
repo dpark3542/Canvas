@@ -1,3 +1,4 @@
+import { workspaceFileLink } from './workspaceFileLink';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Streamdown, defaultRehypePlugins, type Components } from 'streamdown';
 import type { Root, RootContent } from 'hast';
@@ -137,15 +138,22 @@ function imagePath(src: string | undefined) {
     if (!/^[a-z][a-z\d+.-]*:/i.test(path) || /^[a-z]:[\\/]/i.test(path)) return path;
   } catch { /* Malformed Markdown destination. */ }
 }
+const workspaceFileMarker = '#canvas-workspace-file-';
 const chatImageEndpoint = '/api/chat-image?';
 const chatVideoEndpoint = '/api/chat-video?';
 const standardRehype = Object.values(defaultRehypePlugins);
 // Resolve Markdown destinations before Streamdown normalizes relative URLs to
 // browser-root paths. Workspace paths are not browser URLs.
-function embedWorkspaceMedia(session: string) {
+function embedWorkspaceReferences(session?: string, cwd?: string) {
   return () => (tree: Root) => {
     function visit(node: Root | RootContent) {
-      if (node.type === 'element' && node.tagName === 'img') {
+      if (node.type === 'element' && node.tagName === 'a' && cwd) {
+        const href = node.properties.href;
+        if (typeof href === 'string' && workspaceFileLink(href, cwd)) {
+          node.properties.href = workspaceFileMarker + encodeURIComponent(href);
+        }
+      }
+      if (node.type === 'element' && node.tagName === 'img' && session) {
         const src = node.properties.src;
         const path = typeof src === 'string' ? imagePath(src) : undefined;
         let video: string | undefined;
@@ -162,7 +170,7 @@ function embedWorkspaceMedia(session: string) {
     visit(tree);
   };
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, diagrams = true }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; diagrams?: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, fileCwd, vscodeSSHHost, diagrams = true }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; fileCwd?: string; vscodeSSHHost?: string; diagrams?: boolean }) {
   const source = useMemo(() => {
     let value = text;
     if (capabilities) for (let index = capabilities.length - 1; index >= 0; index--) {
@@ -171,8 +179,8 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     }
     return normalizeMathDelimiters(value);
   }, [capabilities, text]);
-  const rehypePlugins = useMemo(() => imageSession && !streaming
-    ? [embedWorkspaceMedia(imageSession), ...standardRehype] : standardRehype, [imageSession, streaming]);
+  const rehypePlugins = useMemo(() => ((imageSession || fileCwd) && !streaming)
+    ? [embedWorkspaceReferences(imageSession, fileCwd), ...standardRehype] : standardRehype, [imageSession, fileCwd, streaming]);
   const components = useMemo<Components>(() => ({
     img: ({ src, alt, title }) => {
       if (imageSession && !streaming && src?.startsWith(chatVideoEndpoint)) {
@@ -193,11 +201,16 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
         if (tag.kind === 'skill') return <span className="capability-chip skill-box">{token}{text.slice(capabilityTokenEnd(tag), capabilityEnd(tag)).trimEnd()}</span>;
         return <span className="capability-chip" title={token}><Icon name="sparkles" size={12} />{tag.label}</span>;
       }
+      if (fileCwd && !streaming && href?.startsWith(workspaceFileMarker)) {
+        let target: string | undefined;
+        try { target = workspaceFileLink(decodeURIComponent(href.slice(workspaceFileMarker.length)), fileCwd, vscodeSSHHost); } catch { /* Invalid file marker. */ }
+        if (target) return <a href={target} title="Open in VS Code">{children}</a>;
+      }
       const url = transcriptLink(href);
       if (!url) return <>{children}</>;
       return <a href={url.href} title={title ?? url.href} target={url.protocol === 'mailto:' ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>;
     },
-  }), [capabilities, imageSession, streaming, text]);
+  }), [capabilities, imageSession, fileCwd, vscodeSSHHost, streaming, text]);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!bookmark || !root.current) return;
@@ -416,8 +429,8 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation }: {
-  sessionId?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
+const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation }: {
+  sessionId?: string; cwd: string; vscodeSSHHost?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
   busy: boolean; now: number; canRewrite: boolean; bookmark?: BookmarkControl;
   onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void;
 }) {
@@ -445,11 +458,11 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
     {message.role === 'assistant' ? <>
       {entries.map(entry => entry.kind === 'work'
         ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
-        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} bookmark={bookmarkFor(`assistant:${entry.block}`)} /></div>)}
+        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`)} /></div>)}
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}
     </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{message.command}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
       : message.role === 'branchSummary' || message.role === 'compactionSummary' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|summary`}><Disclosure className="activity-group status-disclosure" summaryClassName="activity-row" summary={<><span>{message.role === 'branchSummary' ? 'Branch summary' : 'Context compacted'}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><Markdown text={message.summary} bookmark={bookmarkFor('summary')} /></ActivityStack>}</Disclosure></ActivityStack>
-      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
+      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
     {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
     {finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
@@ -462,8 +475,9 @@ function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?:
   </button>;
 }
 
-export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
-  transcript: Transcript; sessionId?: string; cwd: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
+export function Conversation({ transcript, sessionId, cwd, vscodeSSHHost, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
+  transcript: Transcript; sessionId?: string; cwd: string; vscodeSSHHost?: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
+  searchFocus?: string; onSearchFocusDone?: (found: boolean) => void;
   annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
   canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: (sent?: boolean) => void; onDequeue: (submissionId: string) => void; dequeueDisabled?: string;
@@ -536,8 +550,10 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
   useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.tools, transcript.busy, expanded, pins]);
   useEffect(() => {
     const element = scroller.current!;
-    element.scrollTop = element.scrollHeight; lastScroll.current = element.scrollTop;
-    reading.current(true);
+    if (sticking.current) {
+      element.scrollTop = element.scrollHeight; lastScroll.current = element.scrollTop;
+      reading.current(true);
+    }
     const observer = new ResizeObserver(restorePosition);
     observer.observe(inner.current!); observer.observe(scroller.current!);
     return () => observer.disconnect();
@@ -567,6 +583,26 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
       if (scroller.current) { earlierArmed.current = false; setLoading(false); setReadingEarlier(false); }
     }
   }, [before, history.revision, offset, onLoadEarlier]);
+  useEffect(() => {
+    if (!searchFocus || !onSearchFocusDone) return;
+    const target = inner.current?.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(searchFocus)}"]`);
+    if (!target) {
+      if (loading) return;
+      if (before && !error) void loadEarlier('read');
+      else onSearchFocusDone(false);
+      return;
+    }
+    const element = scroller.current!;
+    sticking.current = false;
+    restoredScrollTop.current = undefined;
+    target.scrollIntoView({ block: 'center' });
+    lastScroll.current = element.scrollTop;
+    rememberAnchor();
+    reading.current(element.scrollHeight - element.scrollTop - element.clientHeight < 2);
+    target.classList.add('search-message-hit');
+    setTimeout(() => target.classList.remove('search-message-hit'), 1600);
+    onSearchFocusDone(true);
+  }, [searchFocus, before, loading, error, loadEarlier, onSearchFocusDone]);
   useEffect(() => {
     if (!before || error || !readingEarlier) return;
     const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting) && earlierArmed.current) void loadEarlier('read'); }, { root: scroller.current, rootMargin: '160px 0px 0px' });
@@ -686,7 +722,7 @@ export function Conversation({ transcript, sessionId, cwd, history, onLoadEarlie
       {visible.map((message, index) => {
         const turn = plan.byMessage.get(index)!;
         const isCurrent = turn === current;
-        return <MessageView key={messageKey(message, offset + index)} sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} />;
+        return <MessageView key={messageKey(message, offset + index)} sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} />;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}

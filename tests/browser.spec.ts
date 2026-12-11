@@ -1,4 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
+import { newUnsortedChat } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
@@ -8,17 +9,15 @@ let fixture: Awaited<ReturnType<typeof createFixture>>;
 let app: Awaited<ReturnType<typeof createCanvasServer>>;
 test.beforeAll(async () => {
   fixture = await createFixture();
-  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
 });
 test.afterAll(async () => { await app?.close(); await fixture?.close(); });
 async function connect(page: Page) {
   await page.goto(`${app.url}/#${app.token}`);
-  await expect(page.getByRole('button', { name: 'New chat', exact: true })).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'New folder', exact: true }).first()).toBeEnabled();
 }
 async function createChat(page: Page) {
-  await page.getByRole('button', { name: 'New chat', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Working directory' }).fill(fixture.cwd);
-  await page.getByRole('button', { name: 'Create chat' }).click();
+  await newUnsortedChat(page);
   await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeEnabled();
 }
 
@@ -209,11 +208,10 @@ test('web links are native anchors and unsupported destinations stay plain text'
   await expect(link).toHaveAttribute('href', destination);
   await expect(reply.getByRole('link', { name: 'https://example.test/reference' })).toHaveAttribute('href', 'https://example.test/reference');
   await expect(reply.getByRole('button', { name: 'Documentation' })).toHaveCount(0);
-  for (const name of ['Workspace file', 'Unsupported action']) {
-    await expect(reply).toContainText(name);
-    await expect(reply.getByRole('link', { name })).toHaveCount(0);
-    await expect(reply.getByRole('button', { name })).toHaveCount(0);
-  }
+  await expect(reply.getByRole('link', { name: 'Workspace file' })).toHaveAttribute('href', /^vscode:\/\/file\/.+\/src\/App\.tsx$/);
+  await expect(reply).toContainText('Unsupported action');
+  await expect(reply.getByRole('link', { name: 'Unsupported action' })).toHaveCount(0);
+  await expect(reply.getByRole('button', { name: 'Unsupported action' })).toHaveCount(0);
   const [tab] = await Promise.all([page.waitForEvent('popup'), link.press('Enter')]);
   await expect(tab.getByText('Fixture link destination')).toBeVisible();
   expect(new URL(page.url()).origin).toBe(app.url);
@@ -234,9 +232,10 @@ test('chat rows open without dragging and can only be moved by the grip', async 
   await expect(unsorted.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
   await row.locator('..').locator('.session-grip').dragTo(folder.getByRole('button', { name: 'New folder', exact: true }));
   await expect(folder.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
-  await row.locator('..').getByLabel(/Options for/).click();
-  await expect(row.locator('..').locator('.menu-panel').getByRole('button')).toHaveText(['Rename', 'Archive chat', 'Delete chat']);
-  await expect(row.locator('..').locator('.menu-panel button > svg')).toHaveCount(3);
+  await row.click({ button: 'right' });
+  const actions = page.getByRole('group', { name: 'Chat actions' });
+  await expect(actions.getByRole('button')).toHaveText(['Rename', 'Archive chat', 'Delete chat']);
+  await expect(actions.locator('button > svg')).toHaveCount(3);
   await page.keyboard.press('Escape');
   await row.locator('..').locator('.session-grip').dragTo(unsorted.getByRole('button', { name: 'Unsorted', exact: true }));
   await expect(unsorted.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);

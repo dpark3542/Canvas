@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { newUnsortedChat } from './browser-helpers.ts';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
@@ -7,15 +8,13 @@ import { testWebM } from './video.ts';
 
 test('assistant can embed a playable, seekable local video but not remote videos', async ({ page }) => {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'video-ui'), dev: true, codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'video-ui'), dev: true, codex: fixture.codex });
   try {
     await writeFile(join(fixture.cwd, 'demo clip.webm'), testWebM);
     const remoteRequests: string[] = [];
     page.on('request', request => { if (request.url().includes('example.invalid')) remoteRequests.push(request.url()); });
     await page.goto(`${app.url}/#${app.token}`);
-    await page.getByRole('button', { name: 'New chat', exact: true }).click();
-    await page.getByRole('textbox', { name: 'Working directory' }).fill(fixture.cwd);
-    await page.getByRole('button', { name: 'Create chat' }).click();
+    await newUnsortedChat(page);
     await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeEnabled();
     await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('![Video preview](./demo%20clip.webm)\n\n![Remote video](https://example.invalid/demo.webm)');
     await page.getByRole('button', { name: 'Send prompt' }).click();

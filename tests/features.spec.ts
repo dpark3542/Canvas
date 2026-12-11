@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { newUnsortedChat } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
@@ -7,15 +8,13 @@ let fixture: Awaited<ReturnType<typeof createFixture>>;
 let app: Awaited<ReturnType<typeof createCanvasServer>>;
 test.beforeAll(async () => {
   fixture = await createFixture();
-  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
 });
 test.afterAll(async () => { await app?.close(); await fixture?.close(); });
 
 test('model controls and steered live prompt remain usable with Codex', async ({ page }) => {
   await page.goto(`${app.url}/#${app.token}`);
-  await page.getByRole('button', { name: 'New chat', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Working directory' }).fill(fixture.cwd);
-  await page.getByRole('button', { name: 'Create chat' }).click();
+  await newUnsortedChat(page);
   await expect(page.getByRole('combobox', { name: 'Model' })).toBeEnabled();
   await page.getByRole('combobox', { name: 'Model' }).selectOption({ label: 'Fixture text' });
   await expect.poll(() => app.agent.view.state?.model?.id).toBe('fixture-text');
@@ -38,9 +37,7 @@ test('model controls and steered live prompt remain usable with Codex', async ({
 
 test('edits replace the chat in place and retain the selected model and thinking level', async ({ page }) => {
   await page.goto(`${app.url}/#${app.token}`);
-  await page.getByRole('button', { name: 'New chat', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Working directory' }).fill(fixture.cwd);
-  await page.getByRole('button', { name: 'Create chat' }).click();
+  await newUnsortedChat(page);
   const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
   const conversation = page.getByLabel('Conversation', { exact: true });
   const model = page.getByRole('combobox', { name: 'Model', exact: true });
@@ -103,8 +100,7 @@ test('edits replace the chat in place and retain the selected model and thinking
   const prior = await fixture.codex.request<{ thread: { turns: unknown[] } }>('thread/read', { threadId: sourceId });
   expect(prior.thread.turns).toHaveLength(3);
 
-  await page.getByRole('button', { name: 'New chat', exact: true }).click();
-  await page.getByRole('button', { name: 'Create chat', exact: true }).click();
+  await newUnsortedChat(page);
   await page.reload();
   await original.click();
   await expect(conversation.getByText('Fixture reply: The final edit proof', { exact: true })).toBeVisible();

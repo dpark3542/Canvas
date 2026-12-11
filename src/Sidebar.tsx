@@ -1,5 +1,5 @@
 import type { UsageReadout } from '../shared.ts';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
 import { UNSORTED, dropFolder, folderAncestors, folderChildren, orderedSessions, placeSession, relocateFolder } from '../folders.ts';
 import { HooksMenu } from './HooksMenu.tsx';
@@ -7,6 +7,7 @@ import { UsagePanel } from './UsagePanel.tsx';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import { Icon } from './Icon.tsx';
 import { shortcuts } from './shortcuts.ts';
+import { validVSCodeSSHHost } from './workspaceFileLink.ts';
 
 const sessionDragType = 'application/x-canvas-codex-session';
 const folderDragType = 'application/x-canvas-codex-folder';
@@ -16,13 +17,13 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type RowMenu = { trigger: HTMLButtonElement; x: number; y: number } &
   ({ kind: 'session'; key: string } | { kind: 'folder'; key: string });
 
-export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, saveShutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, saveShutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onDeleteFolder, onSave, onClose }: {
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
-  metadata: Metadata; autoUpdateAvailable?: boolean; shutdownHook?: string; saveShutdownHook?: (path: string) => Promise<void>; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: UsageReadout;
-  onNew: () => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
+  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; shutdownHook?: string; saveShutdownHook?: (path: string) => Promise<void>; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: UsageReadout;
+  onNew: (folderId: string) => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
-  onNewFolder: () => void; onRenameFolder: (folder: Folder) => void; onSave: (value: Preferences) => void; onClose: () => void;
+  onNewFolder: () => void; onRenameFolder: (folder: Folder) => void; onChangeFolderDirectory: (folder: Folder, cwd: string) => Promise<unknown>; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
   const contextEnabled = metadata.contextEnabled === true;
@@ -48,12 +49,17 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, saveShutd
     if (!rowMenu || !menuVisible || !panel) return;
     panel.showPopover?.();
     const margin = 8;
-    const width = panel.offsetWidth, height = panel.offsetHeight;
-    const top = rowMenu.y + height > innerHeight - margin ? rowMenu.y - height : rowMenu.y;
-    panel.style.left = `${Math.max(margin, Math.min(rowMenu.x, innerWidth - width - margin))}px`;
-    panel.style.top = `${Math.max(margin, Math.min(top, innerHeight - height - margin))}px`;
+    const position = () => {
+      const width = panel.offsetWidth, height = panel.offsetHeight;
+      const top = rowMenu.y + height > innerHeight - margin ? rowMenu.y - height : rowMenu.y;
+      panel.style.left = `${Math.max(margin, Math.min(rowMenu.x, innerWidth - width - margin))}px`;
+      panel.style.top = `${Math.max(margin, Math.min(top, innerHeight - height - margin))}px`;
+    };
+    position();
+    const resize = new ResizeObserver(position);
+    resize.observe(panel);
     panel.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
-    return () => panel.hidePopover?.();
+    return () => { resize.disconnect(); panel.hidePopover?.(); };
   }, [rowMenu, menuVisible]);
   useEffect(() => {
     const close = (event: Event) => {
@@ -233,8 +239,7 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, saveShutd
     <aside className="sidebar" ref={sidebar}>
       <div className="sidebar-header"><div className="sidebar-brand"><strong>Canvas</strong>{__CANVAS_BUILD_VERSION__ && <>{' '}<span className="sidebar-version">{__CANVAS_BUILD_VERSION__}</span></>}</div><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button></div>
       <div className="sidebar-actions">
-        <button className="new-session" onClick={onNew} disabled={pending}><Icon name="edit" />New chat</button>
-        <button className="new-session new-folder" onClick={onNewFolder} disabled={pending}><Icon name="folder" />New folder</button>
+        <button className="new-folder" onClick={onNewFolder} disabled={pending}><Icon name="folder" />New folder</button>
         {draggedFolder && <div className="folder-root-drop" data-drop-active={rootTarget || undefined} onDragOver={event => {
           if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
           event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setRootTarget(true); setFolderTarget(undefined);
@@ -246,10 +251,11 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, saveShutd
       <nav aria-label="Sessions">
         {folderChildren(metadata.groups).map(folder => folderView(folder))}
       </nav>
-      {menuVisible && <div className="menu-panel sidebar-row-context" ref={rowPanel} popover="manual" role="group"
+      {menuVisible && <div className={`menu-panel sidebar-row-context${menuFolder ? ' folder-context' : ''}`} ref={rowPanel} popover="manual" role="group"
         aria-label={menuSession ? 'Chat actions' : 'Folder actions'}
         onContextMenu={event => event.preventDefault()}
         onKeyDown={event => {
+          if (event.target instanceof HTMLInputElement) return;
           if (event.key === 'Escape') {
             event.preventDefault(); event.stopPropagation(); closeRowMenu(true);
           } else if (event.key === 'Tab') {
@@ -268,7 +274,10 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, saveShutd
           <button className="danger" disabled={pending || working.has(menuSession.path)} title="This may also delete spawned subagent chats" onClick={() => { closeRowMenu(); onDeleteChat(menuSession); }}><Icon name="trash" size={16} />Delete chat</button>
         </>}
         {menuFolder && <>
+          <button disabled={pending} onClick={() => { closeRowMenu(true); onNew(menuFolder.id); }}><Icon name="plus" size={16} />New chat</button>
           <button onClick={() => { closeRowMenu(true); onRenameFolder(menuFolder); }}><Icon name="edit" size={16} />Rename</button>
+          {menuFolder.id !== UNSORTED && <InlinePreference key={menuFolder.id} label="Working directory" icon={<Icon name="folder" size={16} />} value={menuFolder.cwd ?? homeDirectory}
+            maxLength={4096} save={cwd => onChangeFolderDirectory(menuFolder, cwd)} disabled={pending} validate={cwd => cwd ? undefined : 'Enter a working directory.'} />}
           {menuFolder.id !== UNSORTED && <button disabled={pending} onClick={() => { closeRowMenu(); onDeleteFolder(menuFolder); }}><Icon name="trash" size={16} />Delete folder</button>}
         </>}
       </div>}
@@ -291,6 +300,11 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, saveShutd
                 <span>Auto-update</span><span className="context-switch-track" aria-hidden="true" />
               </button>
             </>}
+            <InlinePreference label="VS Code SSH host" value={vscodeSSHHost} emptyLabel="Local" maxLength={253}
+              validate={alias => !alias || validVSCodeSSHHost(alias) ? undefined : 'Enter an SSH host alias, not a URL.'}
+              save={alias => {
+                try { saveVSCodeSSHHost(alias); } catch { throw new Error('Couldn’t save in this browser.'); }
+              }} />
           </div>
         </details>
         <HooksMenu shutdownHook={shutdownHook} saveShutdownHook={saveShutdownHook} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
@@ -298,4 +312,72 @@ export function Sidebar({ metadata, autoUpdateAvailable, shutdownHook, saveShutd
       </div>
     </aside>
   </>;
+}
+
+function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disabled, validate, save }: {
+  label: string; icon?: ReactNode; value: string; emptyLabel?: string; maxLength: number; disabled?: boolean;
+  validate: (value: string) => string | undefined; save: (value: string) => unknown;
+}) {
+  const id = useId();
+  const [draft, setDraft] = useState<string>();
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const input = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useRef(false);
+  const inFlight = useRef(false);
+  const editing = draft !== undefined;
+  useLayoutEffect(() => {
+    if (editing) {
+      input.current?.focus({ preventScroll: true });
+      input.current?.select();
+    } else if (restoreFocus.current) {
+      restoreFocus.current = false;
+      trigger.current?.focus({ preventScroll: true });
+    }
+  }, [editing]);
+  function close(focus: boolean) {
+    restoreFocus.current = focus;
+    setDraft(undefined);
+    setError('');
+  }
+
+  async function submit() {
+    if (draft === undefined || inFlight.current || disabled) return;
+    const next = draft.trim();
+    const invalid = validate(next);
+    if (invalid) { setError(invalid); return; }
+    if (next === value) { close(true); return; }
+    inFlight.current = true;
+    setSaving(true);
+    try {
+      await save(next);
+      close(input.current !== null && document.activeElement === input.current);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    } finally {
+      inFlight.current = false;
+      setSaving(false);
+    }
+  }
+
+  return <div className="inline-preference">
+    {!editing ? <button ref={trigger} type="button" className="inline-preference-row" disabled={disabled} onClick={() => setDraft(value)}
+      title={value || emptyLabel} aria-label={`Edit ${label}: ${value || emptyLabel}`}>
+      <span className="inline-preference-label">{icon}{label}</span><span>{value || emptyLabel}</span>
+    </button> : <form className="inline-preference-row inline-preference-edit" onSubmit={event => { event.preventDefault(); void submit(); }}>
+      <label htmlFor={id} className="inline-preference-label">{icon}{label}</label>
+      <input ref={input} id={id} value={draft} maxLength={maxLength} spellCheck={false} autoComplete="off" autoCapitalize="off"
+        placeholder={emptyLabel} readOnly={saving} aria-invalid={!!error} aria-describedby={error ? `${id}-error` : undefined}
+        onChange={event => { setDraft(event.currentTarget.value); setError(''); }}
+        onBlur={() => { if (!inFlight.current) close(false); }}
+        onKeyDown={event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          if (!inFlight.current) close(true);
+        }} />
+    </form>}
+    {error && <span id={`${id}-error`} role="alert">{error}</span>}
+  </div>;
 }

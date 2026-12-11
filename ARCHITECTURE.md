@@ -36,4 +36,4 @@ Codex built-in command, file-change, MCP, dynamic-tool, web-search, image-view, 
 
 ## Dependencies
 
-Dependencies are intentionally narrow: native Node APIs, React/React DOM, Streamdown code/math/Mermaid, KaTeX, Vite, TypeScript, and project-local Playwright. No Pi SDK, database, state library, component framework, or copied Codex runtime is shipped.
+Dependencies are intentionally narrow: native Node APIs, React/React DOM, Streamdown code/math/Mermaid, KaTeX, Vite, TypeScript, and project-local Playwright. No database, state library, component framework, or copied Codex runtime is shipped.

@@ -71,7 +71,7 @@ export type SessionItem = {
   path: string; id: string; cwd: string; name?: string; parentSessionPath?: string;
   created: string; modified: string; messageCount: number; firstMessage: string;
 };
-export type Folder = { id: string; name: string; collapsed: boolean; parentId?: string };
+export type Folder = { id: string; name: string; collapsed: boolean; parentId?: string; cwd?: string };
 export type SessionActivity = { completed: number; read: number };
 export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumption'; text: string };
 export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram' | 'image' | 'table'; label: string; updated: number };
@@ -105,7 +105,7 @@ export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: UsageReadout; error?: string;
   runningSessions: string[]; goal?: ThreadGoal | null;
 };
-export type Bootstrap = { metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownHookEditable?: boolean };
+export type Bootstrap = { homeDirectory: string; metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownHookEditable?: boolean };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
   | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; capabilities?: CapabilitySelection[]; streamingBehavior?: 'steer' | 'followUp' }

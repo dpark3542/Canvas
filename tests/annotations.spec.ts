@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { newUnsortedChat } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
@@ -73,8 +74,7 @@ test('sent annotations sit above unchanged message text and survive reopening', 
     expect(splitAnnotatedPrompt(envelope.input[0].text)).toMatchObject({ message: body, annotations: [{ quote: 'First excerpt' }, { quote: 'second excerpt' }] });
 
     await expect(send).toBeVisible();
-    await page.getByRole('button', { name: 'New chat', exact: true }).click();
-    await page.getByRole('button', { name: 'Create chat', exact: true }).click();
+    await newUnsortedChat(page);
     await expect(sent).toHaveCount(0);
     await page.getByRole('button', { name: /^First excerpt and second excerpt\./ }).click();
     await page.setViewportSize({ width: 390, height: 844 });

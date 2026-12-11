@@ -1,15 +1,36 @@
 import { eligibleContext } from '../contexts.ts';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, isAbsolute, resolve } from 'node:path';
 import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionItem } from '../shared.ts';
 import { UNSORTED, unsortedFolder } from '../folders.ts';
 import type { CodexRpc } from './codex.ts';
 
+function isHomeRelative(path: string) {
+  return path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'));
+}
+
 export function expandPath(path: string, cwd = process.cwd()): string {
-  const homeRelative = path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'));
-  return resolve(cwd, path === '~' ? homedir() : homeRelative ? resolve(homedir(), path.slice(2)) : path);
+  return resolve(cwd, path === '~' ? homedir() : isHomeRelative(path) ? resolve(homedir(), path.slice(2)) : path);
+}
+
+export async function workingDirectory(value: string): Promise<string> {
+  if (value.includes('\0') || (!isAbsolute(value) && value !== '~' && !isHomeRelative(value))) {
+    throw new Error('Enter an absolute working directory.');
+  }
+  try {
+    const cwd = await realpath(expandPath(value));
+    if ((await stat(cwd)).isDirectory()) return cwd;
+  } catch { /* Report only the actionable error, not internal paths. */ }
+  throw new Error('Working directory does not exist or is not a directory.');
+}
+
+export function folderDirectory(preferences: Preferences, path: string, home: string) {
+  // Existing native chats that Canvas has never organized keep their original
+  // working directory. Explicitly moving to Unsorted binds the chat to home.
+  const id = Object.hasOwn(preferences.sessionGroups, path) ? preferences.sessionGroups[path] : undefined;
+  return id === undefined ? undefined : preferences.groups.find(folder => folder.id === id)?.cwd ?? home;
 }
 
 async function replaceMetadataFile(temporary: string, target: string) {
@@ -38,9 +59,10 @@ export function validatePreferences(input: unknown): Preferences {
   const groups: Folder[] = p.groups.map(folder => {
     if (!folder || typeof folder.id !== 'string' || !folder.id || ids.has(folder.id) ||
         typeof folder.name !== 'string' || !folder.name.trim() || folder.name.length > 200 || typeof folder.collapsed !== 'boolean' ||
-        (folder.parentId !== undefined && (typeof folder.parentId !== 'string' || !folder.parentId))) throw new Error('Invalid or duplicate folder.');
+        (folder.parentId !== undefined && (typeof folder.parentId !== 'string' || !folder.parentId)) ||
+        (folder.cwd !== undefined && (folder.id === UNSORTED || typeof folder.cwd !== 'string' || !folder.cwd.trim() || folder.cwd.length > 4096))) throw new Error('Invalid or duplicate folder.');
     ids.add(folder.id);
-    return { id: folder.id, name: folder.name.trim(), collapsed: folder.collapsed, ...(folder.parentId ? { parentId: folder.parentId } : {}) };
+    return { id: folder.id, name: folder.name.trim(), collapsed: folder.collapsed, ...(folder.parentId ? { parentId: folder.parentId } : {}), ...(folder.cwd ? { cwd: folder.cwd } : {}) };
   });
   if (!ids.has(UNSORTED)) { groups.push(unsortedFolder(p.ungroupedCollapsed)); ids.add(UNSORTED); }
   const byId = new Map(groups.map(folder => [folder.id, folder]));
@@ -214,6 +236,7 @@ export function sessionFromThread(value: unknown): SessionItem | undefined {
 export class Sessions {
   cwd: string;
   metadata: MetadataStore;
+  readonly homeDirectory: string;
   private readonly codex?: CodexRpc;
   private known = new Map<string, SessionItem>();
   private items: SessionItem[] = [];
@@ -224,8 +247,9 @@ export class Sessions {
   private hasCompletedDiscovery = false;
   private listeners = new Set<(items: SessionItem[]) => void>();
 
-  constructor(cwd: string, metadata: MetadataStore, codex?: CodexRpc) {
+  constructor(cwd: string, metadata: MetadataStore, codex?: CodexRpc, homeDirectory = homedir()) {
     this.cwd = cwd;
+    this.homeDirectory = homeDirectory;
     this.metadata = metadata;
     this.codex = codex;
   }
@@ -258,10 +282,12 @@ export class Sessions {
     }
     return keys;
   }
-  private project(item: SessionItem, keys: ReadonlyMap<string, string | null>, archived: ReadonlySet<string>): SessionItem | undefined {
+  private project(item: SessionItem, keys: ReadonlyMap<string, string | null>, archived: ReadonlySet<string>, metadata: Metadata): SessionItem | undefined {
     const path = keys.get(item.id);
     if (path === null || archived.has(path ?? item.path) || this.abandoned.has(item.id)) return;
-    return path === undefined ? item : { ...item, path, parentSessionPath: undefined };
+    const projected = path === undefined ? item : { ...item, path, parentSessionPath: undefined };
+    const cwd = folderDirectory(metadata, projected.path, this.homeDirectory);
+    return cwd && cwd !== projected.cwd ? { ...projected, cwd } : projected;
   }
   forget(path: string) {
     this.invalidate();
@@ -309,7 +335,7 @@ export class Sessions {
       const response = await this.client().request<ThreadListResponse>('thread/list', { limit: 100, cursor: cursor ?? null, sortDirection: 'desc' });
       for (const raw of response.data ?? []) {
         const native = sessionFromThread(raw);
-        const item = native && this.project(native, keys, archived);
+        const item = native && this.project(native, keys, archived, metadata);
         if (item) unique.set(item.path, item);
       }
       const items = [...unique.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
@@ -327,14 +353,18 @@ export class Sessions {
     const target = this.versions(path, metadata).at(-1)!;
     const keys = this.revisionKeys(metadata.sessionVersions ?? {});
     let item = this.known.get(path);
-    if (item?.id === target && this.project(item, keys, archived)?.path === path) return item;
+    if (item?.id === target) {
+      const projected = this.project(item, keys, archived, metadata);
+      if (projected?.path === path) return projected;
+    }
     item = (await this.list()).find(value => value.path === path && value.id === target);
     if (item) return item;
     // A thread can be created by another connected Codex client between scans.
     // Resolve by opaque thread id only; no arbitrary local paths are accepted.
     const response = await this.client().request<{ thread?: unknown }>('thread/read', { threadId: target, includeTurns: false }).catch(() => undefined);
     const native = sessionFromThread(response?.thread);
-    item = native && this.project(native, keys, new Set(this.metadata.get().archivedSessions));
+    const current = this.metadata.get();
+    item = native && this.project(native, this.revisionKeys(current.sessionVersions ?? {}), new Set(current.archivedSessions), current);
     if (!item || item.path !== path || item.id !== target) throw new Error('Conversation no longer exists or is not available to Codex.');
     this.known.set(item.path, item);
     return item;

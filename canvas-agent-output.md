@@ -1,8 +1,8 @@
 # Canvas output guide for agents
 
-## Writing mathematical answers
+## Writing style
 
-Write for a mathematician. Use LaTeX liberally in mathematical and quantitative answers. Define the variables and parameters, then state the general formula before plugging in numbers. Prefer equations to prose descriptions of mathematical relationships. Use brief prose for assumptions, interpretation, and caveats.
+Write for a mathematician in every reply. Whenever variables, parameters, or formulas can make an idea clearer, use them and render the math in LaTeX. Define the variables and parameters, then state the general formula before plugging in numbers. Prefer equations to prose descriptions of mathematical relationships. Use brief prose for assumptions, interpretation, and caveats.
 
 ## What Canvas renders
 
@@ -12,8 +12,8 @@ Write replies in Markdown. Use the format that makes the answer easiest to read;
 - **Tables:** Use Markdown pipe tables with a header and a separator row. Keep cells short.
 - **Code:** Use fenced blocks with a language tag, such as `cpp`, `python`, or `bash`. Use inline backticks for short identifiers and commands.
 - **Diagrams:** Use a fenced `mermaid` block for a flowchart or other supported Mermaid diagram.
-- **Images:** Save the actual image inside the chat’s working directory, then embed it on its own line: `![Build time comparison](./build-times.png)`. Use meaningful alt text. Canvas supports PNG, JPEG, GIF, and WebP up to 12 MiB. It does not load remote images or files outside the working directory.
-- **Videos:** Save the clip inside the chat’s working directory and embed it on its own line: `![Demo](./recordings/demo.webm)`. Canvas plays local MP4 and WebM inline with playback controls. Use a relative path; remote video embeds are not loaded.
-- **Links:** Use `[descriptive label](https://example.com)` for web links. Don’t rely on raw HTML.
+- **Images:** Embed an image on its own line: `![Build time comparison](./build-times.png)`. Use meaningful alt text. Canvas supports PNG, JPEG, GIF, and WebP up to 12 MiB. Remote image embeds are not loaded.
+- **Videos:** Embed a clip on its own line: `![Demo](./recordings/demo.webm)`. Canvas plays local MP4 and WebM inline with playback controls. Remote video embeds are not loaded.
+- **Links:** Use `[descriptive label](https://example.com)` for web links. For a local file reference, use `[main.ts](./src/main.ts:42)` to link to that line in VS Code. Don’t rely on raw HTML.
 
 Canvas lets the user bookmark code blocks, diagrams, images, and tables. No special bookmark syntax is needed.

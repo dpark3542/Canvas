@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { newUnsortedChat } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
@@ -40,8 +41,7 @@ test('selects installed Codex capabilities, sends native inputs, and reopens inl
     await expect(page.getByText('Native skill and plugin inputs received.', { exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: 'Expand sidebar' }).click();
-    await page.getByRole('button', { name: 'New chat', exact: true }).click();
-    await page.getByRole('button', { name: 'Create chat', exact: true }).click();
+    await newUnsortedChat(page);
     await page.getByRole('button', { name: 'Expand sidebar' }).click();
     await page.getByRole('button', { name: /test inline capabilities Finished/ }).click();
     await expect(message.locator('.capability-chip')).toHaveText(['/imagegen', 'Fixture Docs']);

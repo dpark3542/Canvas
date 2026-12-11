@@ -5,16 +5,18 @@ import { readFile, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CanvasCommand, NewChatSettings } from '../shared.ts';
+import { UNSORTED } from '../folders.ts';
 import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict } from './agent.ts';
 import { CodexAppServer, type CodexRpc } from './codex.ts';
-import { expandPath, MetadataStore, Sessions, validatePreferences, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts } from './sessions.ts';
+import { expandPath, MetadataStore, Sessions, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts, workingDirectory } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
 import { workspaceImage } from './images.ts';
 import { openWorkspaceVideo, videoRange } from './videos.ts';
 import { pipeline } from 'node:stream/promises';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 import { listHooks, setHookState } from './hooks.ts';
+import { searchAll } from './search.ts';
 import { NOTE_LIMIT } from '../note-format.ts';
 // @ts-expect-error Shared with the unbundled JavaScript launcher.
 import { readShutdownHook, writeShutdownHook } from '../scripts/shutdown-hook.mjs';
@@ -109,7 +111,7 @@ export function controlCommand(value: unknown): CanvasCommand {
 
 type Supervisor = { token: string; launchToken: string; shutdown: () => void; shutdownHook?: string; shutdownHookConfig?: string; updates?: boolean };
 
-export async function createCanvasServer(options: { port?: number; cwd?: string; dataDir?: string; dev?: boolean; codex?: CodexRpc; codexCommand?: string; supervisor?: Supervisor } = {}) {
+export async function createCanvasServer(options: { port?: number; cwd?: string; homeDirectory?: string; dataDir?: string; dev?: boolean; codex?: CodexRpc; codexCommand?: string; supervisor?: Supervisor } = {}) {
   const supervisor = options.supervisor;
   if (supervisor && (!/^[a-f0-9]{64}$/.test(supervisor.token) || !/^[a-f0-9]{64}$/.test(supervisor.launchToken) ||
       sameSecret(supervisor.token, supervisor.launchToken))) throw new Error('Invalid Canvas supervisor credentials.');
@@ -118,7 +120,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const metadata = new MetadataStore(resolve(dataDir, 'ui.json'));
   await metadata.load();
   const codex = options.codex ?? new CodexAppServer({ cwd, ...(options.codexCommand ? { command: options.codexCommand } : {}) });
-  const sessions = new Sessions(cwd, metadata, codex);
+  const sessions = new Sessions(cwd, metadata, codex, options.homeDirectory);
   const clients = new Set<ServerResponse>();
   const noteRequests = new Set<AbortController>();
   let workVersion = 0;
@@ -220,7 +222,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         if (path === '/api/bootstrap' && req.method === 'GET') {
           sessions.discoverInBackground();
           const shutdownHook = await currentHook();
-          return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd,
+          return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd, homeDirectory: sessions.homeDirectory,
             ...(supervisor && supervisor.updates !== false ? { autoUpdateAvailable: true } : {}),
             ...(shutdownHook ? { shutdownHook } : {}),
             ...(supervisor?.shutdownHookConfig ? { shutdownHookEditable: true } : {}),
@@ -269,7 +271,20 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           return json(res, 200, await listHooks(codex, threadId ? { threadId } : { cwds: [agent.view.cwd || cwd] }));
         }
         if (path === '/api/new-chat-options' && req.method === 'GET') return json(res, 200, await agent.newChatOptions());
-        if (path === '/api/capabilities' && req.method === 'GET') return json(res, 200, await listCapabilities(codex, agent.view.cwd || cwd));
+        if (path === '/api/capabilities' && req.method === 'GET') {
+          const directory = agent.view.state ? agent.view.cwd : await workingDirectory(sessions.homeDirectory);
+          return json(res, 200, await listCapabilities(codex, directory));
+        }
+        if (path === '/api/search' && req.method === 'GET') {
+          const controller = new AbortController();
+          const close = () => controller.abort();
+          res.once('close', close);
+          try {
+            const result = await searchAll(agent, sessions, url.searchParams.get('q'), controller.signal);
+            if (!controller.signal.aborted) return json(res, 200, result);
+            return;
+          } finally { res.off('close', close); }
+        }
         if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }
         if (path === '/api/events' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
@@ -311,7 +326,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
               const command = controlCommand({ type: 'set_thinking_level', level: input.thinkingLevel });
               if (command.type === 'set_thinking_level') settings.thinkingLevel = command.level;
             }
-            return json(res, 200, await agent.open({ cwd: text(input.cwd, 'working directory'), settings }));
+            return json(res, 200, await agent.open({ folderId: input.folderId === undefined ? UNSORTED : text(input.folderId, 'folder id'), settings }));
           }
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'conversation id') }));
           case '/api/history': return json(res, 200, await agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
@@ -349,15 +364,17 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             publish('metadata', next);
             return json(res, 200, { width });
           }
+          case '/api/folder-directory': {
+            const id = text(input.folderId, 'folder id'), cwd = text(input.cwd, 'working directory');
+            const current = metadata.get();
+            if (id === UNSORTED || !current.groups.some(folder => folder.id === id)) throw new Conflict('This folder’s working directory cannot be changed.');
+            const next = await agent.savePreferences({ ...current, groups: current.groups.map(folder => folder.id === id ? { ...folder, cwd } : folder) });
+            publish('metadata', next);
+            return json(res, 200, next);
+          }
           case '/api/ui': {
-            const preferences = validatePreferences(input);
-            let contextChanged = false;
-            const next = await metadata.update(m => {
-              contextChanged = preferences.contextEnabled !== undefined && (m.contextEnabled === true) !== preferences.contextEnabled;
-              return { ...m, ...preferences };
-            });
-            if (contextChanged) agent.contextSettingChanged();
-            if (preferences.notePolishEnabled === false) for (const request of noteRequests) request.abort();
+            const next = await agent.savePreferences(input);
+            if (next.notePolishEnabled === false) for (const request of noteRequests) request.abort();
             publish('metadata', next);
             return json(res, 200, next);
           }

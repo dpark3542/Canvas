@@ -1,0 +1,113 @@
+import { test, expect } from '@playwright/test';
+import { join } from 'node:path';
+import { createCanvasServer } from '../server/index.ts';
+import { createFixture } from './fixture.ts';
+
+test('assistant file references can open at the correct line in VS Code without accepting arbitrary schemes', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'file-link-ui'), dev: true, codex: fixture.codex });
+  try {
+    const session = fixture.codex.seedHistory(fixture.cwd, 1);
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.locator(`[data-session-path="${session.id}"]`).click();
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill([
+      '[Relative file](./hello.txt:6:3)',
+      `[Absolute file](<${fixture.cwd.replaceAll('\\', '/')}/hello.txt:4>)`,
+      '[Outside workspace](../other-workspace/hello.txt)',
+      '[Untrusted editor command](vscode://command/untrusted)',
+      '[Web](https://example.com/file.ts)',
+    ].join('\n\n'));
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const assistant = page.getByRole('article', { name: 'Codex message' }).last();
+    const base = `vscode://file${fixture.cwd.startsWith('/') ? '' : '/'}${fixture.cwd.replaceAll('\\', '/')}/hello.txt`;
+    await expect(assistant.getByRole('link', { name: 'Relative file' })).toHaveAttribute('href', base + ':6:3');
+    await expect(assistant.getByRole('link', { name: 'Absolute file' })).toHaveAttribute('href', base + ':4');
+    await expect(assistant.getByRole('link', { name: 'Web' })).toHaveAttribute('href', 'https://example.com/file.ts');
+    await expect(assistant.getByText('Outside workspace')).toBeVisible();
+    await expect(assistant.getByRole('link', { name: /Outside workspace|Untrusted editor command/ })).toHaveCount(0);
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('the SSH alias is opt-in, updates existing links, and persists only in the browser', async ({ page, browser }, info) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'file-link-ui'), dev: true, codex: fixture.codex, supervisor: {
+    token: 'a'.repeat(64), launchToken: 'b'.repeat(64), shutdown: () => {},
+  } });
+  try {
+    const session = fixture.codex.seedHistory(fixture.cwd, 0);
+    await app.agent.open({ path: session.path });
+    await app.agent.rename(session.path, 'Parser cleanup');
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Where does parsing begin?');
+    await prompt.press('Enter');
+    await expect(page.getByRole('article', { name: 'Codex message' })).toContainText('Where does parsing begin?');
+    await prompt.fill('Parsing starts in [src/parser.ts](./src/parser.ts:42) at line 42.');
+    await prompt.press('Enter');
+    const link = page.getByRole('article', { name: 'Codex message' }).last().getByRole('link', { name: 'src/parser.ts' });
+    await expect(link).toHaveAttribute('href', /^vscode:\/\/file\//);
+    const gear = page.getByRole('button', { name: 'Settings', exact: true });
+    await gear.click();
+    const panel = page.locator('.sidebar-settings-panel');
+    const field = panel.getByRole('textbox', { name: 'VS Code SSH host' });
+    const row = panel.getByRole('button', { name: /^Edit VS Code SSH host:/ });
+    await expect(row).toHaveText('VS Code SSH hostLocal');
+    await expect(field).toHaveCount(0);
+    await row.click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue('');
+    await field.fill('ssh://devbox');
+    await field.press('Enter');
+    await expect(panel.getByRole('alert')).toContainText('Enter an SSH host alias');
+    await expect(link).toHaveAttribute('href', /^vscode:\/\/file\//);
+    await field.fill('devbox');
+    const { y } = (await panel.boundingBox())!;
+    const { width } = (await page.locator('.sidebar').boundingBox())!;
+    const top = Math.max(0, Math.floor(y - 15));
+    await page.screenshot({ path: info.outputPath('canvas-vscode-ssh.png'), animations: 'disabled',
+      clip: { x: 0, y: top, width: Math.ceil(width + 8), height: page.viewportSize()!.height - top } });
+    await field.press('Enter');
+    await expect(row).toBeFocused();
+    await expect(row).toHaveText('VS Code SSH hostdevbox');
+    await row.click();
+    await expect(field).toBeFocused();
+    await expect.poll(() => field.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, 6]);
+    await field.fill('discard-this');
+    await field.press('Escape');
+    await expect(row).toBeFocused();
+    await expect(row).toHaveText('VS Code SSH hostdevbox');
+    await expect(link).toHaveAttribute('href', /^vscode:\/\/vscode-remote\/ssh-remote\+devbox\/.+\/src\/parser\.ts:42$/);
+    await expect(page.getByRole('article', { name: 'You message' }).last().getByRole('link', { name: 'src/parser.ts' })).toHaveAttribute('href', /^vscode:\/\/vscode-remote\/ssh-remote\+devbox\//);
+
+    await page.reload();
+    await gear.click();
+    await expect(row).toHaveText('VS Code SSH hostdevbox');
+    await expect(link).toHaveAttribute('href', /^vscode:\/\/vscode-remote\/ssh-remote\+devbox\//);
+    const other = await browser.newPage();
+    try {
+      await other.goto(`${app.url}/#${app.token}`);
+      await other.getByRole('button', { name: 'Settings', exact: true }).click();
+      await expect(other.getByRole('button', { name: 'Edit VS Code SSH host: Local' })).toBeVisible();
+      await expect(other.getByRole('article', { name: 'Codex message' }).last().getByRole('link', { name: 'src/parser.ts' })).toHaveAttribute('href', /^vscode:\/\/file\//);
+    } finally { await other.close(); }
+    await row.click();
+    await field.fill('discard-on-blur');
+    await panel.getByRole('switch', { name: 'Context', exact: true }).focus();
+    await expect(row).toHaveText('VS Code SSH hostdevbox');
+    await row.click();
+    await field.fill('');
+    await field.press('Enter');
+    await expect(link).toHaveAttribute('href', /^vscode:\/\/file\//);
+    await page.reload();
+    await gear.click();
+    await expect(row).toHaveText('VS Code SSH hostLocal');
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});

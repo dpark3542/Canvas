@@ -1,11 +1,11 @@
 import { test, expect, type Page } from '@playwright/test';
+import { newUnsortedChat } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
 async function openChat(page: Page) {
-  await page.getByRole('button', { name: 'New chat', exact: true }).click();
-  await page.getByRole('button', { name: 'Create chat', exact: true }).click();
+  await newUnsortedChat(page);
   await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeEnabled();
 }
 async function send(page: Page, text: string, control = 'Send prompt') {

@@ -4,14 +4,14 @@ import { extname, relative, resolve, sep } from 'node:path';
 import {
   annotatedPrompt, emptyTranscript, messageText, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type ContextItem, type DisplayBlock, type HistoryPage, type ImageBlock, type SessionItem, type Message,
-  type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
+  type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
-import { orderedSessions, UNSORTED } from '../folders.ts';
+import { folderAncestors, orderedSessions, UNSORTED } from '../folders.ts';
 import { CanvasBackground } from './background.ts';
 import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
-import { expandPath, Sessions } from './sessions.ts';
+import { expandPath, folderDirectory, Sessions, validatePreferences, workingDirectory } from './sessions.ts';
 import type { CodexNotification, CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
 import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
@@ -275,6 +275,32 @@ export class Agent {
       throw error;
     }
   }
+  async *searchMessages(item: SessionItem, signal: AbortSignal): AsyncGenerator<Message[]> {
+    let cursor: string | undefined;
+    const cursors = new Set<string>();
+    do {
+      if (signal.aborted) return;
+      const page = await this.readNativePage(item.id, cursor);
+      if (signal.aborted) return;
+      if (!page) {
+        // Older servers can read an entire thread but cannot paginate turns.
+        const response = await this.codex.request<{ thread?: unknown }>('thread/read', { threadId: item.id, includeTurns: true });
+        if (signal.aborted) return;
+        const turns = record(response.thread)?.turns;
+        if (!Array.isArray(turns)) throw new Error('Conversation search is not available on this Codex server.');
+        const history = this.flattenHistory(turns);
+        const run = this.runFromThread({ id: item.id, cwd: item.cwd }, item.cwd, {}, item.path);
+        yield (await this.transcriptFromHistory(run, history.entries, history.turns, true)).messages.reverse();
+        return;
+      }
+      const { entries, turns } = this.flattenHistory(page.turns);
+      const run = this.runFromThread({ id: item.id, cwd: item.cwd }, item.cwd, {}, item.path);
+      yield (await this.transcriptFromHistory(run, entries, turns, true)).messages.reverse();
+      cursor = page.older;
+      if (cursor && cursors.has(cursor)) throw new Error('Codex returned a repeated history cursor.');
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+  }
   private async readPreview(item: SessionItem, boundedCache = true): Promise<WarmPage | undefined> {
     const page = await this.readNativePage(item.id);
     if (!page || page.turns.some(turn => isActiveStatus(turn.status))) return;
@@ -415,7 +441,7 @@ export class Agent {
   private levelsFor(run: Run): ThinkingLevel[] {
     return this.availableLevels(run.modelId ? this.nativeModel({ id: run.modelId, provider: run.provider }) : undefined, run.effort);
   }
-  async newChatOptions(cwd = this.view.cwd || this.sessions.cwd): Promise<NewChatOptions> {
+  async newChatOptions(cwd = this.sessions.homeDirectory): Promise<NewChatOptions> {
     const [catalog, response] = await Promise.all([
       this.modelSnapshot().catch(() => []),
       this.codex.request<{ config?: unknown }>('config/read', { cwd, includeLayers: false }).catch(() => undefined),
@@ -776,14 +802,91 @@ export class Agent {
     this.publish('snapshot', this.snapshot());
     this.queuePreloads();
   }
-  private async rememberActive() {
+  private async rememberActive(folderId?: string) {
     const path = this.active?.key;
     if (!path) return;
-    const next = await this.sessions.metadata.update(value => ({ ...value, lastSession: path }));
+    const next = await this.sessions.metadata.update(value => {
+      if (!folderId) return { ...value, lastSession: path };
+      const openFolders = new Set([folderId, ...folderAncestors(value.groups, folderId)]);
+      return {
+        ...value, lastSession: path, sessionGroups: { ...value.sessionGroups, [path]: folderId },
+        groups: value.groups.map(folder => openFolders.has(folder.id) ? { ...folder, collapsed: false } : folder),
+      };
+    });
     this.publish('metadata', next);
   }
 
-  async open(options: { path?: string; cwd?: string; settings?: NewChatSettings }) {
+  private rememberRunDirectory(run: Run, cwd: string) {
+    run.thread = { ...run.thread, cwd };
+    run.cwd = run.view.cwd = cwd;
+    if (run === this.active) {
+      this.view.cwd = cwd;
+      this.publish('workspace', { sessionId: run.key, cwd });
+    }
+  }
+
+  async savePreferences(input: unknown) {
+    const next: Preferences = validatePreferences(input);
+    const store = this.sessions.metadata;
+    const previous = store.get();
+    const oldFolders = new Map(previous.groups.map(folder => [folder.id, folder.cwd]));
+    const folderChanged = next.groups.some(folder => (oldFolders.get(folder.id) ?? undefined) !== folder.cwd);
+    const membershipChanged = Object.keys(previous.sessionGroups).length !== Object.keys(next.sessionGroups).length ||
+      Object.entries(next.sessionGroups).some(([key, folder]) => previous.sessionGroups[key] !== folder);
+    const save = async () => {
+      let contextChanged = false;
+      const result = await store.update(current => {
+        contextChanged = next.contextEnabled !== undefined && (current.contextEnabled === true) !== next.contextEnabled;
+        return { ...current, ...next };
+      });
+      if (contextChanged) this.contextSettingChanged();
+      return result;
+    };
+    if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
+    if (!folderChanged && !membershipChanged) return save();
+    this.changing = true;
+    const moved: { run: Run; cwd: string }[] = [];
+    const changes: typeof moved = [];
+    try {
+      const resolved = new Map<string, string>();
+      const directory = async (value: string) => {
+        let cwd = resolved.get(value);
+        if (!cwd) { cwd = await workingDirectory(value); resolved.set(value, cwd); }
+        return cwd;
+      };
+      for (const folder of next.groups) {
+        if (folder.cwd && folder.cwd !== oldFolders.get(folder.id)) folder.cwd = await directory(folder.cwd);
+      }
+      // Check destinations even for cold chats, without loading their history.
+      for (const [key, folder] of Object.entries(next.sessionGroups)) {
+        if (previous.sessionGroups[key] !== folder) await directory(folderDirectory(next, key, this.sessions.homeDirectory)!);
+      }
+      for (const run of this.runs.values()) {
+        const oldDirectory = folderDirectory(previous, run.key, this.sessions.homeDirectory);
+        const desired = folderDirectory(next, run.key, this.sessions.homeDirectory);
+        if (!desired || desired === oldDirectory) continue;
+        const cwd = await directory(desired);
+        if (cwd === run.cwd) continue;
+        if (run.hydrating || run.view.transcript.busy || run.activeTurnId || run.activeTurns.size ||
+            run.queued.length || run.awaitingQueuedTurn || run.restoring.size || this.submitting.has(run) ||
+            run.view.goal?.status === 'active') throw new Conflict('Finish the current turn, clear queued prompts, and pause the goal before changing this chat’s working directory.');
+        changes.push({ run, cwd });
+      }
+      for (const { run, cwd } of changes) {
+        await this.codex.request('thread/settings/update', { threadId: run.thread.id, cwd });
+        moved.push({ run, cwd: run.cwd });
+      }
+      const result = await save();
+      for (const { run, cwd } of changes) this.rememberRunDirectory(run, cwd);
+      this.publish('sessions-changed', null);
+      return result;
+    } catch (error) {
+      await Promise.allSettled(moved.map(({ run, cwd }) => this.codex.request('thread/settings/update', { threadId: run.thread.id, cwd })));
+      throw error;
+    } finally { this.changing = false; this.queuePreloads(); }
+  }
+
+  async open(options: { path?: string; cwd?: string; settings?: NewChatSettings; folderId?: string }) {
     if (this.changing) throw new Conflict('A conversation change is already in progress.');
     if (this.active && this.submitting.has(this.active)) throw new Conflict('Wait for the submitted prompt to be accepted before switching.');
     if (options.path && options.path === this.active?.key) return { cwd: this.view.cwd, state: this.view.state };
@@ -796,8 +899,8 @@ export class Agent {
         const warm = this.preloads.get(target.path);
         const warming = warm && this.samePreload(warm.item, target) ? warm.reading : undefined;
         if (!existing && preview) this.publish('session-preview', preview);
-        const cwd = await realpath(expandPath(target.cwd || this.sessions.cwd));
-        if (!(await stat(cwd)).isDirectory()) throw new Error('Conversation working directory is not a directory.');
+        const bound = folderDirectory(this.sessions.metadata.get(), target.path, this.sessions.homeDirectory);
+        const cwd = await workingDirectory(bound ?? target.cwd);
         // Keep the old session usable until the destination is authoritative.
         // A failed or stale warm preview never becomes the active session.
         let next = existing;
@@ -812,7 +915,7 @@ export class Agent {
           if (!preview && first) void first.then(value => this.showOpeningPreview(opening, value?.preview)).catch(() => {});
           try {
             const resume = (excludeTurns: boolean) => this.codex.request<{ thread?: unknown }>('thread/resume', {
-              threadId: target.id, ...(excludeTurns ? { excludeTurns: true } : {}),
+              threadId: target.id, ...(bound ? { cwd } : {}), ...(excludeTurns ? { excludeTurns: true } : {}),
             });
             let response = await resume(canPage);
             let thread = nativeThread(response.thread);
@@ -835,6 +938,12 @@ export class Agent {
               }
             }
             next = await this.makeRun(thread, cwd, record(response) ?? {}, target.path, true, page);
+            // Some app-server builds return the historical rollout cwd even
+            // after resume. Retarget the loaded default environment explicitly.
+            if (bound && cwd !== thread.cwd && !next.view.transcript.busy && !next.queued.length && next.view.goal?.status !== 'active') {
+              try { await this.codex.request('thread/settings/update', { threadId: thread.id, cwd }); }
+              catch (error) { await this.disposeRun(next); throw error; }
+            }
           } finally { this.openingNative = undefined; }
         }
         if (this.active?.view.transcript.busy) this.detachRunning();
@@ -842,8 +951,9 @@ export class Agent {
         this.background.delete(target.id);
         this.activate(next);
       } else {
-        const cwd = await realpath(expandPath(options.cwd || this.sessions.cwd));
-        if (!(await stat(cwd)).isDirectory()) throw new Error('Working directory is not a directory.');
+        const folder = options.folderId && this.sessions.metadata.get().groups.find(item => item.id === options.folderId);
+        if (options.folderId && !folder) throw new Conflict('This folder no longer exists.');
+        const cwd = await workingDirectory(folder ? folder.cwd ?? this.sessions.homeDirectory : expandPath(options.cwd || this.sessions.cwd));
         const settings = options.settings;
         if (settings?.model) {
           const { id, provider } = settings.model;
@@ -864,7 +974,7 @@ export class Agent {
         run.sentContext = { enabled: this.sessions.metadata.get().contextEnabled === true, epoch: run.contextEpoch, entries: [] };
         this.activate(run);
       }
-      await this.rememberActive();
+      await this.rememberActive(options.path ? undefined : options.folderId);
       this.publish('sessions-changed', null);
       return { cwd: this.view.cwd, state: this.view.state };
     } finally { this.finishChange(); }
@@ -961,7 +1071,7 @@ export class Agent {
           this.showLocalUser(run, clientUserMessageId, run.activeTurnId);
           return { disposition: 'steered' };
         }
-        const response = await this.codex.request<{ turn?: unknown }>('turn/start', { threadId: run.thread.id, input: value.input, clientUserMessageId });
+        const response = await this.codex.request<{ turn?: unknown }>('turn/start', { threadId: run.thread.id, input: value.input, clientUserMessageId, ...(folderDirectory(this.sessions.metadata.get(), run.key, this.sessions.homeDirectory) ? { cwd: run.cwd } : {}) });
         const turn = nativeTurn(response.turn);
         if (turn) { run.activeTurnId = turn.id; run.activeTurns.add(turn.id); }
         if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
