@@ -20,8 +20,8 @@ const folderDragType = 'application/x-canvas-codex-folder';
 export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>) {
   return session.name || session.firstMessage.split('\n').find(line => line.trim())?.slice(0, 100) || 'New chat';
 }
-type RowMenu = { trigger: HTMLButtonElement; x: number; y: number } &
-  ({ kind: 'session'; key: string } | { kind: 'folder'; key: string });
+type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' };
+type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
 export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, saveShutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onDeleteFolder, onSave, onClose }: {
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
@@ -45,7 +45,8 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   const rowPanel = useRef<HTMLDivElement>(null);
   const menuSession = rowMenu?.kind === 'session' ? sessions.find(session => session.path === rowMenu.key) : undefined;
   const menuFolder = rowMenu?.kind === 'folder' ? metadata.groups.find(folder => folder.id === rowMenu.key) : undefined;
-  const menuVisible = !!(menuSession || menuFolder);
+  const menuTree = rowMenu?.kind === 'tree';
+  const menuVisible = !!(menuSession || menuFolder || menuTree);
   function closeRowMenu(restoreFocus = false) {
     if (restoreFocus) rowMenu?.trigger.focus({ preventScroll: true });
     setRowMenu(undefined);
@@ -101,18 +102,18 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     closeRowMenu();
     sidebar.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(menu => { menu.open = false; });
   }
-  function openRowMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLButtonElement>, kind: RowMenu['kind'], key: string) {
+  function openRowMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>, target: MenuTarget) {
     if (pending) return;
-    const trigger = event.currentTarget instanceof HTMLButtonElement ? event.currentTarget :
+    const trigger = target.kind === 'tree' || event.currentTarget instanceof HTMLButtonElement ? event.currentTarget :
       event.currentTarget.querySelector<HTMLButtonElement>('button');
     if (!trigger) return;
     event.preventDefault(); event.stopPropagation();
     const anchor = trigger.getBoundingClientRect();
     const pointer = 'clientX' in event && (event.clientX !== 0 || event.clientY !== 0);
     closeMenus();
-    setRowMenu({ kind, key, trigger, x: pointer ? event.clientX : anchor.left + 8, y: pointer ? event.clientY : anchor.bottom });
+    setRowMenu({ ...target, trigger, x: pointer ? event.clientX : anchor.left + 8, y: pointer ? event.clientY : target.kind === 'tree' ? anchor.top + 8 : anchor.bottom });
   }
-  function isMenuKey(event: KeyboardEvent<HTMLButtonElement>) {
+  function isMenuKey(event: KeyboardEvent<HTMLElement>) {
     return event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey);
   }
   function endDrag() { setDragged(undefined); setDraggedFolder(undefined); setDropTarget(undefined); setSessionTarget(undefined); setFolderTarget(undefined); setRootTarget(false); }
@@ -182,7 +183,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     const statusLabel = status === 'working' ? 'Working' : status === 'unread' ? 'Finished · unread' : 'Finished · read';
     return <div className={`session-item ${session.path === active ? 'active' : ''} ${dragged === session.path ? 'dragging' : ''}`}
       data-session-drop={sessionTarget?.path === session.path ? sessionTarget.position : undefined} key={session.path}
-      onContextMenu={event => openRowMenu(event, 'session', session.path)}
+      onContextMenu={event => openRowMenu(event, { kind: 'session', key: session.path })}
       onDragOver={event => {
         if (pending || !event.dataTransfer.types.includes(sessionDragType)) return;
         event.preventDefault(); event.stopPropagation();
@@ -203,11 +204,10 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
         endDrag();
         move(path, folder, { path: session.path, position });
       }}>
-      <button className="session-row" data-session-path={session.path} aria-current={session.path === active ? 'page' : undefined} title={`${title}\n${session.cwd}`} onClick={() => onResume(session.path)} onKeyDown={event => { if (isMenuKey(event)) openRowMenu(event, 'session', session.path); }} disabled={pending} draggable={false}>
+      <button className="session-row" data-session-path={session.path} aria-current={session.path === active ? 'page' : undefined} title={`${title}\n${session.cwd}`} onClick={() => onResume(session.path)} onKeyDown={event => { if (isMenuKey(event)) openRowMenu(event, { kind: 'session', key: session.path }); }} disabled={pending} draggable={!pending} onDragStart={event => startDrag(event, 'session', session.path)} onDragEnd={endDrag}>
         <span className="session-title">{title}</span>
         <span className={`session-indicator indicator-${status}`} role="img" aria-label={statusLabel} title={status === 'read' ? 'Caught up' : statusLabel}><Icon name={status === 'read' ? 'check' : status === 'unread' ? 'dot' : 'spinner'} size={16} /></span>
       </button>
-      <span className="drag-handle session-grip" title={`Drag ${title}`} aria-hidden="true" draggable={!pending} onDragStart={event => startDrag(event, 'session', session.path)} onDragEnd={endDrag}><Icon name="grip" size={16} /></span>
     </div>;
   }
   function folderView(folder: Folder, depth = 0) {
@@ -215,7 +215,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     const index = siblings.findIndex(f => f.id === folder.id);
     const position = folderTarget?.id === folder.id ? folderTarget.position : undefined;
     return <section className={`session-folder ${dropTarget === folder.id ? 'drop-target' : ''} ${position ? `folder-drop-${position}` : ''} ${draggedFolder === folder.id ? 'dragging-folder' : ''}`} aria-label={`Folder ${folder.name}`} data-folder-id={folder.id} key={folder.id} style={{ '--folder-depth': depth } as CSSProperties} {...sessionDrop(folder.id)}>
-      <div className="folder-header" onContextMenu={event => openRowMenu(event, 'folder', folder.id)} onDragOver={event => {
+      <div className="folder-header" onContextMenu={event => openRowMenu(event, { kind: 'folder', key: folder.id })} onDragOver={event => {
         if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
         event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move';
         setFolderTarget({ id: folder.id, position: folderDropPosition(event) });
@@ -227,15 +227,14 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
         endDrag();
         if (groups !== metadata.groups) onSave({ ...metadata, groups: destination === 'inside' ? groups.map(f => f.id === folder.id ? { ...f, collapsed: false } : f) : groups });
       }}>
-        <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={false} disabled={pending} onKeyDown={event => {
-          if (isMenuKey(event)) { openRowMenu(event, 'folder', folder.id); return; }
+        <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={!pending} onDragStart={event => startDrag(event, 'folder', folder.id)} onDragEnd={endDrag} disabled={pending} onKeyDown={event => {
+          if (isMenuKey(event)) { openRowMenu(event, { kind: 'folder', key: folder.id }); return; }
           if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
           event.preventDefault(); const target = siblings[index + (event.key === 'ArrowUp' ? -1 : 1)];
           if (target) onSave({ ...metadata, groups: dropFolder(metadata.groups, folder.id, target.id, event.key === 'ArrowUp' ? 'before' : 'after') });
         }} onClick={() => onSave({ ...metadata, groups: metadata.groups.map(f => f.id === folder.id ? { ...f, collapsed: !f.collapsed } : f) })}>
           <span className="folder-state" data-folder-state={folder.collapsed ? 'closed' : 'open'}><Icon name="chevron" size={12} /><Icon name={folder.collapsed ? 'folderClosed' : 'folder'} size={19} /></span><span>{folder.name}</span>
         </button>
-        <span className="drag-handle folder-grip" title={`Drag folder ${folder.name}`} aria-hidden="true" draggable={!pending} onDragStart={event => startDrag(event, 'folder', folder.id)} onDragEnd={endDrag}><Icon name="grip" size={16} /></span>
       </div>
       {!folder.collapsed && <div className="folder-sessions">{folderSessions(folder.id).map(session => row(session, folder.id))}{folderChildren(metadata.groups, folder.id).map(child => folderView(child, depth + 1))}</div>}
     </section>;
@@ -243,9 +242,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   return <>
     <button className="sidebar-backdrop" aria-label="Close sidebar" tabIndex={-1} onClick={onClose} />
     <aside className="sidebar" ref={sidebar}>
-      <div className="sidebar-header"><div className="sidebar-brand"><strong>Canvas</strong>{__CANVAS_BUILD_VERSION__ && <>{' '}<span className="sidebar-version">{__CANVAS_BUILD_VERSION__}</span></>}</div><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button></div>
-      <div className="sidebar-actions">
-        <button className="new-folder" onClick={onNewFolder} disabled={pending}><Icon name="folder" />New folder</button>
+      <div className="sidebar-header"><div className="sidebar-brand"><strong>Canvas</strong>{__CANVAS_BUILD_VERSION__ && <>{' '}<span className="sidebar-version">{__CANVAS_BUILD_VERSION__}</span></>}</div><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button>
         {draggedFolder && <div className="folder-root-drop" data-drop-active={rootTarget || undefined} onDragOver={event => {
           if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
           event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setRootTarget(true); setFolderTarget(undefined);
@@ -254,11 +251,12 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
           event.preventDefault(); topFolder(event.dataTransfer.getData(folderDragType)); endDrag();
         }}><Icon name="arrow" size={18} />Move to top level</div>}
       </div>
-      <nav aria-label="Sessions">
+      <nav aria-label="Sessions" tabIndex={0} onContextMenu={event => openRowMenu(event, { kind: 'tree' })}
+        onKeyDown={event => { if (event.target === event.currentTarget && isMenuKey(event)) openRowMenu(event, { kind: 'tree' }); }}>
         {folderChildren(metadata.groups).map(folder => folderView(folder))}
       </nav>
       {menuVisible && <div className={`menu-panel sidebar-row-context${menuFolder ? ' folder-context' : ''}`} ref={rowPanel} popover="manual" role="group"
-        aria-label={menuSession ? 'Chat actions' : 'Folder actions'}
+        aria-label={menuSession ? 'Chat actions' : menuFolder ? 'Folder actions' : 'Session list actions'}
         onContextMenu={event => event.preventDefault()}
         onKeyDown={event => {
           if (event.target instanceof HTMLInputElement) return;
@@ -274,6 +272,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
             event.preventDefault(); buttons[next]?.focus({ preventScroll: true });
           }
         }}>
+        {menuTree && <button disabled={pending} onClick={() => { closeRowMenu(true); onNewFolder(); }}><Icon name="folder" size={16} />New folder</button>}
         {menuSession && <>
           <button onClick={() => { closeRowMenu(true); onRename(menuSession); }}><Icon name="edit" size={16} />Rename</button>
           <button disabled={pending || working.has(menuSession.path)} title="Hide this chat in Canvas without deleting it" onClick={() => { closeRowMenu(); onArchiveChat(menuSession); }}><Icon name="archive" size={16} />Archive chat</button>

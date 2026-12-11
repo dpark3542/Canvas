@@ -14,28 +14,40 @@ test('creates and controls a native Codex goal from the composer', async ({ page
     await prompt.press('Enter');
     const card = page.getByRole('region', { name:'Goal', exact:true });
     await expect(card).toContainText('Finish the build with passing tests');
-    await expect(card.getByRole('status')).toHaveText('Active');
+    await expect(card.getByRole('status')).toHaveText('Pursuing goal');
     await expect(prompt).toHaveValue('');
+    const composer = page.locator('.composer');
+    const stripBox = (await card.boundingBox())!;
+    const composerBox = (await composer.boundingBox())!;
+    expect(stripBox.width).toBeLessThan(composerBox.width);
+    expect(stripBox.y + stripBox.height).toBeGreaterThanOrEqual(composerBox.y);
+    expect(stripBox.y).toBeLessThan(composerBox.y);
+    await prompt.fill('/goal');
+    await prompt.press('Enter');
+    const details = card.getByLabel('Goal details');
+    await expect(details).toBeFocused();
+    await expect(card.locator('.goal-details-panel')).toHaveText('Finish the build with passing tests');
+    await page.keyboard.press('Escape');
+    await expect(card.locator('.goal-details-panel')).toBeHidden();
 
-    await card.getByLabel('Goal options').click();
     await card.getByRole('button', { name:'Pause goal' }).click();
-    await expect(card.getByRole('status')).toHaveText('Paused');
+    await expect(card.getByRole('status')).toHaveText('Paused goal');
     await page.reload();
-    await expect(card.getByRole('status')).toHaveText('Paused');
+    await expect(card.getByRole('status')).toHaveText('Paused goal');
 
-    await card.getByLabel('Goal options').click();
     await card.getByRole('button', { name:'Edit goal' }).click();
     await page.getByRole('textbox', { name:'Objective' }).fill('Verify the build');
     await page.getByRole('button', { name:'Save', exact:true }).click();
     await expect(card).toContainText('Verify the build');
-    await expect(card.getByRole('status')).toHaveText('Paused');
+    await expect(card.getByRole('status')).toHaveText('Paused goal');
 
-    await prompt.fill('/goal resume');
-    await prompt.press('Enter');
-    await expect(card.getByRole('status')).toHaveText('Active');
+    await page.setViewportSize({ width: 375, height: 720 });
+    await card.getByRole('button', { name:'Resume goal' }).click();
+    await expect(card.getByRole('status')).toHaveText('Pursuing goal');
     await expect(prompt).toHaveValue('');
-    await card.getByLabel('Goal options').click();
-    await card.getByRole('button', { name:'Clear goal' }).click();
+    const clear = card.getByRole('button', { name:'Clear goal' });
+    await expect(clear).toBeInViewport();
+    await clear.click();
     await expect(card).toHaveCount(0);
     expect(fixture.requests.filter(r => r.method === 'turn/start')).toHaveLength(0);
   } finally {

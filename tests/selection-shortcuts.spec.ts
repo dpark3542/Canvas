@@ -1,4 +1,5 @@
 import { test, expect, type Locator } from '@playwright/test';
+import { createTopLevelFolder } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
@@ -22,7 +23,7 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
       ...meta.sessionContexts, [id]: [{ id: 'context-test', kind: 'assumption', text: 'Assume Boost. Use C++20.' }],
     } }));
     await page.goto(`${app.url}/#${app.token}`);
-    await page.getByRole('button', { name: 'New folder', exact: true }).click();
+    await createTopLevelFolder(page);
     await page.locator('.folder-toggle').getByText('New folder', { exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: 'Rename', exact: true }).click();
     const folder = page.getByRole('textbox', { name: 'Folder name', exact: true });
@@ -95,7 +96,7 @@ test('plain clicks place a caret first, then expand and share the keyboard undo 
       ...meta.sessionContexts, [id]: [{ id: 'click-context', kind: 'assumption', text: 'Assume Boost. Use standard C++.' }],
     } }));
     await page.goto(`${app.url}/#${app.token}`);
-    await page.getByRole('button', { name: 'New folder', exact: true }).click();
+    await createTopLevelFolder(page);
     await page.locator('.folder-toggle').getByText('New folder', { exact: true }).click({ button: 'right' });
     await page.getByRole('button', { name: 'Rename', exact: true }).click();
     const folder = page.getByRole('textbox', { name: 'Folder name', exact: true });

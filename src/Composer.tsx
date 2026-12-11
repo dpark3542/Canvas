@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { Model, SessionState, ThinkingLevel } from '../shared.ts';
 import type { Annotation } from './annotations.ts';
 import { readImages, type Draft } from './drafts.ts';
@@ -11,11 +11,12 @@ import { matches, shortcuts } from './shortcuts.ts';
 
 const goalOption = { id: 'goal', kind: 'command', name: 'goal', label: 'Goal', description: '' } as const;
 
-export function Composer({ draft, update, busy, pending, connected, hasMessages, state, model, thinkingLevel, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities }: {
+export function Composer({ draft, update, busy, pending, connected, hasMessages, state, model, thinkingLevel, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities, goalBar }: {
   draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; connected: boolean; hasMessages: boolean;
   state: SessionState | null; model?: Model; thinkingLevel?: ThinkingLevel; models: Model[]; levels: string[];
   onSend: () => void; onStop: () => void; onCommand: (command: { type: 'set_model'; provider: string; modelId: string } | { type: 'set_thinking_level'; level: NonNullable<SessionState>['thinkingLevel'] }) => void;
   onAnnotation: (note: Annotation) => void; onError: (error: unknown) => void;
+  goalBar?: ReactNode;
   loadCapabilities: () => Promise<Capability[]>; restoring: boolean; onAttachmentReading: (reading: boolean) => void;
 }) {
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -145,6 +146,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
       <button type="button" className="annotation-remove" aria-label={`Delete annotation ${index + 1}`} onClick={() => update(old => ({ ...old, annotations: old.annotations.filter(a => a.id !== note.id) }))}><Icon name="close" size={14} /></button>
     </div>)}</div>}
     {draft.images.length > 0 && <div className="attachment-list" aria-label="Image attachments">{draft.images.map(image => <div className="attachment" key={image.id}><img src={`data:${image.mimeType};base64,${image.data}`} alt={image.name} /><button type="button" aria-label={`Remove image ${image.name}`} onClick={() => update(old => ({ ...old, images: old.images.filter(i => i.id !== image.id) }))}><Icon name="close" size={13} /></button></div>)}</div>}
+    {goalBar}
     <form className="composer" onSubmit={event => { event.preventDefault(); if (canSend && !pending) onSend(); }}>
       <div className={`composer-draft${draftTags.length ? ' has-skill-chips' : ''}`}>
       <textarea ref={textarea} readOnly={restoring} aria-label="Prompt" aria-autocomplete="list" aria-controls={query ? menuId : undefined} aria-activedescendant={query && options.length ? `${menuId}-${highlighted}` : undefined} aria-description={`${busy ? 'Enter to steer the running response.' : 'Enter to send.'} Shift+Enter for a new line. Paste an image to attach it. ${shortcuts.expand.label} expands selection; ${shortcuts.shrink.label} shrinks it.`} placeholder={draft.annotations.length ? 'Add a message, or send just your annotations' : busy ? 'Send a message to steer Codex' : hasMessages ? 'Ask for follow-up changes' : 'Ask Codex anything'} value={draft.text} onChange={event => { const field = event.currentTarget; syncQuery(field, edit(field.value, field.selectionEnd)); }} onClick={event => {

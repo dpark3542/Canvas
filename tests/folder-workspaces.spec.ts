@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test';
-import { newUnsortedChat } from './browser-helpers.ts';
+import { createTopLevelFolder, newUnsortedChat } from './browser-helpers.ts';
 import { basename, join, sep } from 'node:path';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
@@ -11,7 +11,7 @@ test('New chat starts at home; moving it changes future turns without replacing 
   let app = await createCanvasServer(options);
   try {
     await page.goto(`${app.url}/#${app.token}`);
-    await page.getByRole('button', { name: 'New folder', exact: true }).click();
+    await createTopLevelFolder(page);
     const folder = page.getByRole('button', { name: 'New folder', exact: true }).last();
     await folder.click({ button: 'right' });
     const actions = page.getByRole('group', { name: 'Folder actions' });
@@ -42,7 +42,7 @@ test('New chat starts at home; moving it changes future turns without replacing 
     await expect(directory).toBeFocused();
     await directory.press('Escape');
 
-    await expect(page.locator('.sidebar-actions').getByRole('button', { name: 'New chat', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('complementary').getByRole('button', { name: 'New chat', exact: true })).toHaveCount(0);
     await newUnsortedChat(page);
     await expect.poll(() => app.agent.view.state?.sessionId).toBeTruthy();
     await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -52,9 +52,9 @@ test('New chat starts at home; moving it changes future turns without replacing 
 
     const unsorted = page.getByRole('region', { name: 'Folder Unsorted' });
     const project = page.getByRole('region', { name: 'Folder New folder', exact: true });
-    await unsorted.locator('.session-grip').dragTo(project.getByRole('button', { name: 'New folder', exact: true }));
+    await unsorted.locator('[data-session-path]').dragTo(project.getByRole('button', { name: 'New folder', exact: true }));
     await expect.poll(() => app.agent.view.cwd).toBe(fixture.otherCwd);
-    await expect(project.locator('.session-grip')).toHaveCount(1);
+    await expect(project.locator('[data-session-path]')).toHaveCount(1);
     expect(app.agent.view.state?.sessionId).toBe(id);
     expect(fixture.requests.find(request => request.method === 'thread/settings/update')?.params).toEqual({ threadId: id, cwd: fixture.otherCwd });
 
@@ -75,9 +75,9 @@ test('New chat starts at home; moving it changes future turns without replacing 
     expect(app.agent.view.state?.sessionId).toBe(id);
     expect(app.agent.view.cwd).toBe(fixture.otherCwd);
 
-    await project.locator('.session-grip').dragTo(unsorted.getByRole('button', { name: 'Unsorted', exact: true }));
+    await project.locator('[data-session-path]').dragTo(unsorted.getByRole('button', { name: 'Unsorted', exact: true }));
     await expect.poll(() => app.agent.view.cwd).toBe(fixture.cwd);
-    await expect(unsorted.locator('.session-grip')).toHaveCount(1);
+    await expect(unsorted.locator('[data-session-path]')).toHaveCount(1);
     expect(app.agent.view.state?.sessionId).toBe(id);
     expect(fixture.requests.filter(request => request.method === 'thread/start')).toHaveLength(1);
   } finally { await app.close(); await fixture.close(); }

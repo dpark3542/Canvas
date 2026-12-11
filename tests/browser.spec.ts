@@ -1,5 +1,5 @@
 import { test, expect, type Page } from '@playwright/test';
-import { newUnsortedChat } from './browser-helpers.ts';
+import { createTopLevelFolder, newUnsortedChat } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
@@ -14,7 +14,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => { await app?.close(); await fixture?.close(); });
 async function connect(page: Page) {
   await page.goto(`${app.url}/#${app.token}`);
-  await expect(page.getByRole('button', { name: 'New folder', exact: true }).first()).toBeEnabled();
+  await expect(page.getByRole('button', { name: 'Unsorted', exact: true })).toBeEnabled();
 }
 async function createChat(page: Page) {
   await newUnsortedChat(page);
@@ -254,26 +254,25 @@ test('web links are native anchors and unsupported destinations stay plain text'
   await tab.close();
 });
 
-test('chat rows open without dragging and can only be moved by the grip', async ({ page }) => {
+test('clicking a chat opens it; dragging the same row moves it', async ({ page }) => {
   const chat = fixture.codex.seedHistory(fixture.cwd, 2);
   await connect(page);
-  await page.getByRole('button', { name: 'New folder', exact: true }).click();
+  await createTopLevelFolder(page);
   const folder = page.getByRole('region', { name: 'Folder New folder', exact: true });
   const unsorted = page.getByRole('region', { name: 'Folder Unsorted' }).first();
   const row = page.locator(`[data-session-path="${chat.id}"]`);
-  await expect(row).toHaveAttribute('draggable', 'false');
+  await expect(row).toHaveAttribute('draggable', 'true');
   await row.click();
   await expect(row).toHaveAttribute('aria-current', 'page');
-  await row.dragTo(folder.getByRole('button', { name: 'New folder', exact: true }));
   await expect(unsorted.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
-  await row.locator('..').locator('.session-grip').dragTo(folder.getByRole('button', { name: 'New folder', exact: true }));
+  await row.dragTo(folder.getByRole('button', { name: 'New folder', exact: true }));
   await expect(folder.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
   await row.click({ button: 'right' });
   const actions = page.getByRole('group', { name: 'Chat actions' });
   await expect(actions.getByRole('button')).toHaveText(['Rename', 'Archive chat', 'Delete chat']);
   await expect(actions.locator('button > svg')).toHaveCount(3);
   await page.keyboard.press('Escape');
-  await row.locator('..').locator('.session-grip').dragTo(unsorted.getByRole('button', { name: 'Unsorted', exact: true }));
+  await row.dragTo(unsorted.getByRole('button', { name: 'Unsorted', exact: true }));
   await expect(unsorted.locator(`[data-session-path="${chat.id}"]`)).toHaveCount(1);
 });
 

@@ -227,7 +227,7 @@ export function sessionFromThread(value: unknown): SessionItem | undefined {
   if (!item) return;
   return {
     path: item.id, id: item.id, cwd: item.cwd, ...(item.name ? { name: item.name } : {}), ...(item.forkedFromId ? { parentSessionPath: item.forkedFromId } : {}),
-    created: iso(item.createdAt), modified: iso(item.updatedAt ?? item.recencyAt), messageCount: Array.isArray(item.turns) ? item.turns.length : 0,
+    created: iso(item.createdAt ?? 0), modified: iso(item.updatedAt ?? item.recencyAt), messageCount: Array.isArray(item.turns) ? item.turns.length : 0,
     firstMessage: (item.preview ?? '').trimStart().slice(0, 200),
   };
 }
@@ -329,21 +329,28 @@ export class Sessions {
     const metadata = this.metadata.get();
     const keys = this.revisionKeys(metadata.sessionVersions ?? {});
     const archived = new Set(metadata.archivedSessions);
+    const originals = new Map<string, string>();
+    const sorted = () => [...unique.values()].map(item => {
+      if (item.path === item.id) return item;
+      // A Canvas rewrite swaps native IDs, not the sidebar row's birthday.
+      const created = originals.get(item.path) ?? this.known.get(item.path)?.created ?? item.created;
+      return created === item.created ? item : { ...item, created };
+    }).sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
     let cursor: string | null | undefined;
     let pages = 0;
     do {
       const response = await this.client().request<ThreadListResponse>('thread/list', { limit: 100, cursor: cursor ?? null, sortDirection: 'desc' });
       for (const raw of response.data ?? []) {
         const native = sessionFromThread(raw);
+        if (native && Object.hasOwn(metadata.sessionVersions ?? {}, native.id)) originals.set(native.id, native.created);
         const item = native && this.project(native, keys, archived, metadata);
         if (item) unique.set(item.path, item);
       }
-      const items = [...unique.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
-      onPage(items.slice(0, SESSION_PAGE_SIZE));
+      onPage(sorted().slice(0, SESSION_PAGE_SIZE));
       cursor = response.nextCursor;
       if (++pages > 10_000) throw new Error('Codex returned too many conversation pages.');
     } while (cursor);
-    return [...unique.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
+    return sorted();
   }
 
   async requireKnown(path: string): Promise<SessionItem> {

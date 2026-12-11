@@ -36,20 +36,17 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .sidebar-hidden .sidebar { transform: translateX(-12px); visibility: hidden; }
 .sidebar-hidden .sidebar-slot { pointer-events: none; }
 .sidebar-hidden .sidebar-backdrop { display: none; }
-.sidebar-header, .new-folder, .sidebar-footer { flex-shrink: 0; }
+.sidebar-header, .sidebar-footer { flex-shrink: 0; }
 .sidebar-backdrop, .details-backdrop { display: none; }
-.sidebar-header { display: flex; align-items: center; justify-content: space-between; padding: 0 8px 14px; }
+.sidebar-header { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 14px; }
 .sidebar-brand { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
 .sidebar-version { color: var(--activity-text); font-size: 11px; white-space: nowrap; }
 .sidebar-header strong { font-size: 19px; letter-spacing: -.6px; font-weight: 600; }
-.new-folder { text-align: left; padding: 10px; font-size: 14px; display: flex; align-items: center; gap: 10px; }
-.new-folder { margin-bottom: 16px; }
-.sidebar-actions { position: relative; display: flex; flex-direction: column; flex: none; }
 .sidebar nav { overflow-y: auto; flex: 1; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; padding-bottom: 12px; }
 .session-folder { margin-bottom: 12px; border-radius: 8px; min-height: 32px; }
 .session-folder.drop-target { outline: 1px dashed var(--muted); outline-offset: -1px; background: var(--hover); }
 .folder-header { display: flex; align-items: center; position: relative; }
-.folder-toggle { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 36px; padding: 8px 34px 8px 5px; padding-left: calc(5px + min(var(--folder-depth, 0) * 14px, 98px)); text-align: left; font-size: 14px; line-height: 1.3; }
+.folder-toggle { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; min-height: 36px; padding: 8px 9px 8px 5px; padding-left: calc(5px + min(var(--folder-depth, 0) * 14px, 98px)); text-align: left; font-size: 14px; line-height: 1.3; }
 .folder-toggle > span:not(.folder-state) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .folder-toggle svg { flex-shrink: 0; color: var(--muted); transition: transform var(--motion-pane) var(--motion-ease); }
 .folder-state { display: inline-flex; align-items: center; flex: none; gap: 4px; }
@@ -68,19 +65,19 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .session-item[data-session-drop="after"]::after { bottom: 0; }
 .folder-drop-after > .folder-header::after { bottom: 0; }
 /* Outside the scrolling tree so a root drop is reachable at any scroll position. */
-.folder-root-drop { position: absolute; z-index: 3; inset: 0 2px 12px; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 56px; border: 2px dashed currentColor; border-radius: 10px; padding: 10px; font-size: 13px; font-weight: 600; color: var(--sidebar-unread); background: color-mix(in srgb, var(--sidebar-unread) 5%, var(--sidebar)); }
+.folder-root-drop { position: absolute; z-index: 3; inset: -8px 2px auto; display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 56px; border: 2px dashed currentColor; border-radius: 10px; padding: 10px; font-size: 13px; font-weight: 600; color: var(--sidebar-unread); background: color-mix(in srgb, var(--sidebar-unread) 5%, var(--sidebar)); }
 .folder-root-drop > svg { pointer-events: none; }
 .folder-root-drop[data-drop-active] { background: color-mix(in srgb, var(--sidebar-unread) 16%, var(--sidebar)); }
 .session-item { position: relative; border-radius: 8px; }
 .session-item:hover { background: var(--hover); }
 .session-item.active { background: var(--active); }
 .session-item.dragging { opacity: .45; }
-.drag-handle { position: absolute; inset-inline-end: 4px; top: 50%; transform: translateY(-50%); width: 26px; height: 28px; display: grid; place-items: center; border-radius: 6px; color: var(--muted); user-select: none; }
-.drag-handle[draggable="true"] { cursor: grab; }
-.drag-handle[draggable="true"]:hover { background: var(--hover); color: var(--text); }
-.drag-handle[draggable="true"]:active { cursor: grabbing; }
-.drag-handle > svg { pointer-events: none; }
-.session-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; text-align: left; padding: 9px 34px 9px 9px; font-size: 14px; line-height: 1.3; }
+.folder-toggle, .session-row { user-select: none; }
+@media (any-pointer: fine) {
+  :is(.folder-toggle, .session-row)[draggable="true"] { cursor: grab; }
+  :is(.folder-toggle, .session-row)[draggable="true"]:active { cursor: grabbing; }
+}
+.session-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; text-align: left; padding: 9px; font-size: 14px; line-height: 1.3; }
 .session-title { flex: 1; }
 .session-indicator { display: grid; place-items: center; flex: 0 0 22px; height: 22px; border-radius: 50%; background: color-mix(in srgb, currentColor 12%, transparent); }
 .indicator-read { color: var(--sidebar-read); }
@@ -95,10 +92,6 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .menu-panel { position: fixed; z-index: 55; font-size: 12px; inset: auto; margin: 0; width: min(200px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); overflow: auto; overscroll-behavior: contain; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); box-shadow: 0 6px 24px #00000012; }
 .menu-panel button.danger { color: var(--error); }
 .menu-panel button { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 8px; }
-@media (any-pointer: coarse) and (any-hover: none) {
-  .drag-handle { display: none; }
-  .folder-toggle, .session-row { padding-right: 9px; }
-}
 .sidebar-footer { padding: 12px 10px 2px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
 .usage-panel { line-height: 1.8; overflow-wrap: anywhere; margin-inline: -10px; padding: 0 10px 7px; border-bottom: 1px solid var(--border); }
 .usage-panel > strong { display: block; color: var(--text); font-weight: 550; margin-bottom: 3px; }
@@ -450,19 +443,25 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
   .session-age { display: none; }
 }
 
-/* Native Codex goal status, kept adjacent to the composer. */
-.goal-card{display:flex;align-items:center;gap:10px;padding:9px 10px 9px 12px;margin-bottom:8px;border:1px solid var(--border);border-radius:14px;background:var(--surface);min-width:0}
-.goal-card-icon{display:grid;place-items:center;flex:none;color:var(--muted)}
-.goal-card[data-status=active] .goal-card-icon,.goal-card[data-status=complete] .goal-card-icon{color:var(--text)}
-.goal-card-body{flex:1;min-width:0}
-.goal-card-objective{font-size:13px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.goal-card-status{margin-top:2px;font-size:11px;color:var(--muted)}
-.goal-menu{position:relative;flex:none}
-.goal-menu summary{cursor:pointer;list-style:none}
-.goal-menu summary::-webkit-details-marker{display:none}
-.goal-menu-items{position:absolute;right:0;bottom:calc(100% + 4px);z-index:4;display:grid;min-width:132px;padding:4px;border:1px solid var(--border);border-radius:10px;background:var(--surface);box-shadow:0 5px 18px #0002}
-.goal-menu-items button{padding:7px 9px;border:0;background:none;border-radius:6px;text-align:left;white-space:nowrap}
-.goal-menu-items button:not(:disabled):hover,.goal-menu-items button:focus-visible{background:var(--hover)}
+/* Keep the goal strip attached to the composer. */
+.goal-card { position: relative; display: flex; align-items: center; gap: 7px; min-width: 0; margin-inline: clamp(7px, 2vw, 20px); margin-bottom: -5px; padding: 3px 7px 8px 12px; border: 1px solid var(--border); border-bottom: 0; border-radius: 17px 17px 0 0; background: var(--surface); font-size: 13px; }
+.goal-card + .composer { position: relative; }
+.goal-card-icon { display: grid; place-items: center; flex: none; color: var(--muted); }
+.goal-card-status, .goal-card-time { flex: none; white-space: nowrap; }
+.goal-card-objective { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.goal-card-time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.goal-actions { display: flex; align-items: center; flex: none; }
+.goal-actions .icon-button { width: 27px; height: 28px; color: var(--muted); }
+.goal-actions .icon-button:hover { color: var(--text); }
+.goal-details summary { list-style: none; cursor: pointer; }
+.goal-details summary::-webkit-details-marker { display: none; }
+.goal-details[open] summary svg { transform: rotate(-90deg); }
+.goal-details-panel { position: absolute; z-index: 5; inset: auto 0 calc(100% + 5px); max-height: min(38dvh, 15rem); overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 5px 18px #0002; white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-details-metrics { margin-top: 6px; color: var(--muted); font-size: 12px; }
+@media (max-width: 480px) {
+  .goal-card { gap: 5px; padding-inline: 8px 3px; }
+  .goal-card-time { display: none; }
+}
 
 .markdown .embedded-image-block { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }
 .markdown .embedded-image-block[data-bookmark-id] { min-width: 34px; min-height: 34px; }

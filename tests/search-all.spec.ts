@@ -161,7 +161,7 @@ test('Search All includes saved notes, Context, and bookmark labels without send
     const otherChat = page.locator(`[data-session-path="${first.path}"]`);
     await otherChat.click();
     await expect(otherChat).toHaveAttribute('aria-current', 'page');
-    await expect(page.getByRole('button', { name: 'New folder', exact: true })).toBeEnabled();
+    await expect(page.getByRole('button', { name: 'Unsorted', exact: true })).toBeEnabled();
 
     await search('notebook needle');
     await dialog.getByRole('combobox').press('Enter');
@@ -186,7 +186,7 @@ test('imports local JSON dictionaries, matches their keys and values, and previe
     const query = dialog.getByRole('combobox');
     const preview = dialog.getByRole('region', { name: 'Result preview' });
     async function openSearch() {
-      await expect(page.getByRole('button', { name: 'New folder', exact: true })).toBeEnabled();
+      await expect(page.getByRole('button', { name: 'Unsorted', exact: true })).toBeEnabled();
       await page.keyboard.press('Shift');
       await page.keyboard.press('Shift');
       await expect(query).toBeFocused();

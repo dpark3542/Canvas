@@ -41,6 +41,7 @@ export class FakeCodex implements CodexRpc {
     this.emit('thread/compacted', { threadId });
   }
   ignoreForkSettings = false;
+  updateTimestampOnResume = false;
   config: Record<string, unknown> = {};
   private sequence = 0;
   private started = false;
@@ -143,7 +144,11 @@ export class FakeCodex implements CodexRpc {
         { name: 'fixture-off', id: 'fixture-off@fixture', enabled: true, installed: false },
       ] }] } as T;
       case 'thread/read': return { thread: this.publicThread(this.requireThread(params)) } as T;
-      case 'thread/resume': return this.response(this.requireThread(params), params.excludeTurns === true) as T;
+      case 'thread/resume': {
+        const thread = this.requireThread(params);
+        if (this.updateTimestampOnResume) thread.recencyAt = thread.updatedAt = this.now();
+        return this.response(thread, params.excludeTurns === true) as T;
+      }
       case 'thread/turns/list': {
         const turns = [...this.requireThread(params).turns].reverse();
         const start = typeof params.cursor === 'string' ? turns.findIndex(turn => turn.id === params.cursor) + 1 : 0;

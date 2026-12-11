@@ -1,4 +1,5 @@
 import { test, expect, type Locator } from '@playwright/test';
+import { createTopLevelFolder } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
@@ -9,21 +10,28 @@ test('creates folders at the top level and lets users drag them into a parent', 
   try {
     await page.goto(`${app.url}/#${app.token}`);
     const sidebar = page.getByRole('navigation', { name: 'Sessions' });
-    const newFolder = page.locator('.sidebar-actions').getByRole('button', { name: 'New folder', exact: true });
-    await newFolder.click();
+    await expect(page.getByRole('button', { name: 'New folder', exact: true })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Unsorted', exact: true })).toBeEnabled();
+    await sidebar.press('Shift+F10');
+    const menu = page.getByRole('group', { name: 'Session list actions' });
+    await expect(menu.getByRole('button', { name: 'New folder' })).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(menu).toHaveCount(0);
+    await expect(sidebar).toBeFocused();
+    await createTopLevelFolder(page);
     const parent = sidebar.getByRole('region', { name: 'Folder New folder', exact: true });
     await expect(sidebar.locator(':scope > section').and(parent)).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
-    await newFolder.click();
+    await createTopLevelFolder(page);
     const child = sidebar.getByRole('region', { name: 'Folder New folder 2', exact: true });
     await expect(sidebar.locator(':scope > section').and(child)).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     const projectButton = parent.getByRole('button', { name: 'New folder', exact: true });
-    const grip = child.locator('.folder-grip');
+    const childRow = child.getByRole('button', { name: 'New folder 2', exact: true });
     const root = page.locator('.folder-root-drop');
     await expect(projectButton).toHaveAttribute('aria-expanded', 'true');
     await expect(projectButton.locator('[data-folder-state]')).toHaveAttribute('data-folder-state', 'open');
-    await grip.dragTo(projectButton);
+    await childRow.dragTo(projectButton, { sourcePosition: { x: 55, y: 15 } });
     await expect(parent.getByRole('region', { name: 'Folder New folder 2' })).toBeVisible();
 
     await projectButton.click();
@@ -41,7 +49,7 @@ test('creates folders at the top level and lets users drag them into a parent', 
       await page.mouse.down();
       await page.mouse.move(box.x + box.width / 2 + 9, box.y + box.height / 2);
     }
-    await startDrag(grip);
+    await startDrag(childRow);
     await expect(root).toBeVisible();
     expect((await root.boundingBox())!.height).toBeGreaterThanOrEqual(56);
     const target = (await root.boundingBox())!;
@@ -51,7 +59,7 @@ test('creates folders at the top level and lets users drag them into a parent', 
     await expect(sidebar.locator(':scope > section').first()).toHaveAttribute('aria-label', 'Folder New folder 2');
     await expect(root).toHaveCount(0);
 
-    await grip.dragTo(projectButton);
+    await childRow.dragTo(projectButton, { sourcePosition: { x: 55, y: 15 } });
     await expect(parent.getByRole('region', { name: 'Folder New folder 2' })).toBeVisible();
     await child.getByRole('button', { name: 'New folder 2', exact: true }).click({ button: 'right' });
     const folderActions = page.getByRole('group', { name: 'Folder actions', exact: true });
@@ -76,7 +84,7 @@ test('creates folders at the top level and lets users drag them into a parent', 
   }
 });
 
-test('grips reorder chats within a folder and the order survives a reload', async ({ page }) => {
+test('whole chat rows reorder within a folder and the order survives a reload', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
@@ -92,10 +100,9 @@ test('grips reorder chats within a folder and the order survives a reload', asyn
     const rows = folder.locator('[data-session-path]');
     const order = () => rows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.sessionPath));
     const row = (id: string) => page.locator(`[data-session-path="${id}"]`);
-    const grip = (id: string) => row(id).locator('..').locator('.session-grip');
     await expect(rows).toHaveCount(3);
     const [a, b, c] = await order();
-    await grip(c!).dragTo(row(a!), { targetPosition: { x: 9, y: 3 } });
+    await row(c!).dragTo(row(a!), { sourcePosition: { x: 58, y: 14 }, targetPosition: { x: 9, y: 3 } });
     await expect.poll(order).toEqual([c, a, b]);
     await expect(row(ids[0])).toHaveAttribute('aria-current', 'page');
     await expect.poll(() => app.metadata.get().sessionOrder).toEqual([c, a, b]);
@@ -104,9 +111,52 @@ test('grips reorder chats within a folder and the order survives a reload', asyn
     await expect.poll(order).toEqual([c, a, b]);
     const target = row(c!);
     const height = (await target.boundingBox())!.height;
-    await grip(ids[3]).dragTo(target, { targetPosition: { x: 9, y: height - 3 } });
+    await row(ids[3]).dragTo(target, { sourcePosition: { x: 58, y: 14 }, targetPosition: { x: 9, y: height - 3 } });
     await expect.poll(order).toEqual([c, ids[3], a, b]);
     await expect(page.getByRole('region', { name: 'Folder Other', exact: true }).locator('[data-session-path]')).toHaveCount(0);
     await expect(row(ids[0])).toHaveAttribute('aria-current', 'page');
+  } finally { await app.close(); await fixture.close(); }
+});
+
+test('opening or editing a chat leaves its sidebar position unchanged', async ({ page }) => {
+  const fixture = await createFixture();
+  fixture.codex.updateTimestampOnResume = true;
+  const old = fixture.codex.seedHistory(fixture.cwd, 1).id;
+  await new Promise(resolve => setTimeout(resolve, 12));
+  const newer = fixture.codex.seedHistory(fixture.cwd, 1).id;
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.agent.open({ path: newer });
+    await page.goto(`${app.url}/#${app.token}`);
+    const folder = page.getByRole('region', { name: 'Folder Unsorted' });
+    const rows = folder.locator('[data-session-path]');
+    const order = () => rows.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.sessionPath));
+    const row = folder.locator(`[data-session-path="${old}"]`);
+    await expect.poll(order).toEqual([newer, old]);
+    const refresh = page.waitForResponse(response => new URL(response.url()).pathname === '/api/sessions');
+    await row.hover();
+    const box = (await row.boundingBox())!;
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + 1, box.y + box.height / 2 + 1);
+    await page.mouse.up();
+    await expect(row).toHaveAttribute('aria-current', 'page');
+    await refresh;
+    expect((await app.sessions.list())[0].path).toBe(old); // Native recency actually changed.
+    await expect(rows.nth(1)).toHaveAttribute('aria-current', 'page');
+    await expect.poll(order).toEqual([newer, old]);
+    expect(app.metadata.get().sessionOrder).toBeUndefined();
+    await page.reload();
+    await expect.poll(order).toEqual([newer, old]);
+
+    const prompt = page.getByRole('article', { name: 'You message' }).filter({ hasText: 'History prompt 0' });
+    await prompt.hover();
+    await prompt.getByRole('button', { name: 'Rewrite message' }).click();
+    const rewrite = page.getByRole('dialog', { name: 'Edit your message' });
+    await rewrite.getByRole('textbox', { name: 'Replacement text' }).fill('Edited without moving');
+    await rewrite.getByRole('button', { name: 'Save and send' }).click();
+    await expect(page.getByText('Fixture reply: Edited without moving', { exact: true })).toBeVisible();
+    await expect.poll(order).toEqual([newer, old]);
+    await page.reload();
+    await expect.poll(order).toEqual([newer, old]);
   } finally { await app.close(); await fixture.close(); }
 });

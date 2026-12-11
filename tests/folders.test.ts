@@ -28,7 +28,14 @@ test('folder reordering, nesting, top-level moves and removal retain descendants
 });
 
 test('session order preserves unarranged chats and other folders', () => {
-  const sessions = ['recent', 'a', 'b', 'c'].map(path => ({ path }));
+  const sessions = [
+    { path: 'a', created: '2026-12-09', modified: '2026-12-13' },
+    { path: 'b', created: '2026-12-10', modified: '2026-12-12' },
+    { path: 'c', created: '2026-12-10', modified: '2026-12-11' },
+    { path: 'recent', created: '2026-12-11', modified: '2026-12-11' },
+  ];
+  assert.deepEqual(orderedSessions(sessions, undefined).map(row => row.path), ['recent', 'b', 'c', 'a']);
+  assert.deepEqual(orderedSessions([...sessions].reverse(), undefined).map(row => row.path), ['recent', 'b', 'c', 'a']);
   assert.deepEqual(orderedSessions(sessions, ['c', 'a', 'b']).map(row => row.path), ['recent', 'c', 'a', 'b']);
   assert.deepEqual(placeSession(['other', 'c', 'a', 'b'], ['recent', 'c', 'a', 'b'], 'a', 'b', 'after'), ['other', 'recent', 'c', 'b', 'a']);
   assert.equal(placeSession([], ['a', 'b'], 'a', 'b', 'before'), undefined);

@@ -41,12 +41,12 @@ export function removeFolder(groups: Folder[], id: string): Folder[] {
 }
 
 
-// The recorded order applies only within each folder. Newly discovered chats
-// keep their default order above the explicitly arranged chats.
-export function orderedSessions<T extends { path: string }>(sessions: T[], order: readonly string[] | undefined): T[] {
-  if (!order?.length) return sessions;
-  const positions = new Map(order.map((path, index) => [path, index]));
-  return [...sessions].sort((a, b) => (positions.get(a.path) ?? -1) - (positions.get(b.path) ?? -1));
+// Manual order stays authoritative within each folder. Unarranged chats go
+// newest-created first, never by activity or resume time.
+export function orderedSessions<T extends { path: string; created: string }>(sessions: T[], order: readonly string[] | undefined): T[] {
+  const positions = new Map(order?.map((path, index) => [path, index]));
+  return [...sessions].sort((a, b) => (positions.get(a.path) ?? -1) - (positions.get(b.path) ?? -1)
+    || (a.created === b.created ? a.path.localeCompare(b.path) : a.created < b.created ? 1 : -1));
 }
 
 export function placeSession(order: readonly string[] | undefined, destination: readonly string[], source: string, target: string, position: 'before' | 'after'): string[] | undefined {
