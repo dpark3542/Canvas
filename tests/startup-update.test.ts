@@ -35,7 +35,7 @@ const source = `
   server.listen(port, '127.0.0.1');
 `;
 
-async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), options: { defer?: boolean; invalidLauncher?: boolean } = {}) {
+async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), options: { defer?: boolean; invalidLauncher?: boolean; failFirstBuild?: boolean } = {}) {
   await mkdir(resolve('.cache'), { recursive: true });
   const root = await mkdtemp(resolve('.cache/startup-git-'));
   const remote = join(root, 'remote'), checkout = join(root, 'checkout');
@@ -63,6 +63,14 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
   const local = git(checkout, 'rev-parse', 'HEAD');
   git(checkout, 'push', 'origin', 'main');
   await writeFile(file, candidate);
+  const buildGate = join(root, 'allow-build');
+  if (options.failFirstBuild) {
+    const manifest = JSON.parse(await readFile(join(checkout, 'package.json'), 'utf8'));
+    manifest.scripts.build = 'node check-build.mjs';
+    await writeFile(join(checkout, 'package.json'), JSON.stringify(manifest));
+    await writeFile(join(checkout, 'check-build.mjs'), `import { accessSync } from 'node:fs'; accessSync(${JSON.stringify(buildGate)});`);
+    git(checkout, 'add', 'check-build.mjs');
+  }
   const updatedWorker = worker.replace('({ phase, revision,', '({ launcherBuild: 2, phase, revision,');
   assert.notEqual(updatedWorker, worker);
   await writeFile(join(checkout, workerFile), options.invalidLauncher ? 'export const updateHandoffVersion = 99;' : updatedWorker);
@@ -81,7 +89,7 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
   const logs: string[] = [];
   const start = () => startUpdateSupervisor(checkout, { port: 0, interval: 0, log: (line: string) => logs.push(line) });
   return {
-    checkout, local, latest, following, logs, publish, start, git: (...args: string[]) => git(checkout, ...args),
+    checkout, local, latest, following, logs, publish, start, allowBuild: () => writeFile(buildGate, ''), git: (...args: string[]) => git(checkout, ...args),
     async launch() {
       const instance = await start();
       try {
@@ -95,7 +103,7 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
 
 test('startup checks origin and serves the updated build from the first request', { skip: !process.env.npm_execpath, timeout: 30_000 }, async t => {
   const fixture = await setup(t);
-  assert.equal(await fixture.launch(), 2);
+  assert.equal(await fixture.launch(), 2, fixture.logs.join('\n'));
   assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.latest);
   assert(fixture.logs.some(line => line.startsWith('Checking for Canvas updates')));
 });
@@ -183,3 +191,53 @@ test('a candidate with an incompatible launcher leaves the current version runni
   assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
   assert(fixture.logs.some(line => line.includes('does not support launcher handoff')));
 });
+
+
+test('a failed candidate build retries the same commit without restarting the old app',
+  { skip: !process.env.npm_execpath, timeout: 30_000 }, async t => {
+    const fixture = await setup(t, undefined, { failFirstBuild: true });
+    const instance = await fixture.start();
+    try {
+      const build = async () => (await (await fetch(instance.url + '/api/bootstrap')).json()).build;
+      assert.equal(await build(), 1);
+      assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
+      assert(fixture.logs.some(line => line.includes('could not build the new version') && line.includes('retry')));
+      await fixture.allowBuild();
+      await instance.check();
+      assert.equal(await build(), 2);
+      assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.latest);
+    } finally { await instance.close(); }
+  });
+
+test('an updating tab must still be reporting to block a pending update',
+  { skip: !process.env.npm_execpath, timeout: 30_000 }, async t => {
+    const fixture = await setup(t, undefined, { defer: true });
+    const instance = await fixture.start();
+    try {
+      const connected = await fetch(instance.url + '/api/connect');
+      const Cookie = connected.headers.get('set-cookie')!.split(';', 1)[0];
+      const id = randomUUID();
+      t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+      const report = async () => {
+        const response = await fetch(instance.url + '/api/update/status', {
+          method: 'POST', headers: { Cookie, Origin: instance.url, 'X-Canvas-Request': '1', 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, blocked: true }),
+        });
+        assert.equal(response.status, 200);
+      };
+      await report();
+      fixture.publish();
+      await instance.check();
+      assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
+      assert(fixture.logs.some(line => line.includes('an open browser tab is busy')));
+      // A fresh heartbeat refreshes the lease; no clean pagehide is assumed.
+      t.mock.timers.tick(55_000);
+      await report();
+      t.mock.timers.tick(10_000);
+      await instance.check();
+      assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
+      t.mock.timers.tick(55_000);
+      await instance.check();
+      assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.latest);
+    } finally { await instance.close(); }
+  });

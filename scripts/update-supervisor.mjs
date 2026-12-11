@@ -14,6 +14,7 @@ const hash = /^[a-f0-9]{40,64}$/;
 const tabId = /^[a-f0-9-]{36}$/i;
 const privatePath = '/api/update/drain';
 const statusPath = '/api/update/status';
+const tabLeaseMs = 60_000;
 const write = (res, status, value) => {
   res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
   res.end(JSON.stringify(value));
@@ -132,7 +133,7 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
   let revision = randomUUID(), phase = candidate ? 'ready' : 'idle', generation;
   const working = candidate?.stage ?? { root: projectRoot, head: startHead };
   let child;
-  let refused, staged, reportedCheckout = false;
+  let refused, staged, updateWaitReason, reportedCheckout = false;
   // The backend's hook revision starts at zero after each verified handoff.
   const restoreHookSchedule = saved => saved && {
     path: saved.path, version: 0, schedule: createShutdownSchedule(undefined, saved.schedule),
@@ -152,7 +153,7 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
   function prune() {
     for (const [id, tab] of tabs) {
       // Retain a known unsent draft until its tab leaves or reports it cleared.
-      if (!tab.blocked && Date.now() - tab.seen > 60_000) tabs.delete(id);
+      if (!tab.blocked && Date.now() - tab.seen > tabLeaseMs) tabs.delete(id);
     }
   }
   const snapshot = () => ({ phase, revision, ...(generation ? { generation } : {}), ...(preparingShutdown ? { shutdown: true } : {}) });
@@ -260,6 +261,26 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
     return await git('symbolic-ref', '--short', 'HEAD') === 'main' && await git('rev-parse', 'HEAD') === head &&
       await git('remote', 'get-url', 'origin') === origin && !(await git('status', '--porcelain', '--untracked-files=normal'));
   }
+  function updateTabs() {
+    // A discarded browser tab may never send pagehide. A fresh heartbeat,
+    // rather than its last known state, decides whether it can delay an update.
+    // A returning tab still retains its drafts and controls its own reload.
+    const now = Date.now();
+    return [...tabs.values()].filter(tab => now - tab.seen <= tabLeaseMs);
+  }
+  function waitForUpdate(reason) {
+    if (updateWaitReason !== reason) log(`Canvas update waiting: ${reason}.`);
+    updateWaitReason = reason;
+    return false;
+  }
+  async function prepareCandidate(args, runtime, step) {
+    try { await exec(process.execPath, [process.env.npm_execpath, ...args], runtime); }
+    catch (error) {
+      const npmCode = String(error.stderr ?? '').match(/^npm (?:error|ERR!) code ([A-Z][A-Z0-9_]+)\s*$/m)?.[1];
+      const reason = error.killed ? 'timed out' : npmCode ?? (error.code != null ? `exit ${error.code}` : 'failed');
+      throw new Error(`${step} (${reason}); will retry on the next check.`, { cause: error });
+    }
+  }
   async function stage(head) {
     if (!process.env.npm_execpath) throw new Error('Start auto-update with npm so candidate dependencies can be installed.');
     const storage = join(projectRoot, '.cache');
@@ -271,15 +292,17 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
     roots.add(candidate);
     try {
       const runtime = { ...options, cwd: root, signal, timeout: 180_000 };
-      await exec(process.execPath, [process.env.npm_execpath, 'ci', '--prefer-offline', '--no-audit', '--no-fund'], runtime);
-      await exec(process.execPath, [process.env.npm_execpath, 'run', 'build'], runtime);
+      await prepareCandidate(['ci', '--prefer-offline', '--no-audit', '--no-fund'], runtime, 'could not install dependencies');
+      await prepareCandidate(['run', 'build'], runtime, 'could not build the new version');
       return candidate;
     } catch (error) { await removeStage(candidate); throw error; }
   }
   async function performUpdate(candidate) {
     if (signal.aborted) return false;
     prune();
-    if ([...tabs.values()].some(tab => tab.blocked) || !(await drain('check')).ok || !(await cleanAt(working.head))) return false;
+    if (updateTabs().some(tab => tab.blocked)) return waitForUpdate('an open browser tab is busy or has unsaved input');
+    if (!(await drain('check')).ok) return waitForUpdate('Canvas has active or queued work');
+    if (!(await cleanAt(working.head))) return waitForUpdate('the main checkout has local changes');
     const previous = working;
     phase = 'prepare'; generation = randomUUID();
     let locked = false, restarted = false, next, shutdownSchedule;
@@ -287,15 +310,17 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       const until = Date.now() + 6500;
       for (;;) {
         prune();
-        if ([...tabs.values()].some(tab => tab.blocked) || signal.aborted || Date.now() > until) return false;
-        if ([...tabs.values()].every(tab => tab.locked === generation)) break;
+        if (signal.aborted) return false;
+        if (updateTabs().some(tab => tab.blocked)) return waitForUpdate('an open browser tab is busy or has unsaved input');
+        if (Date.now() > until) return waitForUpdate('a browser tab has not acknowledged the update');
+        if (updateTabs().every(tab => tab.locked === generation)) break;
         await delay(100);
       }
       if (!(await cleanAt(previous.head))) return false;
       // The set may have changed during Git I/O or the HTTP lock request.
-      if ([...tabs.values()].some(tab => tab.blocked || tab.locked !== generation)) return false;
+      if (updateTabs().some(tab => tab.blocked || tab.locked !== generation)) return false;
       locked = (await drain('lock')).ok;
-      if (!locked || [...tabs.values()].some(tab => tab.blocked || tab.locked !== generation) || signal.aborted) return false;
+      if (!locked || updateTabs().some(tab => tab.blocked || tab.locked !== generation) || signal.aborted) return false;
       const candidateModule = await import(pathToFileURL(join(candidate.root, 'scripts/update-supervisor.mjs')).href);
       if (candidateModule.updateHandoffVersion !== updateHandoffVersion || typeof candidateModule.createUpdateWorker !== 'function') {
         throw new Error('The candidate does not support launcher handoff.');
@@ -314,7 +339,7 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       if (!next || !['start', 'verify', 'handle', 'check', 'didAutoStop', 'claim', 'close'].every(method => typeof next[method] === 'function')) {
         throw new Error('Invalid candidate launcher.');
       }
-      if ([...tabs.values()].some(tab => tab.blocked || tab.locked !== generation) || signal.aborted) return false;
+      if (updateTabs().some(tab => tab.blocked || tab.locked !== generation) || signal.aborted) return false;
       phase = 'updating';
       if (!(await stopChild(child, true))) return false;
       child = undefined; restarted = true;
@@ -425,8 +450,10 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       catch { refused = head; await removeStage(staged); staged = undefined; log('Canvas update skipped: local main and origin/main diverged.'); return; }
       if (staged?.head !== head) {
         await removeStage(staged); staged = undefined;
-        try { staged = await stage(head); }
-        catch (error) { refused = head; throw error; }
+        updateWaitReason = undefined;
+        // Staging has not interrupted the running app. A temporary npm or
+        // build failure must not blacklist this revision until Canvas restarts.
+        staged = await stage(head);
       }
     }
     if (staged && staged.head !== refused) {
