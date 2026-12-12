@@ -5,13 +5,14 @@ import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 type Props = {
   sessionId?: string;
   pending: boolean;
+  autoShutdownEnabled: boolean;
   shutdownHook?: string;
   saveShutdownHook?: (path: string) => Promise<void>;
   loadHooks: () => Promise<HooksView>;
   changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
 };
 
-export function HooksMenu({ sessionId, pending, shutdownHook, saveShutdownHook, loadHooks, changeHook }: Props) {
+export function HooksMenu({ sessionId, pending, autoShutdownEnabled, shutdownHook, saveShutdownHook, loadHooks, changeHook }: Props) {
   const [view, setView] = useState<{ sessionId?: string; result: HooksView }>();
   const [saving, setSaving] = useState<string>();
   const [error, setError] = useState('');
@@ -87,12 +88,12 @@ export function HooksMenu({ sessionId, pending, shutdownHook, saveShutdownHook, 
             </div>}
           </section>;
         })}
-        <strong className="hook-section-heading">Canvas Hooks</strong>
+        {autoShutdownEnabled && <><strong className="hook-section-heading">Canvas Hooks</strong>
         <section className="hook-row" aria-label="Auto-shutdown hook">
-          <div className="hook-heading"><strong>Auto-shutdown</strong><span className="hook-state">{shutdownHook ? 'Configured' : 'Off'}</span></div>
+          <div className="hook-heading"><strong>Auto-shutdown</strong><span className="hook-state">{shutdownHook ? 'Configured' : 'Not configured'}</span></div>
           {saveShutdownHook ? <ShutdownPath path={shutdownHook ?? ''} save={saveShutdownHook} pending={pending} />
             : shutdownHook && <code className="hook-command">{shutdownHook}</code>}
-        </section>
+        </section></>}
       </div>
     </div>
   </details>;

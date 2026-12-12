@@ -152,6 +152,14 @@ test('the launcher discards a cleared hook and stops after the confirmed deadlin
     assert.deepEqual(await (await saveHook(script)).json(), { shutdownHook: resolve(script) });
     assert.equal((await (await request('bootstrap')).json()).shutdownHook, resolve(script));
     const readRuns = () => readFile(marker, 'utf8').catch(() => '');
+    const toggle = async (autoShutdownEnabled: boolean) => {
+      const { metadata } = await (await request('bootstrap')).json();
+      assert.equal((await request('ui', { ...metadata, autoShutdownEnabled })).status, 200);
+    };
+    assert.notEqual(boot.metadata.autoShutdownEnabled, true);
+    await delay(2800);
+    assert.equal(await readRuns(), '', 'a saved script must not run until the setting is on');
+    await toggle(true);
     const id = randomUUID();
     const report = async (blocked: boolean, locked?: string, shutdownBlocked?: boolean) => {
       const response = await request('update/status', { id, blocked, locked, shutdownBlocked });
@@ -159,18 +167,18 @@ test('the launcher discards a cleared hook and stops after the confirmed deadlin
       return response.json();
     };
     await eventually(async () => (await readRuns()).includes('gate\n') ? true : undefined);
-    assert.deepEqual(await (await saveHook('')).json(), { shutdownHook: null });
+    await toggle(false);
     await writeFile(release, 'yes');
     await delay(250);
-    assert.equal((await report(false)).phase, 'idle', 'a cleared hook cannot stop Canvas using an outstanding result');
+    assert.equal((await report(false)).phase, 'idle', 'a disabled hook cannot stop Canvas using an outstanding result');
     assert.equal(child.exitCode, null);
-    assert.equal((await (await request('bootstrap')).json()).shutdownHook, undefined);
+    assert.equal((await (await request('bootstrap')).json()).shutdownHook, resolve(script), 'disabling preserves the script path');
 
     const deadline = Date.now() + 6500;
     const timestamp = new Date(deadline).toISOString();
     await writeFile(mode, timestamp);
     await report(false, undefined, true);
-    assert.deepEqual(await (await saveHook(script)).json(), { shutdownHook: resolve(script) });
+    await toggle(true);
     await eventually(async () => (await readRuns()) === `gate\n${timestamp}\n${timestamp}\n` ? true : undefined);
     // A later result after the cutoff is not read, even if a draft delays shutdown.
     await writeFile(mode, new Date(deadline + 3_600_000).toISOString());

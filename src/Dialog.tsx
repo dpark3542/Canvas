@@ -62,14 +62,14 @@ export function FolderPromptDialog({ folder, initial, onSubmit, onClose }: {
   const [value, setValue] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  return <Dialog title={`Session start prompt: ${folder.name}`} onClose={() => { if (!busy) onClose(); }}>
+  return <Dialog title={`Prompt: ${folder.name}`} onClose={() => { if (!busy) onClose(); }}>
     <form onSubmit={event => {
       event.preventDefault();
       if (busy) return;
       setBusy(true); setError('');
       void onSubmit(value.trim()).then(onClose, error => setError(error.message)).finally(() => setBusy(false));
     }}>
-      <label><textarea aria-label="Session start prompt" data-dialog-autofocus rows={7} maxLength={folderPromptLimit}
+      <label><textarea aria-label="Prompt" data-dialog-autofocus rows={7} maxLength={folderPromptLimit}
         value={value} onChange={event => setValue(event.target.value)} disabled={busy} /></label>
       {error && <p className="dialog-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" onClick={onClose} disabled={busy}>Cancel</button><button className="primary" disabled={busy || value.trim() === initial}>Save</button></div>

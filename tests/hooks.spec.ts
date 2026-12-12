@@ -44,8 +44,8 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     await trigger.press('Enter');
     const panel = page.locator('.hooks-popover');
     await expect(panel.getByText('Codex Hooks', { exact: true })).toBeVisible();
-    await expect(panel.getByText('Canvas Hooks', { exact: true })).toBeVisible();
-    await expect(panel.getByRole('region', { name: 'Auto-shutdown hook' })).toHaveText('Auto-shutdownOff');
+    await expect(panel.getByText('Canvas Hooks', { exact: true })).toHaveCount(0);
+    await expect(panel.getByRole('region', { name: 'Auto-shutdown hook' })).toHaveCount(0);
     const row = panel.getByRole('region', { name: 'Stop hook' });
     await expect(row.getByText('Needs review · Skipped')).toBeVisible();
     await expect(row.getByText(project.command, { exact: true })).toBeVisible();
@@ -76,7 +76,7 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
   } finally { await app.close(); await fixture.close(); }
 });
 
-test('Canvas Hooks stays visible when Codex hooks are unavailable', async ({ page }) => {
+test('Canvas Hooks only appears when auto-shutdown is enabled, even without Codex hooks', async ({ page }) => {
   const fixture = await createFixture();
   const shutdownHook = join(fixture.root, 'idle check.mjs');
   const shutdownHookConfig = join(fixture.root, 'hooks.json');
@@ -87,13 +87,23 @@ test('Canvas Hooks stays visible when Codex hooks are unavailable', async ({ pag
   try {
     await page.route('**/api/hooks', route => route.fulfill({ json: { available: false, hooks: [] } }));
     await page.goto(`${app.url}/#${app.token}`);
-    await page.getByRole('button', { name: 'Hooks', exact: true }).click();
+    const hooks = page.getByRole('button', { name: 'Hooks', exact: true });
+    const settings = page.getByRole('button', { name: 'Settings', exact: true });
+    const toggle = page.getByRole('switch', { name: 'Auto-shutdown' });
     const panel = page.locator('.hooks-popover');
+    await hooks.click();
     await expect(panel.getByText('Unavailable', { exact: true })).toBeVisible();
+    await expect(panel.getByText('Canvas Hooks', { exact: true })).toHaveCount(0);
+    await settings.click();
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await hooks.click();
+    await expect(panel.getByText('Canvas Hooks', { exact: true })).toBeVisible();
     const hook = panel.getByRole('region', { name: 'Auto-shutdown hook' });
     const path = hook.getByRole('textbox', { name: 'Script path' });
     const save = hook.getByRole('button', { name: 'Save', exact: true });
-    await expect(hook.getByText('Off', { exact: true })).toBeVisible();
+    await expect(hook.getByText('Not configured', { exact: true })).toBeVisible();
     await path.fill('./relative.mjs');
     await save.click();
     await expect(hook.getByRole('alert')).toContainText('absolute path');
@@ -103,11 +113,20 @@ test('Canvas Hooks stays visible when Codex hooks are unavailable', async ({ pag
     await expect(hook.getByText('Configured', { exact: true })).toBeVisible();
     expect(JSON.parse(await readFile(shutdownHookConfig, 'utf8'))).toEqual({ unrelated: true, autoShutdown: shutdownHook });
     await page.reload();
-    await page.getByRole('button', { name: 'Hooks', exact: true }).click();
+    await hooks.click();
+    await expect(path).toHaveValue(shutdownHook);
+    await settings.click();
+    await toggle.click();
+    await expect(toggle).not.toBeChecked();
+    await hooks.click();
+    await expect(panel.getByText('Canvas Hooks', { exact: true })).toHaveCount(0);
+    await settings.click();
+    await toggle.click();
+    await hooks.click();
     await expect(path).toHaveValue(shutdownHook);
     await path.clear();
     await save.click();
-    await expect(hook.getByText('Off', { exact: true })).toBeVisible();
+    await expect(hook.getByText('Not configured', { exact: true })).toBeVisible();
     expect(JSON.parse(await readFile(shutdownHookConfig, 'utf8'))).toEqual({ unrelated: true });
   } finally { await app.close(); await fixture.close(); }
 });

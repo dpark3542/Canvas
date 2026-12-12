@@ -1,7 +1,8 @@
 import { execFile, spawn } from 'node:child_process';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { createServer, request } from 'node:http';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -283,9 +284,9 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
   }
   async function stage(head) {
     if (!process.env.npm_execpath) throw new Error('Start auto-update with npm so candidate dependencies can be installed.');
-    const storage = join(projectRoot, '.cache');
-    await mkdir(storage, { recursive: true });
-    const root = await mkdtemp(join(storage, 'update-worktree-'));
+    // A live Vite server watches the checkout. Keep candidate tsconfig and
+    // dependency changes outside that tree until we're ready to hand off.
+    const root = await mkdtemp(join(tmpdir(), 'canvas-update-worktree-'));
     await rm(root, { recursive: true });
     const candidate = { root, head };
     await git('worktree', 'add', '--detach', root, head);
@@ -423,7 +424,7 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
     const status = await drain('status');
     if (!status.ok) return;
     const { enabled, workVersion, hookPath, hookVersion } = await status.json();
-    if (!startup) await considerShutdown(workVersion, shutdownHookConfig ? hookPath : shutdownHook, hookVersion);
+    if (!startup) await considerShutdown(workVersion, hookPath, hookVersion);
     if (autoStopped || signal.aborted || !origin) return;
     if (enabled !== true) {
       await removeStage(staged); staged = undefined;

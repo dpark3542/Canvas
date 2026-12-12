@@ -13,11 +13,11 @@ test('folder menu edits, cancels, and clears a multiline session start prompt', 
     const menu = page.getByRole('group', { name: 'Folder actions' });
     const openEditor = async () => {
       await folder.click({ button: 'right' });
-      await menu.getByRole('button', { name: 'Session start prompt', exact: true }).click();
+      await menu.getByRole('button', { name: 'Prompt', exact: true }).click();
     };
     await openEditor();
-    const dialog = page.getByRole('dialog', { name: 'Session start prompt: Math' });
-    const field = dialog.getByRole('textbox', { name: 'Session start prompt' });
+    const dialog = page.getByRole('dialog', { name: 'Prompt: Math' });
+    const field = dialog.getByRole('textbox', { name: 'Prompt' });
     await expect(field).toBeFocused();
     await field.fill('Use the Math defaults.\nShow the assumptions.');
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();

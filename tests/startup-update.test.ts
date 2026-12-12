@@ -3,13 +3,14 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 // @ts-expect-error Runtime JavaScript launcher, not bundled into Canvas.
 import { startUpdateSupervisor } from '../scripts/update-supervisor.mjs';
 
 const source = `
   import { createServer } from 'node:http';
   import { readFileSync } from 'node:fs';
+  import { fileURLToPath } from 'node:url';
   const port = Number(process.argv.at(-1));
   const enabled = (() => {
     try { return JSON.parse(readFileSync('.cache/fixture-ui.json', 'utf8')).autoUpdateEnabled !== false; }
@@ -21,7 +22,7 @@ const source = `
       res.end('{}');
     } else if (req.url === '/api/bootstrap') {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ metadata: {}, build: BUILD }));
+      res.end(JSON.stringify({ metadata: {}, build: BUILD, runDir: fileURLToPath(new URL('..', import.meta.url)) }));
     } else if (req.url === '/api/update/drain') {
       let body = '';
       for await (const chunk of req) body += chunk;
@@ -86,16 +87,18 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
     following = git(checkout, 'rev-parse', 'HEAD');
   }
   git(checkout, 'reset', '--hard', local);
-  const logs: string[] = [];
+  const logs: string[] = [], runDirs: string[] = [];
   const start = () => startUpdateSupervisor(checkout, { port: 0, interval: 0, log: (line: string) => logs.push(line) });
   return {
-    checkout, local, latest, following, logs, publish, start, allowBuild: () => writeFile(buildGate, ''), git: (...args: string[]) => git(checkout, ...args),
+    checkout, local, latest, following, logs, runDirs, publish, start, allowBuild: () => writeFile(buildGate, ''), git: (...args: string[]) => git(checkout, ...args),
     async launch() {
       const instance = await start();
       try {
         const response = await fetch(instance.url + '/api/bootstrap');
         assert.equal(response.status, 200);
-        return (await response.json()).build;
+        const result = await response.json();
+        runDirs.push(result.runDir);
+        return result.build;
       } finally { await instance.close(); }
     },
   };
@@ -105,6 +108,8 @@ test('startup checks origin and serves the updated build from the first request'
   const fixture = await setup(t);
   assert.equal(await fixture.launch(), 2, fixture.logs.join('\n'));
   assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.latest);
+  const stage = relative(fixture.checkout, fixture.runDirs[0]);
+  assert(stage.startsWith('..') || isAbsolute(stage), 'Vite must not watch the staging checkout');
   assert(fixture.logs.some(line => line.startsWith('Checking for Canvas updates')));
 });
 

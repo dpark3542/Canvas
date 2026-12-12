@@ -35,6 +35,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   const contextEnabled = metadata.contextEnabled === true;
   const notePolishEnabled = metadata.notePolishEnabled === true;
   const autoUpdateEnabled = metadata.autoUpdateEnabled !== false;
+  const autoShutdownEnabled = metadata.autoShutdownEnabled === true;
   const [dragged, setDragged] = useState<string>();
   const [draggedFolder, setDraggedFolder] = useState<string>();
   const [sessionTarget, setSessionTarget] = useState<{ path: string; position: 'before' | 'after' }>();
@@ -283,7 +284,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
           <button onClick={() => { closeRowMenu(true); onRenameFolder(menuFolder); }}><Icon name="edit" size={16} />Rename</button>
           {menuFolder.id !== UNSORTED && <InlinePreference key={menuFolder.id} label="Working directory" icon={<Icon name="folder" size={16} />} value={menuFolder.cwd ?? homeDirectory}
             maxLength={4096} suggest={loadDirectorySuggestions} save={cwd => onChangeFolderDirectory(menuFolder, cwd)} disabled={pending} validate={cwd => cwd ? undefined : 'Enter a working directory.'} />}
-          <button disabled={pending} onClick={() => { closeRowMenu(true); onEditFolderPrompt(menuFolder); }}><Icon name="file" size={16} />Session start prompt</button>
+          <button disabled={pending} onClick={() => { closeRowMenu(true); onEditFolderPrompt(menuFolder); }}><Icon name="file" size={16} />Prompt</button>
           {menuFolder.id !== UNSORTED && <button disabled={pending} onClick={() => { closeRowMenu(); onDeleteFolder(menuFolder); }}><Icon name="trash" size={16} />Delete folder</button>}
         </>}
       </div>}
@@ -306,6 +307,10 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
                 <span>Auto-update</span><span className="context-switch-track" aria-hidden="true" />
               </button>
             </>}
+            {(saveShutdownHook || shutdownHook) && <button type="button" className="context-switch" role="switch" aria-checked={autoShutdownEnabled}
+              onClick={() => onSave({ ...metadata, autoShutdownEnabled: !autoShutdownEnabled })}>
+              <span>Auto-shutdown</span><span className="context-switch-track" aria-hidden="true" />
+            </button>}
             <InlinePreference label="VS Code SSH host" value={vscodeSSHHost} emptyLabel="Local" maxLength={253}
               validate={alias => !alias || validVSCodeSSHHost(alias) ? undefined : 'Enter an SSH host alias, not a URL.'}
               save={alias => {
@@ -313,7 +318,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
               }} />
           </div>
         </details>
-        <HooksMenu shutdownHook={shutdownHook} saveShutdownHook={saveShutdownHook} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
+        <HooksMenu autoShutdownEnabled={autoShutdownEnabled && !!(saveShutdownHook || shutdownHook)} shutdownHook={shutdownHook} saveShutdownHook={saveShutdownHook} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
         </div>
       </div>
     </aside>

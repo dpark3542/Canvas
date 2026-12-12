@@ -126,8 +126,15 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const clients = new Set<ServerResponse>();
   const noteRequests = new Set<AbortController>();
   let workVersion = 0, hookVersion = 0;
-  const currentHook = async (): Promise<string | undefined> => supervisor?.shutdownHookConfig
+  const configuredHook = async (): Promise<string | undefined> => supervisor?.shutdownHookConfig
     ? readShutdownHook(supervisor.shutdownHookConfig).catch(() => undefined) : supervisor?.shutdownHook;
+  const shutdownEnabled = () => metadata.get().autoShutdownEnabled === true;
+  const currentHook = async () => {
+    if (!shutdownEnabled()) return;
+    const path = await configuredHook();
+    return shutdownEnabled() ? path : undefined;
+  };
+
   const publish = (event: string, value: unknown) => {
     if (event === 'runs' && Array.isArray(value) && value.length) ++workVersion;
     if (event === 'sessions-changed') { sessions.invalidate(); queueMicrotask(() => sessions.discoverInBackground()); }
@@ -225,7 +232,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         res.setHeader('Cache-Control', 'no-store');
         if (path === '/api/bootstrap' && req.method === 'GET') {
           sessions.discoverInBackground();
-          const shutdownHook = await currentHook();
+          const shutdownHook = await configuredHook();
           return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd, homeDirectory: sessions.homeDirectory,
             ...(supervisor && supervisor.updates !== false ? { autoUpdateAvailable: true } : {}),
             ...(shutdownHook ? { shutdownHook } : {}),
@@ -418,7 +425,12 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             return json(res, 200, next);
           }
           case '/api/ui': {
+            const wasShutdownEnabled = shutdownEnabled();
             const next = await agent.savePreferences(input);
+            if (wasShutdownEnabled !== (next.autoShutdownEnabled === true)) {
+              ++hookVersion;
+              if (workVersion) ++workVersion;
+            }
             if (next.notePolishEnabled === false) for (const request of noteRequests) request.abort();
             publish('metadata', next);
             return json(res, 200, next);

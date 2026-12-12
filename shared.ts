@@ -80,7 +80,7 @@ export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumptio
 export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram' | 'image' | 'table'; label: string; updated: number };
 export const sidebarSizes = { min: 220, max: 480, left: 284, right: 276 } as const;
 export type Preferences = {
-  groups: Folder[]; sessionGroups: Record<string, string>; sessionOrder?: string[]; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean;
+  groups: Folder[]; sessionGroups: Record<string, string>; sessionOrder?: string[]; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean; autoShutdownEnabled?: boolean;
 };
 export type Metadata = Preferences & {
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;

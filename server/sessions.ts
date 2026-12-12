@@ -54,6 +54,7 @@ export function validatePreferences(input: unknown): Preferences {
   if (p.contextEnabled !== undefined && typeof p.contextEnabled !== 'boolean') throw new Error('Invalid Context setting.');
   if (p.notePolishEnabled !== undefined && typeof p.notePolishEnabled !== 'boolean') throw new Error('Invalid Notes setting.');
   if (p.autoUpdateEnabled !== undefined && typeof p.autoUpdateEnabled !== 'boolean') throw new Error('Invalid auto-update setting.');
+  if (p.autoShutdownEnabled !== undefined && typeof p.autoShutdownEnabled !== 'boolean') throw new Error('Invalid auto-shutdown setting.');
   const ids = new Set<string>();
   if (p.groups.length > 500) throw new Error('Too many folders.');
   const groups: Folder[] = p.groups.map(folder => {
@@ -80,7 +81,7 @@ export function validatePreferences(input: unknown): Preferences {
   }));
   if (p.sessionOrder !== undefined && (!Array.isArray(p.sessionOrder) || p.sessionOrder.length > 5_000 ||
       p.sessionOrder.some(path => typeof path !== 'string' || !path || path.length > 256))) throw new Error('Invalid chat order.');
-  return { groups, sessionGroups, ...(p.sessionOrder !== undefined ? { sessionOrder: [...new Set(p.sessionOrder)] } : {}), ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
+  return { groups, sessionGroups, ...(p.sessionOrder !== undefined ? { sessionOrder: [...new Set(p.sessionOrder)] } : {}), ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), ...(p.autoShutdownEnabled !== undefined ? { autoShutdownEnabled: p.autoShutdownEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
 // This width is persisted independently from the full sidebar preference form.

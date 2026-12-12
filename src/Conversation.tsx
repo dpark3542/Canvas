@@ -487,8 +487,8 @@ function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?:
   </button>;
 }
 
-export function Conversation({ transcript, sessionId, cwd, vscodeSSHHost, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
-  transcript: Transcript; sessionId?: string; cwd: string; vscodeSSHHost?: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
+export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
+  transcript: Transcript; sessionId?: string; followSent?: number; cwd: string; vscodeSSHHost?: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
   searchFocus?: string; onSearchFocusDone?: (found: boolean) => void;
   annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
@@ -506,6 +506,7 @@ export function Conversation({ transcript, sessionId, cwd, vscodeSSHHost, histor
   const requested = useRef<string | undefined>(undefined);
   const earlierRequest = useRef<{ cursor: string; page: Promise<HistoryPage> } | undefined>(undefined);
   const earlierArmed = useRef(false);
+  const followedSend = useRef<number | undefined>(undefined);
   const membership = useRef(new Map<string, string>());
   const reading = useRef(onReadingChange); reading.current = onReadingChange;
   const [pages, setPages] = useState<HistoryPage[]>([]);
@@ -560,6 +561,21 @@ export function Conversation({ transcript, sessionId, cwd, vscodeSSHHost, histor
     reading.current(remaining < 2);
     lastScroll.current = element.scrollTop;
   }
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    // Only an accepted send in this tab overrides the reader's anchor.
+    if (!element || followSent === undefined || followedSend.current === followSent) return;
+    followedSend.current = followSent;
+    sticking.current = true;
+    earlierArmed.current = false;
+    anchor.current = prepended.current = undefined;
+    setReadingEarlier(false);
+    const selection = element.ownerDocument.getSelection();
+    if (selection?.anchorNode && element.contains(selection.anchorNode)) selection.removeAllRanges();
+    element.scrollTop = element.scrollHeight;
+    restoredScrollTop.current = lastScroll.current = element.scrollTop;
+    reading.current(true);
+  }, [followSent]);
   useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.tools, transcript.busy, expanded, pins]);
   useEffect(() => {
     const element = scroller.current!;

@@ -27,7 +27,7 @@ npm run dev
 
 ### Auto-shutdown hook
 
-In **Hooks → Canvas Hooks → Auto-shutdown**, enter the absolute path to a trusted local script and click **Save**. Clear the path and save to turn it off. The path is stored in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`). There are no launch flags and saving does not require a restart.
+Auto-shutdown defaults to off. Turn it on in **Settings → Auto-shutdown**, then set the absolute path to a trusted local script in **Hooks → Canvas Hooks**. Turning the setting off hides Canvas Hooks and stops scheduling without clearing the saved path. The path is stored in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`). There are no launch flags and saving does not require a restart.
 
 On success, the script should print one timezone-qualified timestamp (for example, `2026-12-11T23:00:00Z`) or `null` for no scheduled shutdown. Canvas checks again one minute before the reported deadline, or on the next check if the deadline is already less than a minute away. A later timestamp moves the cutoff. If the timestamp is unchanged, Canvas stops when that time arrives and Canvas is idle, without calling the script again. Open tabs and unsent drafts still block shutdown.
 
