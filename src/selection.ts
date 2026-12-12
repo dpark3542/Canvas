@@ -250,6 +250,23 @@ export class SelectionExpansion {
       if (gesture?.id === event.pointerId && distance(event, gesture) > 4) gesture = undefined;
     };
     const cancel = () => { gesture = undefined; };
+    const repeat = (press: NonNullable<typeof gesture>, event: MouseEvent, context: SelectionContext, caret?: number) => {
+      const previous = press.previous;
+      if (!sameScope(previous, context) || !previous || lastClick?.root !== context.root || distance(event, lastClick) > 4) return;
+      const clicked = caret === undefined ? context.range : { start: caret, end: caret };
+      if ((lastClick.x === event.clientX && lastClick.y === event.clientY) ||
+          contains(previous.range, clicked) || (caret === undefined && event.detail > 1)) return previous;
+    };
+    const mouseDown = (event: MouseEvent) => {
+      // Native multi-click selection happens on press. Suppress it only for
+      // a click in Canvas's expansion sequence, before any paragraph flashes.
+      const press = gesture;
+      const element = event.target instanceof Element ? event.target : undefined;
+      if (!press?.previous || event.defaultPrevented || !plain(event) || event.detail < 2 ||
+          distance(event, press) > 4 || !element || excludedClick(element)) return;
+      const context = capture(document);
+      if (context?.root.contains(element) && repeat(press, event, context, caretAt(document, event, context))) event.preventDefault();
+    };
     const click = (event: MouseEvent) => {
       const press = gesture;
       gesture = undefined;
@@ -260,11 +277,8 @@ export class SelectionExpansion {
       if (!context || !context.root.contains(element)) return;
       const message = context.root.matches('.message.user, .message.assistant');
       const caret = caretAt(document, event, context);
-      const previous = sameScope(press.previous, context) ? press.previous : undefined;
-      const clickedRange = caret === undefined ? context.range : { start: caret, end: caret };
-      const sameSpot = lastClick?.root === context.root && distance(event, lastClick) <= 4;
-      const samePixel = lastClick?.x === event.clientX && lastClick?.y === event.clientY;
-      if (previous && sameSpot && (samePixel || contains(previous.range, clickedRange) || (caret === undefined && event.detail > 1))) {
+      const previous = repeat(press, event, context, caret);
+      if (previous) {
         context.range = previous.range;
         this.step('expand', context, document, true);
       } else {
@@ -283,6 +297,7 @@ export class SelectionExpansion {
     document.addEventListener('pointermove', move, true);
     document.addEventListener('pointercancel', cancel, true);
     document.addEventListener('dragstart', cancel, true);
+    document.addEventListener('mousedown', mouseDown, true);
     document.addEventListener('click', click);
     document.addEventListener('selectionchange', paintCaret);
     document.addEventListener('focusin', paintCaret);
@@ -294,6 +309,7 @@ export class SelectionExpansion {
       document.removeEventListener('pointermove', move, true);
       document.removeEventListener('pointercancel', cancel, true);
       document.removeEventListener('dragstart', cancel, true);
+      document.removeEventListener('mousedown', mouseDown, true);
       document.removeEventListener('click', click);
       document.removeEventListener('selectionchange', paintCaret);
       document.removeEventListener('focusin', paintCaret);

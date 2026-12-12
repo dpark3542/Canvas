@@ -200,11 +200,16 @@ test('user and agent messages paint a caret before expanding without becoming ed
       expect(await selection()).toBe('');
       await page.keyboard.type('x');
       await expect(rendered).toHaveText(paragraph);
-      await page.mouse.click(point.x, point.y);
+      await page.mouse.down({ clickCount: 2 });
+      await page.mouse.up({ clickCount: 2 });
       await expect(marker).toHaveCount(0);
       expect(await selection()).toBe('Alpha');
-      await page.mouse.click(point.x, point.y);
-      expect(await selection()).toContain('Alpha beta.');
+      // A native triple-click can select the entire paragraph on mouse DOWN,
+      // before Canvas applies its sentence selection on mouse UP.
+      await page.mouse.down({ clickCount: 3 });
+      expect(await selection()).toBe('Alpha');
+      await page.mouse.up({ clickCount: 3 });
+      expect(await selection()).toBe(paragraph.slice(0, paragraph.indexOf('.') + 1));
     }
     await prompt.click();
     await expect(page.locator('.message-caret')).toHaveCount(0);
