@@ -58,7 +58,10 @@ export function RightPane({ sessionId, contextEnabled, notePolishEnabled, contex
   const [copyStatus, setCopyStatus] = useState<'idle' | 'pending' | 'copied' | 'failed'>('idle');
   const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const copyAttempt = useRef(0);
-  useEffect(() => () => { copyAttempt.current++; clearTimeout(copyTimer.current); }, []);
+  useEffect(() => {
+    if (!contextEnabled) setCopyStatus('idle');
+    return () => { copyAttempt.current++; clearTimeout(copyTimer.current); };
+  }, [contextEnabled]);
   const copyContexts = async () => {
     const attempt = ++copyAttempt.current;
     clearTimeout(copyTimer.current);
@@ -84,8 +87,8 @@ export function RightPane({ sessionId, contextEnabled, notePolishEnabled, contex
         </li>)}</ul>
       </div>}
     </details>
-    <details className="right-pane-section" data-detail-kind="context">
-      <summary aria-description={contextEnabled ? undefined : 'Context is off.'}><Icon name="context" size={16} /><span>Context</span><span className="right-pane-count">{contexts.length || ''}</span><Icon name="chevron" size={12} /></summary>
+    {contextEnabled && <details className="right-pane-section" data-detail-kind="context">
+      <summary><Icon name="context" size={16} /><span>Context</span><span className="right-pane-count">{contexts.length || ''}</span><Icon name="chevron" size={12} /></summary>
       {contexts.length > 0 && <div className="right-pane-body">
         <button className="right-pane-copy" type="button" disabled={copyStatus === 'pending'} onClick={() => void copyContexts()}>
           {copyStatus === 'copied' ? 'Copied' : copyStatus === 'pending' ? 'Copying…' : copyStatus === 'failed' ? 'Retry copy' : 'Copy context'}
@@ -94,6 +97,6 @@ export function RightPane({ sessionId, contextEnabled, notePolishEnabled, contex
         {copyStatus === 'failed' && <p className="right-pane-status" role="alert">Couldn’t copy context.</p>}
         <ul className="context-list">{contexts.map(context => <ContextRow key={`${sessionId}:${context.id}`} context={context} onRemove={onRemoveContext} onEdit={onEditContext} />)}</ul>
       </div>}
-    </details>
+    </details>}
   </aside>;
 }

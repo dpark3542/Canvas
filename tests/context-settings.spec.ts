@@ -15,7 +15,7 @@ test('sidebar gear pauses Context without losing entries, and edits retain rule 
     const toggle = page.getByRole('switch', { name: 'Context', exact: true });
     await expect(gear).toBeVisible();
     await gear.click();
-    const polish = page.getByRole('switch', { name: 'Auto-polish notes', exact: true });
+    const polish = page.getByRole('switch', { name: 'Auto polish notes', exact: true });
     await expect(toggle).not.toBeChecked();
     await expect(polish).not.toBeChecked();
     await toggle.press('Escape');
@@ -40,10 +40,19 @@ test('sidebar gear pauses Context without losing entries, and edits retain rule 
     await expect(toggle).not.toBeChecked();
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
-    const section = pane.locator('summary[aria-description]');
-    await expect(section).toHaveAttribute('aria-description', 'Context is off.');
-    await expect(pane.getByText(guardrail.text, { exact: true })).toBeHidden();
-    await section.click();
+    const section = pane.locator('[data-detail-kind="context"]');
+    await expect(section).toHaveCount(0);
+    await expect(pane.getByText('Notes', { exact: true })).toBeVisible();
+    await expect(pane.getByText('Bookmarks', { exact: true })).toBeVisible();
+    expect(app.metadata.get().sessionContexts[id]).toEqual([guardrail]);
+
+    await gear.click();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+    await expect.poll(() => app.metadata.get().contextEnabled).toBe(true);
+    await toggle.press('Escape');
+    await expect(section).toHaveJSProperty('open', false);
+    await section.locator('summary').click();
     await expect(pane.getByText(guardrail.text, { exact: true })).toBeVisible();
     await pane.getByRole('button', { name: `Edit context: ${guardrail.text}`, exact: true }).click();
     const editor = pane.getByRole('textbox', { name: 'Context text' });

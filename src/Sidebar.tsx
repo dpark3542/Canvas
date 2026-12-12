@@ -1,7 +1,7 @@
 import type { UsageReadout } from '../shared.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
-import { UNSORTED, dropFolder, folderAncestors, folderChildren, orderedSessions, placeSession, relocateFolder } from '../folders.ts';
+import { UNSORTED, dropFolder, folderAncestors, folderChildren, orderedSessions, placeSession, relocateFolder, unsortedFolder } from '../folders.ts';
 import { HooksMenu } from './HooksMenu.tsx';
 import { UsagePanel } from './UsagePanel.tsx';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
@@ -32,6 +32,13 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   onNewFolder: () => void; onRenameFolder: (folder: Folder) => void; onEditFolderPrompt: (folder: Folder) => void; onChangeFolderDirectory: (folder: Folder, cwd: string) => Promise<unknown>; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
+  const folders = useMemo(() => {
+    const unsorted = metadata.groups.find(folder => folder.id === UNSORTED);
+    // This built-in bucket is always a root, even with stale saved preferences.
+    return unsorted
+      ? metadata.groups.map(folder => folder === unsorted ? unsortedFolder(unsorted.collapsed) : folder)
+      : [unsortedFolder(metadata.ungroupedCollapsed), ...metadata.groups];
+  }, [metadata.groups, metadata.ungroupedCollapsed]);
   const contextEnabled = metadata.contextEnabled === true;
   const notePolishEnabled = metadata.notePolishEnabled === true;
   const autoUpdateEnabled = metadata.autoUpdateEnabled !== false;
@@ -45,7 +52,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   const [rowMenu, setRowMenu] = useState<RowMenu>();
   const rowPanel = useRef<HTMLDivElement>(null);
   const menuSession = rowMenu?.kind === 'session' ? sessions.find(session => session.path === rowMenu.key) : undefined;
-  const menuFolder = rowMenu?.kind === 'folder' ? metadata.groups.find(folder => folder.id === rowMenu.key) : undefined;
+  const menuFolder = rowMenu?.kind === 'folder' ? folders.find(folder => folder.id === rowMenu.key) : undefined;
   const menuTree = rowMenu?.kind === 'tree';
   const menuVisible = !!(menuSession || menuFolder || menuTree);
   function closeRowMenu(restoreFocus = false) {
@@ -119,10 +126,10 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   }
   function endDrag() { setDragged(undefined); setDraggedFolder(undefined); setDropTarget(undefined); setSessionTarget(undefined); setFolderTarget(undefined); setRootTarget(false); }
   function topFolder(id: string) {
-    const first = folderChildren(metadata.groups)[0];
+    const first = folderChildren(folders)[0];
     if (pending || first?.id === id) return;
-    const groups = relocateFolder(metadata.groups, id, undefined, first?.id);
-    if (groups !== metadata.groups) onSave({ ...metadata, groups });
+    const groups = relocateFolder(folders, id, undefined, first?.id);
+    if (groups !== folders) onSave({ ...metadata, groups });
   }
   function startDrag(event: DragEvent<HTMLElement>, kind: 'session' | 'folder', id: string) {
     if (pending) { event.preventDefault(); return; }
@@ -152,9 +159,9 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     const sessionOrder = placement ? placeSession(metadata.sessionOrder, folderSessions(folder).map(s => s.path), path, placement.path, placement.position)
       : sameFolder ? undefined : metadata.sessionOrder?.filter(entry => entry !== path);
     if (!sessionOrder && (sameFolder || placement)) return;
-    const ancestors = new Set([folder, ...folderAncestors(metadata.groups, folder)]);
+    const ancestors = new Set([folder, ...folderAncestors(folders, folder)]);
     onSave({ ...metadata, ...(sessionOrder ? { sessionOrder } : {}), sessionGroups: sameFolder ? metadata.sessionGroups : { ...metadata.sessionGroups, [path]: folder },
-      groups: sameFolder ? metadata.groups : metadata.groups.map(f => ancestors.has(f.id) ? { ...f, collapsed: false } : f) });
+      groups: sameFolder ? folders : folders.map(f => ancestors.has(f.id) ? { ...f, collapsed: false } : f) });
   }
   function sessionDropPosition(event: DragEvent<HTMLElement>) {
     const box = event.currentTarget.getBoundingClientRect();
@@ -212,32 +219,40 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     </div>;
   }
   function folderView(folder: Folder, depth = 0) {
-    const siblings = folderChildren(metadata.groups, folder.parentId);
+    const siblings = folderChildren(folders, folder.parentId);
     const index = siblings.findIndex(f => f.id === folder.id);
+    const dropPosition = (event: DragEvent<HTMLElement>, source?: string) =>
+      source === UNSORTED && folder.parentId ? undefined :
+        source === UNSORTED ? (event.clientY < event.currentTarget.getBoundingClientRect().top + event.currentTarget.offsetHeight / 2 ? 'before' : 'after') :
+        folderDropPosition(event);
     const position = folderTarget?.id === folder.id ? folderTarget.position : undefined;
     return <section className={`session-folder ${dropTarget === folder.id ? 'drop-target' : ''} ${position ? `folder-drop-${position}` : ''} ${draggedFolder === folder.id ? 'dragging-folder' : ''}`} aria-label={`Folder ${folder.name}`} data-folder-id={folder.id} key={folder.id} style={{ '--folder-depth': depth } as CSSProperties} {...sessionDrop(folder.id)}>
       <div className="folder-header" onContextMenu={event => openRowMenu(event, { kind: 'folder', key: folder.id })} onDragOver={event => {
         if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
-        event.preventDefault(); event.stopPropagation(); event.dataTransfer.dropEffect = 'move';
-        setFolderTarget({ id: folder.id, position: folderDropPosition(event) });
+        event.stopPropagation();
+        const position = dropPosition(event, draggedFolder);
+        if (!position) { setFolderTarget(undefined); return; }
+        event.preventDefault(); event.dataTransfer.dropEffect = 'move';
+        setFolderTarget({ id: folder.id, position });
       }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFolderTarget(undefined); }} onDrop={event => {
         if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
         event.preventDefault(); event.stopPropagation();
-        const id = event.dataTransfer.getData(folderDragType), destination = folderDropPosition(event);
-        const groups = dropFolder(metadata.groups, id, folder.id, destination);
+        const id = event.dataTransfer.getData(folderDragType), destination = dropPosition(event, id);
+        if (!destination) { endDrag(); return; }
+        const groups = dropFolder(folders, id, folder.id, destination);
         endDrag();
-        if (groups !== metadata.groups) onSave({ ...metadata, groups: destination === 'inside' ? groups.map(f => f.id === folder.id ? { ...f, collapsed: false } : f) : groups });
+        if (groups !== folders) onSave({ ...metadata, groups: destination === 'inside' ? groups.map(f => f.id === folder.id ? { ...f, collapsed: false } : f) : groups });
       }}>
         <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={!pending} onDragStart={event => startDrag(event, 'folder', folder.id)} onDragEnd={endDrag} disabled={pending} onKeyDown={event => {
           if (isMenuKey(event)) { openRowMenu(event, { kind: 'folder', key: folder.id }); return; }
           if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
           event.preventDefault(); const target = siblings[index + (event.key === 'ArrowUp' ? -1 : 1)];
-          if (target) onSave({ ...metadata, groups: dropFolder(metadata.groups, folder.id, target.id, event.key === 'ArrowUp' ? 'before' : 'after') });
-        }} onClick={() => onSave({ ...metadata, groups: metadata.groups.map(f => f.id === folder.id ? { ...f, collapsed: !f.collapsed } : f) })}>
+          if (target) onSave({ ...metadata, groups: dropFolder(folders, folder.id, target.id, event.key === 'ArrowUp' ? 'before' : 'after') });
+        }} onClick={() => onSave({ ...metadata, groups: folders.map(f => f.id === folder.id ? { ...f, collapsed: !f.collapsed } : f) })}>
           <span className="folder-state" data-folder-state={folder.collapsed ? 'closed' : 'open'}><Icon name="chevron" size={12} /><Icon name={folder.collapsed ? 'folderClosed' : 'folder'} size={19} /></span><span>{folder.name}</span>
         </button>
       </div>
-      {!folder.collapsed && <div className="folder-sessions">{folderSessions(folder.id).map(session => row(session, folder.id))}{folderChildren(metadata.groups, folder.id).map(child => folderView(child, depth + 1))}</div>}
+      {!folder.collapsed && <div className="folder-sessions">{folderSessions(folder.id).map(session => row(session, folder.id))}{folderChildren(folders, folder.id).map(child => folderView(child, depth + 1))}</div>}
     </section>;
   }
   return <>
@@ -254,7 +269,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
       </div>
       <nav aria-label="Sessions" tabIndex={0} onContextMenu={event => openRowMenu(event, { kind: 'tree' })}
         onKeyDown={event => { if (event.target === event.currentTarget && isMenuKey(event)) openRowMenu(event, { kind: 'tree' }); }}>
-        {folderChildren(metadata.groups).map(folder => folderView(folder))}
+        {folderChildren(folders).map(folder => folderView(folder))}
       </nav>
       {menuVisible && <div className={`menu-panel sidebar-row-context${menuFolder ? ' folder-context' : ''}`} ref={rowPanel} popover="manual" role="group"
         aria-label={menuSession ? 'Chat actions' : menuFolder ? 'Folder actions' : 'Session list actions'}
@@ -281,7 +296,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
         </>}
         {menuFolder && <>
           <button disabled={pending} onClick={() => { closeRowMenu(true); onNew(menuFolder.id); }}><Icon name="plus" size={16} />New chat</button>
-          <button onClick={() => { closeRowMenu(true); onRenameFolder(menuFolder); }}><Icon name="edit" size={16} />Rename</button>
+          {menuFolder.id !== UNSORTED && <button onClick={() => { closeRowMenu(true); onRenameFolder(menuFolder); }}><Icon name="edit" size={16} />Rename</button>}
           {menuFolder.id !== UNSORTED && <InlinePreference key={menuFolder.id} label="Working directory" icon={<Icon name="folder" size={16} />} value={menuFolder.cwd ?? homeDirectory}
             maxLength={4096} suggest={loadDirectorySuggestions} save={cwd => onChangeFolderDirectory(menuFolder, cwd)} disabled={pending} validate={cwd => cwd ? undefined : 'Enter a working directory.'} />}
           <button disabled={pending} onClick={() => { closeRowMenu(true); onEditFolderPrompt(menuFolder); }}><Icon name="file" size={16} />Prompt</button>
@@ -299,23 +314,21 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
             </button>
             <button type="button" className="context-switch" role="switch" aria-checked={notePolishEnabled}
               onClick={() => onSave({ ...metadata, notePolishEnabled: !notePolishEnabled })}>
-              <span>Auto-polish notes</span><span className="context-switch-track" aria-hidden="true" />
+              <span>Auto polish notes</span><span className="context-switch-track" aria-hidden="true" />
             </button>
-            {autoUpdateAvailable && <>
-              <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled}
-                onClick={() => onSave({ ...metadata, autoUpdateEnabled: !autoUpdateEnabled })}>
-                <span>Auto-update</span><span className="context-switch-track" aria-hidden="true" />
-              </button>
-            </>}
             {(saveShutdownHook || shutdownHook) && <button type="button" className="context-switch" role="switch" aria-checked={autoShutdownEnabled}
               onClick={() => onSave({ ...metadata, autoShutdownEnabled: !autoShutdownEnabled })}>
-              <span>Auto-shutdown</span><span className="context-switch-track" aria-hidden="true" />
+              <span>Auto shutdown</span><span className="context-switch-track" aria-hidden="true" />
             </button>}
             <InlinePreference label="VS Code SSH host" value={vscodeSSHHost} emptyLabel="Local" maxLength={253}
               validate={alias => !alias || validVSCodeSSHHost(alias) ? undefined : 'Enter an SSH host alias, not a URL.'}
               save={alias => {
                 try { saveVSCodeSSHHost(alias); } catch { throw new Error('Couldn’t save in this browser.'); }
               }} />
+            {autoUpdateAvailable && <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled}
+              onClick={() => onSave({ ...metadata, autoUpdateEnabled: !autoUpdateEnabled })}>
+              <span>Auto update</span><span className="context-switch-track" aria-hidden="true" />
+            </button>}
           </div>
         </details>
         <HooksMenu autoShutdownEnabled={autoShutdownEnabled && !!(saveShutdownHook || shutdownHook)} shutdownHook={shutdownHook} saveShutdownHook={saveShutdownHook} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
@@ -367,7 +380,7 @@ function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disa
     setDraft(path);
     setError('');
     hideSuggestions();
-    input.current?.focus({ preventScroll: true });
+    void submit(path);
   }
 
   useLayoutEffect(() => {
@@ -386,14 +399,15 @@ function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disa
     setError('');
   }
 
-  async function submit() {
-    if (draft === undefined || inFlight.current || disabled) return;
-    const next = draft.trim();
+  async function submit(candidate = draft) {
+    if (candidate === undefined || inFlight.current || disabled) return;
+    const next = candidate.trim();
     const invalid = validate(next);
     if (invalid) { setError(invalid); return; }
     if (next === value) { close(true); return; }
     inFlight.current = true;
     setSaving(true);
+    setError('');
     try {
       await save(next);
       close(input.current !== null && document.activeElement === input.current);

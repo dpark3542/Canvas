@@ -26,13 +26,6 @@ export async function workingDirectory(value: string, home = homedir()): Promise
   throw new Error('Working directory does not exist or is not a directory.');
 }
 
-export function folderDirectory(preferences: Preferences, path: string, home: string) {
-  // Existing native chats that Canvas has never organized keep their original
-  // working directory. Explicitly moving to Unsorted binds the chat to home.
-  const id = Object.hasOwn(preferences.sessionGroups, path) ? preferences.sessionGroups[path] : undefined;
-  return id === undefined ? undefined : preferences.groups.find(folder => folder.id === id)?.cwd ?? home;
-}
-
 async function replaceMetadataFile(temporary: string, target: string) {
   // Antivirus and indexers can hold a just-replaced file briefly on Windows.
   for (let attempt = 0; ; attempt++) {
@@ -63,6 +56,7 @@ export function validatePreferences(input: unknown): Preferences {
         (folder.parentId !== undefined && (typeof folder.parentId !== 'string' || !folder.parentId)) ||
         (folder.cwd !== undefined && (folder.id === UNSORTED || typeof folder.cwd !== 'string' || !folder.cwd.trim() || folder.cwd.length > 4096))) throw new Error('Invalid or duplicate folder.');
     ids.add(folder.id);
+    if (folder.id === UNSORTED) return unsortedFolder(folder.collapsed);
     return { id: folder.id, name: folder.name.trim(), collapsed: folder.collapsed, ...(folder.parentId ? { parentId: folder.parentId } : {}), ...(folder.cwd ? { cwd: folder.cwd } : {}) };
   });
   if (!ids.has(UNSORTED)) { groups.push(unsortedFolder(p.ungroupedCollapsed)); ids.add(UNSORTED); }
@@ -303,12 +297,10 @@ export class Sessions {
     }
     return keys;
   }
-  private project(item: SessionItem, keys: ReadonlyMap<string, string | null>, archived: ReadonlySet<string>, metadata: Metadata): SessionItem | undefined {
+  private project(item: SessionItem, keys: ReadonlyMap<string, string | null>, archived: ReadonlySet<string>): SessionItem | undefined {
     const path = keys.get(item.id);
     if (path === null || archived.has(path ?? item.path) || this.abandoned.has(item.id)) return;
-    const projected = path === undefined ? item : { ...item, path, parentSessionPath: undefined };
-    const cwd = folderDirectory(metadata, projected.path, this.homeDirectory);
-    return cwd && cwd !== projected.cwd ? { ...projected, cwd } : projected;
+    return path === undefined ? item : { ...item, path, parentSessionPath: undefined };
   }
   forget(path: string) {
     this.invalidate();
@@ -364,7 +356,7 @@ export class Sessions {
       for (const raw of response.data ?? []) {
         const native = sessionFromThread(raw);
         if (native && Object.hasOwn(metadata.sessionVersions ?? {}, native.id)) originals.set(native.id, native.created);
-        const item = native && this.project(native, keys, archived, metadata);
+        const item = native && this.project(native, keys, archived);
         if (item) unique.set(item.path, item);
       }
       onPage(sorted().slice(0, SESSION_PAGE_SIZE));
@@ -382,7 +374,7 @@ export class Sessions {
     const keys = this.revisionKeys(metadata.sessionVersions ?? {});
     let item = this.known.get(path);
     if (item?.id === target) {
-      const projected = this.project(item, keys, archived, metadata);
+      const projected = this.project(item, keys, archived);
       if (projected?.path === path) return projected;
     }
     item = (await this.list()).find(value => value.path === path && value.id === target);
@@ -392,7 +384,7 @@ export class Sessions {
     const response = await this.client().request<{ thread?: unknown }>('thread/read', { threadId: target, includeTurns: false }).catch(() => undefined);
     const native = sessionFromThread(response?.thread);
     const current = this.metadata.get();
-    item = native && this.project(native, this.revisionKeys(current.sessionVersions ?? {}), new Set(current.archivedSessions), current);
+    item = native && this.project(native, this.revisionKeys(current.sessionVersions ?? {}), new Set(current.archivedSessions));
     if (!item || item.path !== path || item.id !== target) throw new Error('Conversation no longer exists or is not available to Codex.');
     this.known.set(item.path, item);
     return item;

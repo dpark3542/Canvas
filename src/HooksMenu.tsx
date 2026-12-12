@@ -89,8 +89,8 @@ export function HooksMenu({ sessionId, pending, autoShutdownEnabled, shutdownHoo
           </section>;
         })}
         {autoShutdownEnabled && <><strong className="hook-section-heading">Canvas Hooks</strong>
-        <section className="hook-row" aria-label="Auto-shutdown hook">
-          <div className="hook-heading"><strong>Auto-shutdown</strong><span className="hook-state">{shutdownHook ? 'Configured' : 'Not configured'}</span></div>
+        <section className="hook-row" aria-label="Auto shutdown hook">
+          <div className="hook-heading"><strong>Auto shutdown</strong><span className="hook-state">{shutdownHook ? 'Configured' : 'Not configured'}</span></div>
           {saveShutdownHook ? <ShutdownPath path={shutdownHook ?? ''} save={saveShutdownHook} pending={pending} />
             : shutdownHook && <code className="hook-command">{shutdownHook}</code>}
         </section></>}

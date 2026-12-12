@@ -1,35 +1,53 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { UNSORTED } from '../folders.ts';
 import { createFixture } from './fixture.ts';
 
-test('a workspace change waits for running work, then a cold chat resumes in its folder', async t => {
+test('a folder directory only applies at chat creation, not to active, moved, or cold chats', async t => {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.otherCwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
   t.after(async () => { fixture.releaseThoughts(); await app.close(); await fixture.close(); });
-  const { state } = await app.agent.open({ cwd: fixture.cwd });
+  const changed = join(fixture.cwd, 'changed');
+  await mkdir(changed);
+  const preferences = app.metadata.get();
+  await app.agent.savePreferences({ ...preferences, groups: [
+    ...preferences.groups.map(folder => folder.id === UNSORTED ? { ...folder, name: 'Renamed', parentId: 'project' } : folder),
+    { id: 'project', name: 'Project', collapsed: false, cwd: fixture.otherCwd },
+  ] });
+  assert.deepEqual(app.metadata.get().groups.find(folder => folder.id === UNSORTED), {
+    id: UNSORTED, name: 'Unsorted', collapsed: false,
+  });
+  const { state } = await app.agent.open({ folderId: 'project' });
   const id = state!.sessionId;
-  const groups = [...app.metadata.get().groups, { id: 'project', name: 'Project', collapsed: false, cwd: fixture.otherCwd }];
-  const move = { ...app.metadata.get(), groups, sessionGroups: { [id]: 'project' } };
   await app.agent.command(id, { type: 'prompt', message: 'slow' });
-  await assert.rejects(() => app.agent.savePreferences(move), /Finish the current turn/);
-  assert.equal(app.agent.view.cwd, fixture.cwd);
-  assert.deepEqual(app.metadata.get().sessionGroups, {});
+  await app.agent.savePreferences({ ...app.metadata.get(), groups: app.metadata.get().groups.map(folder =>
+    folder.id === 'project' ? { ...folder, cwd: '~/changed' } : folder),
+  });
+  assert.equal(app.agent.view.cwd, fixture.otherCwd);
+  assert.equal(app.agent.view.transcript.busy, true);
+  const next = (await app.agent.open({ folderId: 'project' })).state!.sessionId;
+  assert.notEqual(next, id);
+  assert.equal(app.agent.view.cwd, changed);
+  await app.agent.open({ path: id });
+  assert.equal(app.agent.view.cwd, fixture.otherCwd);
   await app.agent.command(id, { type: 'abort' });
 
-  const cold = fixture.codex.seedHistory(fixture.cwd, 1);
-  await app.agent.savePreferences({ ...app.metadata.get(), groups, sessionGroups: { [cold.path]: 'project' } });
-  const resumes = () => fixture.requests.filter(item => item.method === 'thread/resume')
-    .map(item => item.params as { threadId: string; cwd?: string });
-  assert(!resumes().some(item => item.threadId === cold.id));
+  const cold = fixture.codex.seedHistory(fixture.otherCwd, 1);
+  await app.agent.savePreferences({ ...app.metadata.get(), sessionGroups: {
+    ...app.metadata.get().sessionGroups, [id]: UNSORTED, [cold.path]: 'project',
+  } });
+  assert.equal(app.agent.view.cwd, fixture.otherCwd);
+  assert.equal((await app.sessions.requireKnown(cold.path)).cwd, fixture.otherCwd);
   await app.agent.open({ path: cold.path });
   assert.equal(app.agent.view.cwd, fixture.otherCwd);
-  assert.equal(app.agent.view.state?.sessionId, cold.id);
-  assert(resumes().some(item => item.threadId === cold.id && item.cwd === fixture.otherCwd));
-  await app.agent.savePreferences({ ...app.metadata.get(), groups: groups.filter(g => g.id !== 'project'), sessionGroups: { [cold.path]: UNSORTED } });
+  assert(fixture.requests.some(request => request.method === 'thread/resume' &&
+    (request.params as { threadId: string; cwd?: string }).threadId === cold.id &&
+    !Object.hasOwn(request.params as object, 'cwd')));
+  await app.agent.open({ folderId: UNSORTED, cwd: fixture.otherCwd });
   assert.equal(app.agent.view.cwd, fixture.cwd);
-  assert.equal(app.agent.view.state?.sessionId, cold.id);
-  assert(!fixture.requests.some(item => item.method === 'thread/fork'));
+  assert(!fixture.requests.some(request => request.method === 'thread/settings/update' &&
+    Object.hasOwn(request.params as object, 'cwd')));
 });

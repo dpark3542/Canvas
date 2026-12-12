@@ -22,7 +22,7 @@ async function withNotes(page: Page, body: (
 }
 
 const note = (page: Page) => page.getByRole('textbox', { name: 'Private notes' });
-const optIn = (page: Page) => page.getByRole('switch', { name: 'Auto-polish notes', exact: true });
+const optIn = (page: Page) => page.getByRole('switch', { name: 'Auto polish notes', exact: true });
 const openSettings = (page: Page) => page.getByRole('button', { name: 'Settings', exact: true }).click();
 async function setPolish(page: Page, enabled: boolean) {
   await openSettings(page);

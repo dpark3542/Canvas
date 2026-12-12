@@ -273,6 +273,8 @@ export class FakeCodex implements CodexRpc {
       case 'turn/start': {
         const thread = this.requireThread(params);
         if (typeof params.cwd === 'string') thread.cwd = params.cwd;
+        if (typeof params.model === 'string') thread.model = params.model;
+        if (typeof params.effort === 'string') thread.reasoningEffort = params.effort;
         if (inputText(Array.isArray(params.input) ? params.input : []) === 'fixture-reject-edit') throw new Error('Fixture rejected the replacement.');
         const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now(), model: thread.model, reasoningEffort: thread.reasoningEffort };
         thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
@@ -314,7 +316,7 @@ export class FakeCodex implements CodexRpc {
   }
 
   private startQueued(thread: Thread, queued: Queued): Turn {
-    const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now() };
+    const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now(), model: thread.model, reasoningEffort: thread.reasoningEffort };
     thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
     setTimeout(() => this.begin(thread, turn, copy(queued.input), queued.clientUserMessageId), 0);
     return turn;

@@ -88,6 +88,7 @@ test('Search All includes saved notes, Context, and bookmark labels without send
     const bookmarkText = 'Needle diagram';
     await app.metadata.update(metadata => ({
       ...metadata, archivedSessions: [archived.path],
+      contextEnabled: true,
       sessionContexts: { [target.path]: [{ id: 'guardrail', kind: 'guardrail', text: contextText }] },
       sessionBookmarks: { [target.path]: [{ id: 'diagram-key', kind: 'diagram', label: bookmarkText, updated: 1, source: 'opaque-marker' }] },
     }));

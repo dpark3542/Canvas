@@ -19,7 +19,7 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
-    await app.metadata.update(meta => ({ ...meta, sessionContexts: {
+    await app.metadata.update(meta => ({ ...meta, contextEnabled: true, sessionContexts: {
       ...meta.sessionContexts, [id]: [{ id: 'context-test', kind: 'assumption', text: 'Assume Boost. Use C++20.' }],
     } }));
     await page.goto(`${app.url}/#${app.token}`);
@@ -92,7 +92,7 @@ test('plain clicks place a caret first, then expand and share the keyboard undo 
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
-    await app.metadata.update(meta => ({ ...meta, sessionContexts: {
+    await app.metadata.update(meta => ({ ...meta, contextEnabled: true, sessionContexts: {
       ...meta.sessionContexts, [id]: [{ id: 'click-context', kind: 'assumption', text: 'Assume Boost. Use standard C++.' }],
     } }));
     await page.goto(`${app.url}/#${app.token}`);

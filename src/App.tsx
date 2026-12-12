@@ -203,7 +203,6 @@ export function App() {
         }
       });
       listen<SessionItem[]>('sessions', setSessions);
-      listen<{ sessionId: string; cwd: string }>('workspace', ({ sessionId, cwd }) => setView(v => v.state?.sessionId === sessionId ? { ...v, cwd } : v));
       listen<{ threadId: string; goal: ThreadGoal | null }>('goal', ({ threadId, goal }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal } : v));
       listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
       listen<SessionState>('state', state => setView(v => ({ ...v, state })));
@@ -560,7 +559,7 @@ export function App() {
       setDetailSearchFocus(undefined);
     } else {
       setSearchFocus(undefined);
-      setDetailSearchFocus({ path, target });
+      setDetailSearchFocus(target.kind === 'context' && metadata?.contextEnabled !== true ? undefined : { path, target });
     }
     if (narrow) { setMobileSidebarOpen(false); setRightPaneOpen(false); }
     if (result.path !== active) perform(async () => {

@@ -25,9 +25,9 @@ For development:
 npm run dev
 ```
 
-### Auto-shutdown hook
+### Auto shutdown hook
 
-Auto-shutdown defaults to off. Turn it on in **Settings → Auto-shutdown**, then set the absolute path to a trusted local script in **Hooks → Canvas Hooks**. Turning the setting off hides Canvas Hooks and stops scheduling without clearing the saved path. The path is stored in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`). There are no launch flags and saving does not require a restart.
+Auto shutdown defaults to off. Turn it on in **Settings → Auto shutdown**, then set the absolute path to a trusted local script in **Hooks → Canvas Hooks**. Turning the setting off hides Canvas Hooks and stops scheduling without clearing the saved path. The path is stored in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`). There are no launch flags and saving does not require a restart.
 
 On success, the script should print one timezone-qualified timestamp (for example, `2026-12-11T23:00:00Z`) or `null` for no scheduled shutdown. Canvas checks again one minute before the reported deadline, or on the next check if the deadline is already less than a minute away. A later timestamp moves the cutoff. If the timestamp is unchanged, Canvas stops when that time arrives and Canvas is idle, without calling the script again. Open tabs and unsent drafts still block shutdown.
 
@@ -37,7 +37,7 @@ JavaScript scripts run with the same Node executable as Canvas. Shell scripts (`
 
 ## Behavior
 
-- Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat removes Codex history (and may remove spawned subagent chats) without another prompt. Right-click empty space in the session list and choose **New folder** to create a top-level folder immediately. Right-click a folder to create a **New chat** there or edit its **Working directory** in place. In **Working directory**, type an absolute path or a path starting with `~` to see matching folders. Right-click **Unsorted** to start a chat in your home directory. Dragging a chat into a folder changes the directory for future turns without moving files or forking the chat. Dragging it back to Unsorted or deleting its folder returns it to the home directory.
+- Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat removes Codex history (and may remove spawned subagent chats) without another prompt. Right-click empty space in the session list and choose **New folder** to create a top-level folder immediately. Right-click a folder to create a **New chat** there or edit its **Working directory** in place. In **Working directory**, type an absolute path or a path starting with `~` to see matching folders. Right-click **Unsorted** to start a chat in your home directory. A folder’s working directory applies only to new chats. Editing that directory or moving an existing chat leaves the existing chat’s working directory unchanged.
 - Press **Shift** twice to open Search All. Search matches literal text in messages, saved notes, Context, and bookmark labels, ignoring case. Choose a result to preview it, then click **Go to source** to open it in the chat. Use **+** in the search field to list or import JSON sources containing a single object of string keys and string values. Both keys and values are searchable. Imported files and saved notes are searched in the current browser only.
 - Click a Markdown file reference such as `[main.ts](./src/main.ts:42)` to open it at that line in desktop VS Code. For a remote Canvas server, click **Settings → VS Code SSH host**, enter your VS Code Remote - SSH alias, and press Enter. Canvas remembers it in this browser for this Canvas URL. Clear it to open local files again.
 - Stream text, reasoning, built-in tool activity, output, errors, and cancellation through the Canvas transcript.

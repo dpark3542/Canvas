@@ -45,7 +45,7 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     const panel = page.locator('.hooks-popover');
     await expect(panel.getByText('Codex Hooks', { exact: true })).toBeVisible();
     await expect(panel.getByText('Canvas Hooks', { exact: true })).toHaveCount(0);
-    await expect(panel.getByRole('region', { name: 'Auto-shutdown hook' })).toHaveCount(0);
+    await expect(panel.getByRole('region', { name: 'Auto shutdown hook' })).toHaveCount(0);
     const row = panel.getByRole('region', { name: 'Stop hook' });
     await expect(row.getByText('Needs review · Skipped')).toBeVisible();
     await expect(row.getByText(project.command, { exact: true })).toBeVisible();
@@ -89,7 +89,7 @@ test('Canvas Hooks only appears when auto-shutdown is enabled, even without Code
     await page.goto(`${app.url}/#${app.token}`);
     const hooks = page.getByRole('button', { name: 'Hooks', exact: true });
     const settings = page.getByRole('button', { name: 'Settings', exact: true });
-    const toggle = page.getByRole('switch', { name: 'Auto-shutdown' });
+    const toggle = page.getByRole('switch', { name: 'Auto shutdown' });
     const panel = page.locator('.hooks-popover');
     await hooks.click();
     await expect(panel.getByText('Unavailable', { exact: true })).toBeVisible();
@@ -100,7 +100,7 @@ test('Canvas Hooks only appears when auto-shutdown is enabled, even without Code
     await expect(toggle).toBeChecked();
     await hooks.click();
     await expect(panel.getByText('Canvas Hooks', { exact: true })).toBeVisible();
-    const hook = panel.getByRole('region', { name: 'Auto-shutdown hook' });
+    const hook = panel.getByRole('region', { name: 'Auto shutdown hook' });
     const path = hook.getByRole('textbox', { name: 'Script path' });
     const save = hook.getByRole('button', { name: 'Save', exact: true });
     await expect(hook.getByText('Not configured', { exact: true })).toBeVisible();

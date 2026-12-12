@@ -65,7 +65,7 @@ export type NewChatSettings = { model?: Pick<Model, 'id' | 'provider'>; thinking
 export type NewChatModel = Model & { levels: ThinkingLevel[]; defaultThinkingLevel: ThinkingLevel };
 export type NewChatOptions = { models: NewChatModel[]; model?: NewChatModel; thinkingLevel: ThinkingLevel };
 export type SessionState = {
-  model?: Model; thinkingLevel: ThinkingLevel; isStreaming: boolean; isCompacting: boolean;
+  model?: Model; activeModel?: Model; nextModelSelected?: boolean; thinkingLevel: ThinkingLevel; isStreaming: boolean; isCompacting: boolean;
   steeringMode: 'all' | 'one-at-a-time'; followUpMode: 'all' | 'one-at-a-time';
   sessionFile?: string; sessionId: string; sessionName?: string; autoCompactionEnabled: boolean;
   messageCount: number; pendingMessageCount: number;

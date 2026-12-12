@@ -10,7 +10,7 @@ test('copy context reports failure and waits for a successful retry', async ({ p
     const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
     const contextText = 'Do not edit files.';
     await app.sessions.metadata.update(metadata => ({
-      ...metadata,
+      ...metadata, contextEnabled: true,
       sessionContexts: { ...metadata.sessionContexts, [id]: [{ id: 'clipboard-test', kind: 'guardrail', text: contextText, updated: 100 }] },
     }));
     await page.addInitScript(() => {

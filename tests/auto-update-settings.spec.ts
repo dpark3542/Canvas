@@ -12,9 +12,10 @@ test('supervised Canvas enables auto-update by default and changes it live from 
   try {
     await page.goto(`${app.url}/#${app.token}`);
     const gear = page.getByRole('button', { name: 'Settings', exact: true });
-    const toggle = page.getByRole('switch', { name: 'Auto-update', exact: true });
+    const toggle = page.getByRole('switch', { name: 'Auto update', exact: true });
     await gear.click();
     await expect(toggle).toBeChecked();
+    await expect(page.getByLabel('Canvas settings').locator(':scope > :last-child')).toHaveAccessibleName('Auto update');
     let navigations = 0;
     page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++; });
     await toggle.click();

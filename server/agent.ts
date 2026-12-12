@@ -12,7 +12,7 @@ import { folderAncestors, folderStartPrompts, orderedSessions, UNSORTED } from '
 import { CanvasBackground } from './background.ts';
 import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
-import { expandPath, folderDirectory, Sessions, validatePreferences, workingDirectory } from './sessions.ts';
+import { expandPath, Sessions, validatePreferences, workingDirectory } from './sessions.ts';
 import type { CodexNotification, CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
 import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
@@ -31,6 +31,7 @@ type QueuedSubmission = Native & { id: string; input: unknown[]; clientUserMessa
 
 type ReasoningStream = Map<number, string>;
 type LocalAssistant = { message: Assistant; sealed?: boolean; blocks: Map<string, number>; textBlocks: Map<string, number>; thinkingBlocks: Map<string, number>; reasoning: Map<string, ReasoningStream> };
+type NextTurnSettings = { model?: Model; effort?: ThinkingLevel };
 type LocalUser = { message: UserMessage; displayed: boolean; queuedContext?: boolean };
 type Run = {
   key: string;
@@ -167,6 +168,7 @@ export class Agent {
   private deleting?: string;
   private holdingTranscript = false;
   private readonly submitting = new WeakSet<Run>();
+  private readonly nextTurnSettings = new Map<string, NextTurnSettings>();
   private readonly sessions: Sessions;
   private readonly publish: (event: string, value: unknown) => void;
   private readonly codex: CodexRpc;
@@ -454,7 +456,17 @@ export class Agent {
     return [...new Set([...levels, effort])];
   }
   private levelsFor(run: Run): ThinkingLevel[] {
-    return this.availableLevels(run.modelId ? this.nativeModel({ id: run.modelId, provider: run.provider }) : undefined, run.effort);
+    const next = this.nextTurnSettings.get(run.key);
+    const model = next?.model ?? (run.modelId ? { id: run.modelId, provider: run.provider } : undefined);
+    return this.availableLevels(model ? this.nativeModel(model) : undefined, next?.effort ?? run.effort);
+  }
+  private shouldStageSettings(run: Run) {
+    return run.view.transcript.busy || run.activeTurns.size > 0 || run.awaitingQueuedTurn || run.queued.length > 0 ||
+      this.submitting.has(run) || this.nextTurnSettings.has(run.key);
+  }
+  private stageSettings(run: Run, changes: NextTurnSettings) {
+    this.nextTurnSettings.set(run.key, { ...this.nextTurnSettings.get(run.key), ...changes });
+    this.refreshState(run);
   }
   async newChatOptions(cwd = this.sessions.homeDirectory): Promise<NewChatOptions> {
     const [catalog, response] = await Promise.all([
@@ -481,9 +493,12 @@ export class Agent {
     return { models, model, thinkingLevel };
   }
   private stateForBrowser(run: Run): SessionState {
+    const next = this.nextTurnSettings.get(run.key), nativeModel = this.modelFor(run);
+    const model = next?.model ?? nativeModel;
     return {
-      ...(this.modelFor(run) ? { model: this.modelFor(run) } : {}),
-      thinkingLevel: run.effort,
+      ...(model ? { model } : {}),
+      ...(next?.model ? { activeModel: nativeModel, nextModelSelected: true } : {}),
+      thinkingLevel: next?.effort ?? run.effort,
       isStreaming: run.view.transcript.busy,
       isCompacting: run.view.transcript.activity === 'Compacting context',
       steeringMode: 'one-at-a-time', followUpMode: 'one-at-a-time',
@@ -831,15 +846,6 @@ export class Agent {
     this.publish('metadata', next);
   }
 
-  private rememberRunDirectory(run: Run, cwd: string) {
-    run.thread = { ...run.thread, cwd };
-    run.cwd = run.view.cwd = cwd;
-    if (run === this.active) {
-      this.view.cwd = cwd;
-      this.publish('workspace', { sessionId: run.key, cwd });
-    }
-  }
-
   async savePreferences(input: unknown) {
     const next: Preferences = validatePreferences(input);
     const store = this.sessions.metadata;
@@ -860,44 +866,15 @@ export class Agent {
     if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
     if (!folderChanged && !membershipChanged) return save();
     this.changing = true;
-    const moved: { run: Run; cwd: string }[] = [];
-    const changes: typeof moved = [];
     try {
-      const resolved = new Map<string, string>();
-      const directory = async (value: string) => {
-        let cwd = resolved.get(value);
-        if (!cwd) { cwd = await workingDirectory(value, this.sessions.homeDirectory); resolved.set(value, cwd); }
-        return cwd;
-      };
       for (const folder of next.groups) {
-        if (folder.cwd && folder.cwd !== oldFolders.get(folder.id)) folder.cwd = await directory(folder.cwd);
-      }
-      // Check destinations even for cold chats, without loading their history.
-      for (const [key, folder] of Object.entries(next.sessionGroups)) {
-        if (previous.sessionGroups[key] !== folder) await directory(folderDirectory(next, key, this.sessions.homeDirectory)!);
-      }
-      for (const run of this.runs.values()) {
-        const oldDirectory = folderDirectory(previous, run.key, this.sessions.homeDirectory);
-        const desired = folderDirectory(next, run.key, this.sessions.homeDirectory);
-        if (!desired || desired === oldDirectory) continue;
-        const cwd = await directory(desired);
-        if (cwd === run.cwd) continue;
-        if (run.hydrating || run.view.transcript.busy || run.activeTurnId || run.activeTurns.size ||
-            run.queued.length || run.awaitingQueuedTurn || run.restoring.size || this.submitting.has(run) ||
-            run.view.goal?.status === 'active') throw new Conflict('Finish the current turn, clear queued prompts, and pause the goal before changing this chat’s working directory.');
-        changes.push({ run, cwd });
-      }
-      for (const { run, cwd } of changes) {
-        await this.codex.request('thread/settings/update', { threadId: run.thread.id, cwd });
-        moved.push({ run, cwd: run.cwd });
+        if (folder.cwd && folder.cwd !== oldFolders.get(folder.id)) {
+          folder.cwd = await workingDirectory(folder.cwd, this.sessions.homeDirectory);
+        }
       }
       const result = await save();
-      for (const { run, cwd } of changes) this.rememberRunDirectory(run, cwd);
       this.publish('sessions-changed', null);
       return result;
-    } catch (error) {
-      await Promise.allSettled(moved.map(({ run, cwd }) => this.codex.request('thread/settings/update', { threadId: run.thread.id, cwd })));
-      throw error;
     } finally { this.changing = false; this.queuePreloads(); }
   }
 
@@ -914,8 +891,6 @@ export class Agent {
         const warm = this.preloads.get(target.path);
         const warming = warm && this.samePreload(warm.item, target) ? warm.reading : undefined;
         if (!existing && preview) this.publish('session-preview', preview);
-        const bound = folderDirectory(this.sessions.metadata.get(), target.path, this.sessions.homeDirectory);
-        const cwd = await workingDirectory(bound ?? target.cwd);
         // Keep the old session usable until the destination is authoritative.
         // A failed or stale warm preview never becomes the active session.
         let next = existing;
@@ -930,7 +905,7 @@ export class Agent {
           if (!preview && first) void first.then(value => this.showOpeningPreview(opening, value?.preview)).catch(() => {});
           try {
             const resume = (excludeTurns: boolean) => this.codex.request<{ thread?: unknown }>('thread/resume', {
-              threadId: target.id, ...(bound ? { cwd } : {}), ...(excludeTurns ? { excludeTurns: true } : {}),
+              threadId: target.id, ...(excludeTurns ? { excludeTurns: true } : {}),
             });
             let response = await resume(canPage);
             let thread = nativeThread(response.thread);
@@ -952,13 +927,8 @@ export class Agent {
                 if (thread.id !== target.id) throw new Error('Codex returned the wrong conversation.');
               }
             }
+            const cwd = await workingDirectory(thread.cwd);
             next = await this.makeRun(thread, cwd, record(response) ?? {}, target.path, true, page);
-            // Some app-server builds return the historical rollout cwd even
-            // after resume. Retarget the loaded default environment explicitly.
-            if (bound && cwd !== thread.cwd && !next.view.transcript.busy && !next.queued.length && next.view.goal?.status !== 'active') {
-              try { await this.codex.request('thread/settings/update', { threadId: thread.id, cwd }); }
-              catch (error) { await this.disposeRun(next); throw error; }
-            }
           } finally { this.openingNative = undefined; }
         }
         if (this.active?.view.transcript.busy) this.detachRunning();
@@ -1111,8 +1081,20 @@ export class Agent {
           this.showLocalUser(run, clientUserMessageId, run.activeTurnId);
           return { disposition: 'steered' };
         }
-        const response = await this.codex.request<{ turn?: unknown }>('turn/start', { threadId: run.thread.id, input: value.input, clientUserMessageId, ...(folderDirectory(this.sessions.metadata.get(), run.key, this.sessions.homeDirectory) ? { cwd: run.cwd } : {}) });
+        const next = run.queued.length ? undefined : this.nextTurnSettings.get(run.key);
+        const response = await this.codex.request<{ turn?: unknown }>('turn/start', {
+          threadId: run.thread.id, input: value.input, clientUserMessageId,
+          ...(next?.model ? { model: next.model.id } : {}), ...(next?.effort ? { effort: next.effort } : {}),
+        });
         const turn = nativeTurn(response.turn);
+        if (next) {
+          if (next.model) { run.modelId = next.model.id; run.provider = next.model.provider; }
+          if (next.effort) run.effort = next.effort;
+          // Another client may have chosen settings for a later turn while
+          // this admission was in flight. Only consume the admitted selection.
+          if (this.nextTurnSettings.get(run.key) === next) this.nextTurnSettings.delete(run.key);
+          this.refreshState(run);
+        }
         run.hasStarted = true;
         if (turn) { run.activeTurnId = turn.id; run.activeTurns.add(turn.id); }
         if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
@@ -1234,8 +1216,9 @@ export class Agent {
     const run = this.active;
     if (!run || run.disposed) throw new Conflict('Codex is not running. Resume or create a conversation.');
     if (run.key !== sessionId) throw new Conflict('The active conversation changed in another tab. Please try again.');
-    if (command.type === 'prompt' && command.images?.length && this.modelFor(run)?.input && !this.modelFor(run)!.input!.includes('image')) throw new Conflict('This model does not accept images. Choose an image-capable model first.');
     if (command.type === 'prompt') {
+      const model = (!run.view.transcript.busy && !run.queued.length && this.nextTurnSettings.get(run.key)?.model) || this.modelFor(run);
+      if (command.images?.length && model?.input && !model.input.includes('image')) throw new Conflict('This model does not accept images. Choose an image-capable model first.');
       if (this.submitting.has(run)) throw new Conflict('A prompt is already being submitted.');
       const result = await this.submit(run, command);
       if (result.disposition !== 'followUp') this.recordContexts(run, splitAnnotatedPrompt(command.message).message);
@@ -1261,12 +1244,22 @@ export class Agent {
       case 'set_model': {
         const model = (await this.modelSnapshot()).find(value => value.provider === command.provider && value.id === command.modelId) ?? (await this.modelSnapshot()).find(value => value.id === command.modelId);
         if (!model) throw new Error(`Model not found: ${command.provider}/${command.modelId}`);
+        if (run.disposed || this.active !== run) throw new Conflict('The active conversation changed. Try again.');
+        if (this.shouldStageSettings(run)) {
+          const native = this.nativeModel(model);
+          const fallback = asThinking(native?.defaultReasoningEffort, run.effort);
+          const previous = this.nextTurnSettings.get(run.key)?.effort ?? run.effort;
+          const effort = this.availableLevels(native, fallback).includes(previous) ? previous : fallback;
+          this.stageSettings(run, { model, effort });
+          return model;
+        }
         await this.codex.request('thread/settings/update', { threadId: run.thread.id, model: model.id });
         run.modelId = model.id; run.provider = model.provider;
         this.refreshState(run);
         return model;
       }
       case 'set_thinking_level':
+        if (this.shouldStageSettings(run)) { this.stageSettings(run, { effort: command.level }); return; }
         await this.codex.request('thread/settings/update', { threadId: run.thread.id, effort: command.level });
         run.effort = command.level;
         this.dispatch(run, { type: 'thinking_level_changed', level: command.level });
@@ -1555,6 +1548,7 @@ export class Agent {
         folderPromptSessions: (value.folderPromptSessions ?? []).filter(thread => !versions.has(thread)),
         ...(value.sessionOrder ? { sessionOrder: value.sessionOrder.filter(entry => entry !== path) } : {}),
       })).catch(() => { /* Native deletion has already succeeded. */ });
+      this.nextTurnSettings.delete(path);
       this.sessions.forget(path);
       this.publish('sessions-changed', null);
     } finally {
@@ -1951,6 +1945,7 @@ export class Agent {
     this.stopPreloadWatch();
     this.preloads.clear();
     this.previousPreviews.clear();
+    this.nextTurnSettings.clear();
     this.usage.stop();
     for (const job of this.contextJobs.values()) job.controller.abort();
     this.contextJobs.clear();
