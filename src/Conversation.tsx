@@ -17,6 +17,7 @@ import { assistantStatus, conversationTurns, messageKey, rendersToolResult, work
 import { Icon } from './Icon.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
+import { Tikz } from './Tikz.tsx';
 
 const mermaidConfig = {
   securityLevel: 'strict' as const, startOnLoad: false, theme: 'base' as const,
@@ -29,7 +30,7 @@ const mermaidConfig = {
   },
 };
 const textPlugins = { code, math: createMathPlugin({ singleDollarTextMath: true }) };
-const plugins = { ...textPlugins, mermaid: createMermaidPlugin({ config: mermaidConfig }) };
+const plugins = { ...textPlugins, mermaid: createMermaidPlugin({ config: mermaidConfig }), renderers: [{ language: 'tikz', component: Tikz }] };
 const mermaidOptions = { config: mermaidConfig };
 const markdownControls = { code: false, table: false, image: false, mermaid: { copy: false, download: false, fullscreen: false, panZoom: true } } as const;
 export type BookmarkControl = { source: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
@@ -94,8 +95,9 @@ function normalizeMathDelimiters(value: string) {
   return result + normalizeMathSegment(plain);
 }
 const bookmarkNames: Record<Bookmark['kind'], string> = { code: 'code block', diagram: 'diagram', image: 'image', table: 'table' };
-const bookmarkBlocks = '[data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"], .embedded-image-block';
+const bookmarkBlocks = '[data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"], .embedded-image-block, .tikz-diagram';
 function bookmarkKind(block: HTMLElement): Bookmark['kind'] {
+  if (block.classList.contains('tikz-diagram')) return 'diagram';
   switch (block.dataset.streamdown) {
     case 'code-block': return 'code';
     case 'mermaid-block': return 'diagram';
@@ -104,7 +106,7 @@ function bookmarkKind(block: HTMLElement): Bookmark['kind'] {
   }
 }
 function bookmarkLabel(node: HTMLElement, kind: Bookmark['kind']) {
-  if (kind === 'diagram') return 'Diagram';
+  if (kind === 'diagram') return node.classList.contains('tikz-diagram') ? 'TikZ diagram' : 'Diagram';
   if (kind === 'image') return node.dataset.imageLabel?.trim().slice(0, 90) || 'Image';
   if (kind === 'table') {
     const headers = [...node.querySelectorAll('thead th')].slice(0, 3).map(cell => cell.textContent?.trim()).filter(Boolean).join(' / ');

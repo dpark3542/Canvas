@@ -36,7 +36,7 @@ test('Mermaid shares the code-block frame and supports wheel zoom, drag and rese
     await expect(diagram.getByRole('button', { name: 'Bookmark diagram' })).toBeVisible();
     const viewport = diagram.getByRole('application');
     const transform = () => viewport.evaluate((el: HTMLElement) => el.style.transform);
-    await expect.poll(transform).toMatch(/^translate\(0px, 0px\) scale\(/);
+    await expect.poll(transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(/);
     const fitted = await transform();
     await chart.hover();
     await page.mouse.wheel(0, -250);

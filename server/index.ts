@@ -19,6 +19,7 @@ import { listHooks, setHookState } from './hooks.ts';
 import { searchAll, previewSearchMessage } from './search.ts';
 import { suggestDirectories } from './directory-suggestions.ts';
 import { NOTE_LIMIT } from '../note-format.ts';
+import { isTikzPicture, renderTikz, tikzSourceLimit } from './tikz.ts';
 // @ts-expect-error Shared with the unbundled JavaScript launcher.
 import { readShutdownHook, writeShutdownHook } from '../scripts/shutdown-hook.mjs';
 
@@ -315,6 +316,19 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           return;
         }
         if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });
+        if (path === '/api/tikz') {
+          const { source } = await body(req, tikzSourceLimit * 6 + 100);
+          if (!isTikzPicture(source)) return json(res, 400, { error: 'Expected one tikzpicture (up to 16 KiB).' });
+          const controller = new AbortController();
+          const abort = () => controller.abort();
+          res.once('close', abort);
+          if (res.destroyed) abort();
+          try {
+            const image = await renderTikz(source, controller.signal);
+            if (res.destroyed) return;
+            return image ? json(res, 200, { image }) : json(res, 422, { error: 'Couldn’t render TikZ.' });
+          } finally { res.off('close', abort); }
+        }
         // History pagination is read-only. All other authenticated POSTs own an
         // admission slot before their bodies are read, so an in-flight request
         // cannot resume on the far side of a successful drain lock.
