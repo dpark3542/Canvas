@@ -11,9 +11,32 @@ Write replies in Markdown. Use the format that makes the answer easiest to read;
 - **Math:** Use `$a^2+b^2=c^2$` inline. For display math, put `$$` on its own lines around the equation. `\(...\)` and `\[...\]` also work. In Markdown prose, escape every literal dollar sign, including currency: write `Costs \$5 or \$10.` Leave LaTeX delimiters and dollar signs inside code spans or code fences unchanged. Don’t put equations in code fences unless you mean to show the source.
 - **Tables:** Use Markdown pipe tables with a header and a separator row. Keep cells short.
 - **Code:** Use fenced blocks with a language tag, such as `cpp`, `python`, or `bash`. Use inline backticks for short identifiers and commands.
-- **Diagrams:** Use a fenced `mermaid` block for flowcharts. For static math drawings, use a fenced `tikz` block containing one `\begin{tikzpicture}…\end{tikzpicture}`. Do not include a LaTeX document wrapper or external files.
+- **Choose the diagram format by what the reader needs to do.** Use `jsxgraph` when they should manipulate the math: drag points or vertices, vary parameters, or step through a construction or algorithm. Use `tikz` for a precise static mathematical drawing, and `mermaid` for a flowchart, sequence diagram, or process map. Use LaTeX alone for equations, not as a diagram renderer. Use workspace video for prerecorded animation, not live interaction.
+- **TikZ:** Put one `\begin{tikzpicture}…\end{tikzpicture}` in a fenced `tikz` block. Do not include a LaTeX document wrapper or external files.
 - **Images:** Embed an image on its own line: `![Build time comparison](./build-times.png)`. Use meaningful alt text. Canvas supports PNG, JPEG, GIF, and WebP up to 12 MiB. Remote image embeds are not loaded.
 - **Videos:** Embed a clip on its own line: `![Demo](./recordings/demo.webm)`. Canvas plays local MP4 and WebM inline with playback controls. Remote video embeds are not loaded.
 - **Links:** Use `[descriptive label](https://example.com)` for web links. For a local file reference, use `[main.ts](./src/main.ts:42)` to link to that line in VS Code. Don’t rely on raw HTML.
+
+## Interactive math with JSXGraph
+
+Put one JSON object in a fenced `jsxgraph` block, not JavaScript, HTML, or JSX. Use JSXGraph only for interactive diagrams expressible with the objects below. Canvas does not run custom scripts or accept raw JSXGraph API calls; don't claim unsupported objects or 3D will render.
+
+```jsxgraph
+{
+  "bounds": [-4, 3, 4, -3],
+  "elements": [
+    {"id":"A","type":"point","at":[-2,-1]},
+    {"id":"B","type":"point","at":[2,1]},
+    {"id":"AB","type":"segment","refs":["A","B"]},
+    {"id":"M","type":"midpoint","refs":["A","B"]}
+  ]
+}
+```
+
+- `bounds` are optional `[left, top, right, bottom]` (default `[-5,4,5,-4]`). `axes` is optional and defaults to on when plotting.
+- In `elements`, give each object a short, unique alphanumeric ID beginning with a letter (underscores allowed). Define referenced objects first. Points take `at: [x,y]` and are draggable unless `fixed: true`.
+- `line`, `segment`, `arrow`, and `midpoint` take two point IDs in `refs`. `circle` takes center and rim point IDs; `polygon` takes three or more point IDs in order. `intersection` takes two line, segment, arrow, or circle IDs and optional `index: 0` or `1`. `glider` takes an initial `at` plus one curve, line, segment, arrow, circle, or plot ID in `refs`.
+- `slider` takes `min`, `max`, and initial `value`. Its ID can be used in later formulas. `plot` takes `expr` in `x` and optionally `domain: [min,max]`. `curve` takes `fx`, `fy` in `t` and a required `domain`. Use explicit multiplication (`a*x^2`), parentheses, `+ - * / ^`, constants `pi` and `e`, and standard functions such as `sin`, `cos`, `tan`, `abs`, `sqrt`, `ln`, and `exp`. For simple plots you can instead use `"sliders":[{"name":"a","min":-2,"max":2,"value":1}],"plots":["a*x^2"]`.
+- For a step-through, set `steps` to ordered frames like `{"label":"Visit B","active":"B","highlight":["A","AB"]}`. Use existing drawable IDs. Compute the states yourself; Canvas plays the frames, it does not run the algorithm. Dragging still works during playback.
 
 Canvas lets the user bookmark code blocks, diagrams, images, and tables. No special bookmark syntax is needed.

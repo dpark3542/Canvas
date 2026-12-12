@@ -33,6 +33,7 @@ test('sends the exact bundled guide silently before the first real prompt, once 
   assert.equal(item.role, 'developer');
   assert(item.content[0].text.endsWith(guide));
   assert.match(guide, /MP4 and WebM/);
+  assert.match(guide, /jsxgraph.*when they should manipulate the math/);
   assert(!JSON.stringify(app.agent.view.transcript.messages).includes('Canvas output capabilities'));
   await send(first, 'Again.');
   await app.close();
