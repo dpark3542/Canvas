@@ -1,33 +1,12 @@
-# Long-run progress prototype
+# Long-run progress
 
-Canvas shows structured Codex plan updates after 90 seconds. The first checklist
-can have just one step remaining. It updates in the Working row and folds
-into Worked when that activity ends. It is retained in the live transcript;
-Codex history does not return these notifications when loading a thread from disk.
+No hook or setup is required. Canvas only displays a structured Codex checklist
+after 90 seconds. At the first tool completion after that point, Canvas can
+ask for an update in the active thread if no plan is available. It never sends a
+chat message or starts another turn. A long command still running at 90
+seconds does not have to stop to report progress. If Codex does not send a
+checklist, Canvas keeps showing the normal live activity.
 
-To request a checklist after 90 seconds, add a Codex `PostToolUse` hook.
-Use Node 22.19+ and the absolute path to the checkout’s hook script. Merge this
-into the existing Codex hooks JSON, using your actual path:
-
-```json
-{
-  "hooks": {
-    "PostToolUse": [
-      {
-        "hooks": [
-          {
-            "type": "command",
-            "command": "node \"/absolute/path/to/Canvas/scripts/progress-hook.mjs\""
-          }
-        ]
-      }
-    ]
-  }
-}
-```
-
-Review and trust the exact hook in **Hooks → Codex Hooks**. Canvas does not
-install or trust it automatically. Outside Canvas, the hook does nothing. It
-adds context to the agent at the first tool completion after the threshold, not
-during a running command or as a new turn. The prompt clock is per native turn.
-Remove or disable the hook in Codex to stop prompting for checklists.
+The checklist updates under the current tool or reasoning summary in Working
+and folds into Worked when the run ends. It is retained in the live transcript;
+Codex history does not return these notifications when loading from disk.

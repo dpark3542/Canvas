@@ -45,7 +45,6 @@ export class CodexAppServer implements CodexRpc {
   private readonly cwd: string;
   private readonly command: string;
   private readonly args: string[];
-  private readonly env?: NodeJS.ProcessEnv;
   private child?: ChildProcessWithoutNullStreams;
   private startPromise?: Promise<void>;
   private readonly pending = new Map<number, Pending>();
@@ -57,11 +56,10 @@ export class CodexAppServer implements CodexRpc {
   private ready = false;
   private closing = false;
 
-  constructor(options: { cwd: string; command?: string; args?: string[]; env?: NodeJS.ProcessEnv }) {
+  constructor(options: { cwd: string; command?: string; args?: string[] }) {
     this.cwd = options.cwd;
     this.command = options.command ?? 'codex';
     this.args = options.args ?? ['app-server', '--stdio'];
-    this.env = options.env;
   }
 
   onNotification(listener: CodexNotificationListener) {
@@ -93,7 +91,6 @@ export class CodexAppServer implements CodexRpc {
     try {
       child = spawn(this.command, this.args, {
         cwd: this.cwd,
-        env: this.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         windowsHide: true,
       });

@@ -46,7 +46,6 @@ test('usage service reads quotas only when a Codex auth file is present', async 
   const updates: Array<UsageReadout | undefined> = [];
   const service = new CodexUsageService(codex, lines => updates.push(lines), root);
   t.after(() => service.stop());
-  service.setActive(true);
   assert.equal(service.current(), undefined);
   assert.equal(codex.requests.length, 0);
   assert.equal(updates.length, 0);
@@ -90,5 +89,34 @@ test('usage checks .codex in the platform home when CODEX_HOME is unset', async 
   assert.equal(service.current(), undefined);
   await mkdir(join(root, '.codex'));
   await writeFile(join(root, '.codex', 'auth.json'), '');
-  assert.deepEqual(service.current(), { status: 'Open a session to load usage.' });
+  assert.deepEqual(service.current(), { status: 'Loading usage…' });
+});
+
+test('usage fetches at startup and every five minutes, then stops polling when closed', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'canvas-startup-usage-'));
+  const previous = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = root;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = previous;
+    await rm(root, { recursive: true, force: true });
+  });
+  await writeFile(join(root, 'auth.json'), 'fixture, never read by Canvas');
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const codex = new FakeCodex();
+  await codex.start();
+  const service = new CodexUsageService(codex, () => {}, root);
+  t.after(() => service.stop());
+  const reads = () => codex.requests.filter(({ method }) => method === 'account/rateLimits/read').length;
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reads(), 1);
+  assert.equal(service.current()?.rows?.[0].value, '12.5%');
+  t.mock.timers.tick(299_999);
+  assert.equal(reads(), 1);
+  t.mock.timers.tick(1);
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(reads(), 2);
+  service.stop();
+  t.mock.timers.tick(600_000);
+  assert.equal(reads(), 2);
 });

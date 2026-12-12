@@ -1,4 +1,4 @@
-import type { Folder } from './shared.ts';
+import type { Folder, Metadata } from './shared.ts';
 
 export const UNSORTED = 'canvas.unsorted';
 export function unsortedFolder(collapsed = false): Folder { return { id: UNSORTED, name: 'Unsorted', collapsed }; }
@@ -11,6 +11,18 @@ export function folderAncestors(groups: Folder[], id: string): string[] {
   }
   return ancestors;
 }
+export const folderPromptLimit = 4_000;
+
+export function folderStartPrompts(metadata: Pick<Metadata, 'groups' | 'sessionGroups' | 'folderPrompts'>, sessionKey: string) {
+  const id = Object.hasOwn(metadata.sessionGroups, sessionKey) ? metadata.sessionGroups[sessionKey] : UNSORTED;
+  const prompts = metadata.folderPrompts;
+  if (!prompts) return [];
+  return [...folderAncestors(metadata.groups, id).reverse(), id].flatMap(folderId => {
+    const folder = metadata.groups.find(candidate => candidate.id === folderId);
+    return folder && Object.hasOwn(prompts, folderId) && prompts[folderId] ? [{ folder: folder.name, prompt: prompts[folderId] }] : [];
+  });
+}
+
 export function orderedFolders(groups: Folder[], parentId?: string): Folder[] {
   return folderChildren(groups, parentId).flatMap(f => [f, ...orderedFolders(groups, f.id)]);
 }

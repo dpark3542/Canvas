@@ -23,13 +23,13 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' };
 type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
-export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, saveShutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, saveShutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
   metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; shutdownHook?: string; saveShutdownHook?: (path: string) => Promise<void>; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: UsageReadout;
   onNew: (folderId: string) => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
-  onNewFolder: () => void; onRenameFolder: (folder: Folder) => void; onChangeFolderDirectory: (folder: Folder, cwd: string) => Promise<unknown>; onSave: (value: Preferences) => void; onClose: () => void;
+  onNewFolder: () => void; onRenameFolder: (folder: Folder) => void; onEditFolderPrompt: (folder: Folder) => void; onChangeFolderDirectory: (folder: Folder, cwd: string) => Promise<unknown>; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
   const contextEnabled = metadata.contextEnabled === true;
@@ -283,6 +283,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
           <button onClick={() => { closeRowMenu(true); onRenameFolder(menuFolder); }}><Icon name="edit" size={16} />Rename</button>
           {menuFolder.id !== UNSORTED && <InlinePreference key={menuFolder.id} label="Working directory" icon={<Icon name="folder" size={16} />} value={menuFolder.cwd ?? homeDirectory}
             maxLength={4096} suggest={loadDirectorySuggestions} save={cwd => onChangeFolderDirectory(menuFolder, cwd)} disabled={pending} validate={cwd => cwd ? undefined : 'Enter a working directory.'} />}
+          <button disabled={pending} onClick={() => { closeRowMenu(true); onEditFolderPrompt(menuFolder); }}><Icon name="file" size={16} />Session start prompt</button>
           {menuFolder.id !== UNSORTED && <button disabled={pending} onClick={() => { closeRowMenu(); onDeleteFolder(menuFolder); }}><Icon name="trash" size={16} />Delete folder</button>}
         </>}
       </div>}

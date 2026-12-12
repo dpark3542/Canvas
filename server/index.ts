@@ -1,8 +1,7 @@
-import { tmpdir } from 'node:os';
 import { eligibleContext } from '../contexts.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import { readFile, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { CanvasCommand, NewChatSettings } from '../shared.ts';
@@ -10,7 +9,7 @@ import { UNSORTED } from '../folders.ts';
 import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict } from './agent.ts';
 import { CodexAppServer, type CodexRpc } from './codex.ts';
-import { expandPath, MetadataStore, Sessions, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts, workingDirectory } from './sessions.ts';
+import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts, workingDirectory } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
 import { workspaceImage } from './images.ts';
 import { openWorkspaceVideo, videoRange } from './videos.ts';
@@ -122,8 +121,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const dataDir = options.dataDir ? expandPath(options.dataDir, cwd) : resolve(cwd, '.canvas');
   const metadata = new MetadataStore(resolve(dataDir, 'ui.json'));
   await metadata.load();
-  const checkpoints = options.codex ? undefined : await mkdtemp(resolve(tmpdir(), 'canvas-progress-'));
-  const codex = options.codex ?? new CodexAppServer({ cwd, command: options.codexCommand, env: { ...process.env, CANVAS_PROGRESS_CHECKPOINTS: checkpoints } });
+  const codex = options.codex ?? new CodexAppServer({ cwd, command: options.codexCommand });
   const sessions = new Sessions(cwd, metadata, codex, options.homeDirectory);
   const clients = new Set<ServerResponse>();
   const noteRequests = new Set<AbortController>();
@@ -141,12 +139,8 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       else res.write(record);
     }
   };
-  const agent = new Agent(sessions, codex, publish, { attachmentsDir: resolve(dataDir, 'attachments'), checkpoints });
-  try { await codex.start(); }
-  catch (error) {
-    if (checkpoints) await rm(checkpoints, { force: true, recursive: true }).catch(() => {});
-    throw error;
-  }
+  const agent = new Agent(sessions, codex, publish, { attachmentsDir: resolve(dataDir, 'attachments') });
+  await codex.start();
   sessions.watch(items => publish('sessions', items));
   sessions.discoverInBackground();
   const token = supervisor?.launchToken ?? randomBytes(32).toString('hex');
@@ -404,6 +398,17 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             publish('metadata', next);
             return json(res, 200, { width });
           }
+          case '/api/folder-prompt': {
+            const id = text(input.folderId, 'folder id'), prompt = validateFolderPrompt(input.prompt);
+            const next = await metadata.update(current => {
+              if (!current.groups.some(folder => folder.id === id)) throw new Conflict('This folder no longer exists.');
+              const prompts = { ...current.folderPrompts, [id]: prompt };
+              if (!prompt) delete prompts[id];
+              return { ...current, folderPrompts: prompts };
+            });
+            publish('metadata', next);
+            return json(res, 200, next);
+          }
           case '/api/folder-directory': {
             const id = text(input.folderId, 'folder id'), cwd = text(input.cwd, 'working directory');
             const current = metadata.get();
@@ -507,7 +512,6 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       server.closeAllConnections();
       await agent.stop();
       await codex.close();
-      if (checkpoints) await rm(checkpoints, { force: true, recursive: true });
       await metadata.flush();
       await vite?.close();
       await closed;

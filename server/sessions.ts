@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionItem } from '../shared.ts';
-import { UNSORTED, unsortedFolder } from '../folders.ts';
+import { folderPromptLimit, UNSORTED, unsortedFolder } from '../folders.ts';
 import type { CodexRpc } from './codex.ts';
 
 function isHomeRelative(path: string) {
@@ -147,6 +147,22 @@ function validateSessionVersions(value: unknown): Record<string, string[]> {
   }));
 }
 
+export function validateFolderPrompt(value: unknown) {
+  if (typeof value !== 'string' || value.length > folderPromptLimit) throw new Error('Invalid session start prompt.');
+  return value.trim();
+}
+
+function validateFolderPrompts(value: unknown, groups: Folder[]): Record<string, string> {
+  if (value === undefined) return {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid folder start prompts.');
+  const ids = new Set(groups.map(folder => folder.id));
+  return Object.fromEntries(Object.entries(value).flatMap(([id, input]) => {
+    if (!ids.has(id)) return [];
+    const prompt = validateFolderPrompt(input);
+    return prompt ? [[id, prompt]] : [];
+  }));
+}
+
 function validateSessionIds(value: unknown, label: string): string[] {
   if (value === undefined) return [];
   if (!Array.isArray(value) || value.some(id => typeof id !== 'string' || !id || id.length > 256)) throw new Error(`Invalid ${label}.`);
@@ -168,9 +184,11 @@ export class MetadataStore {
           (stored.lastSession !== undefined && typeof stored.lastSession !== 'string')) throw new Error('Unsupported UI metadata.');
       const activity = stored.sessionActivity ?? {};
       if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(value => !value || !Number.isSafeInteger(value.completed) || !Number.isSafeInteger(value.read) || value.read < 0 || value.completed < 0)) throw new Error('Invalid session activity.');
-      this.value = { ...validatePreferences(stored), version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
+      const preferences = validatePreferences(stored);
+      this.value = { ...preferences, version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
         sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
         outputGuideSessions: validateSessionIds(stored.outputGuideSessions, 'output guide delivery records'),
+        folderPrompts: validateFolderPrompts(stored.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(stored.folderPromptSessions, 'folder prompt delivery records'),
         ...(stored.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(stored.rightPaneWidth) }) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
@@ -181,9 +199,11 @@ export class MetadataStore {
   update(change: (value: Metadata) => Metadata): Promise<Metadata> {
     const operation = this.writes.then(async () => {
       const changed = change(this.get());
-      const next = { ...changed, ...validatePreferences(changed),
+      const preferences = validatePreferences(changed);
+      const next = { ...changed, ...preferences,
         sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
         outputGuideSessions: validateSessionIds(changed.outputGuideSessions, 'output guide delivery records'),
+        folderPrompts: validateFolderPrompts(changed.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(changed.folderPromptSessions, 'folder prompt delivery records'),
         ...(changed.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(changed.rightPaneWidth) }) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;

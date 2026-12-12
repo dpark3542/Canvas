@@ -5,7 +5,7 @@ import type { UsageReadout, UsageRow } from '../shared.ts';
 import type { CodexNotification, CodexRpc } from './codex.ts';
 
 const authCheckInterval = 2_000;
-const noSession = { status: 'Open a session to load usage.' };
+const loading = { status: 'Loading usage…' };
 const refreshInterval = 5 * 60_000;
 type Window = { used: number; resetAt?: number };
 
@@ -65,10 +65,9 @@ function hasCodexAuthFile(path: string): boolean {
 
 /** Canvas-owned, best-effort subscription-usage display backed by Codex app-server auth. */
 export class CodexUsageService {
-  private timer?: ReturnType<typeof setInterval>;
+  private readonly timer: ReturnType<typeof setInterval>;
   private readonly authTimer: ReturnType<typeof setInterval>;
   private request?: Promise<void>;
-  private active = false;
   private stopped = false;
   private lastReading?: UsageReadout;
   private readout?: UsageReadout;
@@ -84,27 +83,20 @@ export class CodexUsageService {
     this.publish = publish;
     this.authPath = resolve(cwd, process.env.CODEX_HOME || resolve(homedir(), '.codex'), 'auth.json');
     this.authPresent = hasCodexAuthFile(this.authPath);
-    if (this.authPresent) this.readout = noSession;
+    if (this.authPresent) this.readout = loading;
     this.unsubscribe = codex.onNotification(notification => this.notification(notification));
     this.authTimer = setInterval(() => {
       const wasPresent = this.authPresent;
       if (this.syncAuth() && !wasPresent) void this.refresh();
     }, authCheckInterval);
     this.authTimer.unref();
-  }
-
-  current(): UsageReadout | undefined {
-    return hasCodexAuthFile(this.authPath) ? this.readout ?? noSession : undefined;
-  }
-
-  setActive(active: boolean) {
-    this.active = active;
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
-    if (!active || this.stopped) return;
     this.timer = setInterval(() => { void this.refresh(); }, refreshInterval);
     this.timer.unref();
     void this.refresh();
+  }
+
+  current(): UsageReadout | undefined {
+    return hasCodexAuthFile(this.authPath) ? this.readout ?? loading : undefined;
   }
 
   private update(readout?: UsageReadout) {
@@ -119,7 +111,7 @@ export class CodexUsageService {
       this.authPresent = present;
       this.authGeneration++;
       this.lastReading = undefined;
-      this.update(present ? noSession : undefined);
+      this.update(present ? loading : undefined);
     }
     return present;
   }
@@ -131,10 +123,11 @@ export class CodexUsageService {
   }
 
   async refresh() {
-    if (!this.syncAuth() || !this.active || this.request) return;
+    if (!this.syncAuth()) return;
+    if (this.request) return this.request;
     const generation = this.authGeneration;
     const stillAuthorized = () => this.syncAuth() && generation === this.authGeneration;
-    if (!this.lastReading) this.update({ status: 'Loading usage…' });
+    if (!this.lastReading && this.readout !== loading) this.update(loading);
     this.request = (async () => {
       try {
         const value = await this.codex.request('account/rateLimits/read', {});
@@ -156,11 +149,9 @@ export class CodexUsageService {
   }
 
   stop() {
-    if (this.timer) clearInterval(this.timer);
+    clearInterval(this.timer);
     clearInterval(this.authTimer);
-    this.timer = undefined;
     this.stopped = true;
-    this.active = false;
     this.unsubscribe();
   }
 }

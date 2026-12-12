@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
-import { createFixture, seedHistory } from './fixture.ts';
+import { createFixture } from './fixture.ts';
 
 test('shows the Usage panel only while the Codex auth file exists', async ({ page }) => {
   const fixture = await createFixture();
@@ -23,8 +23,6 @@ test('shows the Usage panel only while the Codex auth file exists', async ({ pag
   try {
     const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
     try {
-      const chat = seedHistory(fixture.codex, fixture.cwd, 1).path;
-      await app.agent.open({ path: chat });
       await page.goto(`${app.url}/#${app.token}`);
       const usage = page.getByRole('status', { name: 'Usage', exact: true });
       const settings = page.getByRole('button', { name: 'Settings', exact: true });
@@ -41,6 +39,8 @@ test('shows the Usage panel only while the Codex auth file exists', async ({ pag
       const weekly = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Week', exact: true }) });
       await expect(primary.getByRole('cell').first()).toHaveText('12.5%');
       await expect(weekly.getByRole('cell').first()).toHaveText('48.2%');
+      await expect(page.getByRole('heading', { name: 'What will you build?' })).toBeVisible();
+      expect(fixture.requests.some(({ method }) => method === 'thread/start' || method === 'thread/resume')).toBe(false);
       await expect(primary.getByRole('cell').last()).not.toBeEmpty();
       const reset = table.getByRole('row').filter({ has: page.getByRole('rowheader', { name: 'Reset', exact: true }) });
       await expect(reset.getByRole('cell')).toHaveText(['2', new Date(soon).toLocaleString([], {

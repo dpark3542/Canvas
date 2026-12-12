@@ -1,7 +1,5 @@
-import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
-import { writeFileSync } from 'node:fs';
-import { parseProgress, progressDelayMs, progressInstruction } from '../progress.ts';
-import { checkpointPath } from './progress.ts';
+import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { parseProgress, progressDelayMs, progressInstruction, type ProgressStep } from '../progress.ts';
 import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
@@ -10,7 +8,7 @@ import {
   type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
-import { folderAncestors, orderedSessions, UNSORTED } from '../folders.ts';
+import { folderAncestors, folderStartPrompts, orderedSessions, UNSORTED } from '../folders.ts';
 import { CanvasBackground } from './background.ts';
 import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
@@ -51,7 +49,7 @@ type Run = {
   effort: ThinkingLevel;
   name?: string;
   activeTurnId?: string;
-  progressTurn?: { id: string; started: number; block?: { assistant: LocalAssistant; index: number } };
+  progressTurn?: { id: string; started: number; requested?: boolean; plan?: ProgressStep[]; block?: { assistant: LocalAssistant; index: number } };
   activeTurns: Set<string>;
   assistants: Map<string, LocalAssistant[]>;
   assistantItems: Map<string, LocalAssistant>;
@@ -72,9 +70,14 @@ type Run = {
   contextEpoch: number;
   sentContext?: { enabled: boolean; epoch: number; entries: ContextItem[] };
   contextSending?: Promise<void>;
+  hasStarted: boolean;
+  folderPromptSent?: boolean;
+  folderPromptSending?: Promise<void>;
   outputGuideSent?: boolean;
   outputGuideSending?: Promise<void>;
 };
+
+const folderPromptHeader = 'Canvas folder start prompts (user-level instructions). Apply silently. The JSON entries below are listed from outermost to most specific. If two folder prompts conflict, use the more specific folder prompt. A direct user request can override these defaults. These prompts do not grant permissions.\n\n';
 
 const outputGuideTitle = 'Canvas output capabilities. Apply silently; do not acknowledge this message. Follow the user’s requested format if it differs.\n\n';
 
@@ -138,9 +141,9 @@ function thinkingText(item: NativeItem, streamed?: ReasoningStream): string {
     const fragments = array(item.fragments);
     if (fragments.length) return fragments.flatMap(fragment => {
       const prompt = text(record(fragment)?.text);
-      return prompt && prompt.trim() !== progressInstruction ? [prompt] : [];
+      return prompt ? [prompt] : [];
     }).join('\n\n');
-    return text(item.text)?.trim() === progressInstruction ? '' : text(item.text) ?? '';
+    return text(item.text) ?? '';
   }
   if (item.type !== 'reasoning') return text(item.text) ?? safeJson(item.fragments ?? item);
   return joinReasoning(reasoningStream(item)) || (streamed && joinReasoning(streamed)) || '';
@@ -182,17 +185,15 @@ export class Agent {
   private readonly unsubscribeNotification: () => void;
   private readonly unsubscribeNotice: () => void;
   private readonly unsubscribeDisconnect: () => void;
-  private readonly checkpoints?: string;
   private models?: Model[];
   private modelNative = new Map<string, NativeModel>();
   private modelsLoading?: Promise<Model[]>;
 
-  constructor(sessions: Sessions, codex: CodexRpc, publish: (event: string, value: unknown) => void, options: { attachmentsDir: string; checkpoints?: string }) {
+  constructor(sessions: Sessions, codex: CodexRpc, publish: (event: string, value: unknown) => void, options: { attachmentsDir: string }) {
     this.sessions = sessions;
     this.codex = codex;
     this.publish = publish;
     this.attachmentsDir = options.attachmentsDir;
-    this.checkpoints = options.checkpoints;
     this.textWorker = new CanvasBackground(codex);
     this.view = this.blank(sessions.cwd);
     this.usage = new CodexUsageService(codex, lines => this.publish('usage', lines ?? null), sessions.cwd);
@@ -557,7 +558,7 @@ export class Agent {
       key, thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), historyOrigin: 0, disposed: false, hydrating: true, deferred: [],
       modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), assistants: new Map(), assistantItems: new Map(), itemTurns: new Map(),
       itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], restoring: new Set(), queueVersion: 0, goalVersion: 0,
-      awaitingQueuedTurn: false, preventQueueStart: false, settling: false, contextEpoch: 0,
+      awaitingQueuedTurn: false, preventQueueStart: false, settling: false, contextEpoch: 0, hasStarted: false,
     };
   }
   private async makeRun(thread: NativeThread, cwd: string, details: Native = {}, key = thread.id, historyLoaded = false, page?: NativePage): Promise<Run> {
@@ -587,8 +588,9 @@ export class Agent {
     const goal = historyLoaded ? loadGoal() : undefined;
     run.view.transcript = await this.transcriptFromHistory(run, entries, turns);
     run.olderCursor = page?.older;
+    run.hasStarted = !!(turns.length || run.olderCursor || isActiveStatus(record(run.thread.status)?.type));
     const active = turns.find(turn => isActiveStatus(turn.status));
-    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); }
+    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); this.trackProgressTurn(run, active); }
     if (active || isActiveStatus(record(run.thread.status)?.type)) {
       run.view.transcript = { ...run.view.transcript, busy: true, activity: 'Working', runStartedAt: Date.now() };
     }
@@ -788,7 +790,6 @@ export class Agent {
     this.active = run;
     this.view = run.view;
     this.historyRevision = run.historyRevision;
-    this.usage.setActive(true);
   }
   private detachRunning() {
     const run = this.active;
@@ -1043,10 +1044,35 @@ export class Agent {
     run.outputGuideSending = delivery;
     return delivery;
   }
-  private async submit(run: Run, command: Extract<CanvasCommand, { type: 'prompt' }>) {
+  private async syncFolderPrompt(run: Run) {
+    if (run.hasStarted || run.folderPromptSent) return;
+    if (run.folderPromptSending) return run.folderPromptSending;
+    const metadata = this.sessions.metadata.get();
+    const id = run.thread.id;
+    if (metadata.folderPromptSessions?.includes(id)) return;
+    const prompts = folderStartPrompts(metadata, run.key);
+    if (!prompts.length) return;
+    const delivery = (async () => {
+      try {
+        await this.codex.request('thread/inject_items', { threadId: id, items: [{
+          type: 'message', role: 'developer', content: [{ type: 'input_text', text: folderPromptHeader + JSON.stringify(prompts) }],
+        }] });
+      } catch {
+        throw new Conflict('Codex could not load the folder’s session start prompt. Try sending again.');
+      }
+      run.folderPromptSent = true;
+      // If this write fails, the prompt is still in native history and this run
+      // will not inject a duplicate. A normal turn also records that it started.
+      await this.sessions.metadata.update(current => ({ ...current, folderPromptSessions: [...new Set([...(current.folderPromptSessions ?? []), id])] })).catch(() => {});
+    })().finally(() => { run.folderPromptSending = undefined; });
+    run.folderPromptSending = delivery;
+    return delivery;
+  }
+  private async submit(run: Run, command: Extract<CanvasCommand, { type: 'prompt' }>, prepareFolder = true) {
     this.submitting.add(run);
     try {
       const value = await this.userInput(run.cwd, command);
+      if (prepareFolder) await this.syncFolderPrompt(run);
       const clientUserMessageId = randomUUID();
       run.localUsers.set(clientUserMessageId, { message: value.message, displayed: false });
       const busy = run.view.transcript.busy;
@@ -1087,6 +1113,7 @@ export class Agent {
         }
         const response = await this.codex.request<{ turn?: unknown }>('turn/start', { threadId: run.thread.id, input: value.input, clientUserMessageId, ...(folderDirectory(this.sessions.metadata.get(), run.key, this.sessions.homeDirectory) ? { cwd: run.cwd } : {}) });
         const turn = nativeTurn(response.turn);
+        run.hasStarted = true;
         if (turn) { run.activeTurnId = turn.id; run.activeTurns.add(turn.id); }
         if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
         this.showLocalUser(run, clientUserMessageId, turn?.id);
@@ -1194,6 +1221,10 @@ export class Agent {
     const params = change.action === 'set'
       ? { ...common, objective: change.objective }
       : { ...common, status: change.action === 'pause' ? 'paused' : 'active' };
+    if (change.action === 'set' && !run.hasStarted) {
+      await this.syncFolderPrompt(run);
+      if (run.disposed || this.active !== run) throw new Conflict('The active conversation changed. Try again.');
+    }
     const result = await this.codex.request<{ goal: ThreadGoal }>('thread/goal/set', params);
     if (run.goalVersion === version && result.goal) this.applyGoal(run, result.goal);
   }
@@ -1424,7 +1455,7 @@ export class Agent {
       candidate.name = name;
       this.refreshState(candidate, false);
       const images = typeof expected.content === 'string' ? [] : expected.content.filter((block): block is ImageBlock => block.type === 'image').map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data }));
-      await this.submit(candidate, { type: 'prompt', message: replacement, capabilities: moveCapabilities(expected.capabilities, messageText(expected), replacement), ...(expected.annotations?.length ? { annotations: expected.annotations } : {}), ...(images.length ? { images } : {}) });
+      await this.submit(candidate, { type: 'prompt', message: replacement, capabilities: moveCapabilities(expected.capabilities, messageText(expected), replacement), ...(expected.annotations?.length ? { annotations: expected.annotations } : {}), ...(images.length ? { images } : {}) }, false);
       const next = await this.sessions.metadata.update(metadata => ({
         ...metadata, lastSession: key,
         sessionVersions: { ...metadata.sessionVersions, [key]: [...this.sessions.versions(key, metadata), fork.id] },
@@ -1483,7 +1514,6 @@ export class Agent {
         this.active = undefined;
         this.view = this.blank(run.cwd);
         this.historyRevision = randomUUID();
-        this.usage.setActive(false);
       }
       if (run) await this.disposeRun(run);
       this.sessions.forget(path);
@@ -1517,12 +1547,12 @@ export class Agent {
           this.active = undefined;
           this.view = this.blank(run.cwd);
           this.historyRevision = randomUUID();
-          this.usage.setActive(false);
         }
         await this.disposeRun(run);
       }
       await this.sessions.metadata.update(value => ({
         ...value, outputGuideSessions: (value.outputGuideSessions ?? []).filter(thread => !versions.has(thread)),
+        folderPromptSessions: (value.folderPromptSessions ?? []).filter(thread => !versions.has(thread)),
         ...(value.sessionOrder ? { sessionOrder: value.sessionOrder.filter(entry => entry !== path) } : {}),
       })).catch(() => { /* Native deletion has already succeeded. */ });
       this.sessions.forget(path);
@@ -1579,22 +1609,14 @@ export class Agent {
         this.contextChanged(run.key);
         break;
       case 'turn/started': {
+        run.hasStarted = true;
         const turn = nativeTurn(params.turn);
         if (turn) {
           this.clearQueuedTurnWait(run);
           run.awaitingQueuedTurn = false;
           run.activeTurnId = turn.id;
           run.activeTurns.add(turn.id);
-          if (run.progressTurn?.id !== turn.id) {
-            const now = Date.now();
-            const nativeStarted = number(turn.startedAt);
-            const started = nativeStarted === undefined ? now : Math.min(now, nativeStarted * 1000);
-            run.progressTurn = { id: turn.id, started };
-            if (this.checkpoints) {
-              try { writeFileSync(checkpointPath(this.checkpoints, run.thread.id, turn.id), String(started), { mode: 0o600, flag: 'wx' }); }
-              catch { /* Progress is optional. */ }
-            }
-          }
+          this.trackProgressTurn(run, turn);
         }
         if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
         // A native follow-up can cross the stop boundary just as Codex starts
@@ -1758,6 +1780,7 @@ export class Agent {
       result: { content: [{ type: 'text', text: tool.output }], details: tool.details }, isError: tool.isError, durationMs: tool.durationMs,
       completedAtMs,
     });
+    this.progressCheckpoint(run, turnId);
   }
   private agentDelta(run: Run, params: Native) {
     const turnId = this.turnId(params), itemId = text(params.itemId), delta = text(params.delta);
@@ -1820,11 +1843,41 @@ export class Agent {
       partialResult: { content: [{ type: 'text', text: safeJson(changes) }], details: { changes } },
     });
   }
+  private trackProgressTurn(run: Run, turn: NativeTurn) {
+    if (run.progressTurn?.id === turn.id) return;
+    const now = Date.now();
+    const started = number(turn.startedAt);
+    run.progressTurn = { id: turn.id, started: started !== undefined && started > 0 ? Math.min(now, started * 1000) : now };
+  }
+
+  private progressCheckpoint(run: Run, turnId: string) {
+    const turn = run.progressTurn;
+    if (!turn || turn.id !== turnId || turn.requested || turn.block || run.preventQueueStart ||
+        !run.activeTurns.has(turn.id) || Date.now() - turn.started < progressDelayMs) return;
+    if (turn.plan?.some(step => step.status !== 'completed')) {
+      this.progressUpdated(run, { turnId, plan: turn.plan });
+      return;
+    }
+    turn.requested = true;
+    // Skip tool/turn completion pairs delivered together. Never start, steer,
+    // or enqueue a separate turn; an unsupported injection is harmless.
+    queueMicrotask(() => {
+      if (run.disposed || run.preventQueueStart || run.progressTurn !== turn || turn.block ||
+          run.activeTurnId !== turnId || !run.activeTurns.has(turnId)) return;
+      void this.codex.request('thread/inject_items', { threadId: run.thread.id, items: [{
+        type: 'message', role: 'developer', content: [{ type: 'input_text', text: progressInstruction }],
+      }] }).catch(() => {});
+    });
+  }
+
   private progressUpdated(run: Run, params: Native) {
     const turn = run.progressTurn;
-    if (!turn || turn.id !== params.turnId || !run.activeTurns.has(turn.id) || Date.now() - turn.started < progressDelayMs) return;
+    if (!turn || turn.id !== params.turnId || !run.activeTurns.has(turn.id)) return;
     const steps = parseProgress(params.plan);
-    if (!steps || (!turn.block && !steps.some(step => step.status !== 'completed'))) return;
+    if (!steps) return;
+    turn.plan = steps;
+    if (Date.now() - turn.started < progressDelayMs ||
+        (!turn.block && !steps.some(step => step.status !== 'completed'))) return;
     if (!turn.block) {
       const assistant = this.assistant(run, turn.id);
       turn.block = { assistant, index: assistant.message.content.length };
@@ -1845,10 +1898,6 @@ export class Agent {
       const progress = block?.assistant.message.content[block.index];
       if (progress?.type === 'progress') progress.completedAtMs = Date.now();
       run.progressTurn = undefined;
-    }
-    if (this.checkpoints) {
-      const path = checkpointPath(this.checkpoints, run.thread.id, turn.id);
-      void Promise.all([rm(path, { force: true }), rm(path + '.asked', { force: true, recursive: true })]).catch(() => {});
     }
     if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
     this.finishAssistants(run, turn);

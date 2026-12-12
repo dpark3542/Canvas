@@ -15,12 +15,15 @@ test('only a long run shows one progress checklist, with finished work collapsed
     await prompt.press('Enter');
     await expect(live.getByText('Checking the sidebar.')).toBeVisible();
     await expect(checklist).toHaveCount(0);
+    expect(fixture.codex.progressInjections).toHaveLength(0);
     fixture.releaseThoughts();
     await expect(live).toHaveCount(0);
     await prompt.fill('long-progress-checklist');
     await prompt.press('Enter');
     await expect(live).toHaveCount(1);
     await expect(live.getByRole('list', { name: 'Progress checklist' })).toBeVisible();
+    expect(fixture.codex.progressInjections).toHaveLength(1);
+    expect(fixture.requests.filter(({ method }) => method === 'turn/start')).toHaveLength(2);
     await expect(live.locator('.live-work-preview')).toHaveText('Checking the sidebar.');
     await expect(live.locator('.live-work-preview + .progress-checklist')).toBeVisible();
     await expect(checklist.getByRole('listitem')).toHaveCount(4);

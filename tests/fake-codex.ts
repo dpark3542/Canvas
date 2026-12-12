@@ -33,6 +33,8 @@ export class FakeCodex implements CodexRpc {
   readonly requests: Array<{ method: string; params: unknown }> = [];
   readonly backgroundRequests: Array<{ method: string; params: unknown }> = [];
   readonly outputGuideInjections: Array<{ threadId: string; items: unknown[] }> = [];
+  readonly progressInjections: string[] = [];
+  readonly folderPromptInjections: Array<{ threadId: string; items: unknown[] }> = [];
   readonly contextInjections: Array<{ threadId: string; items: unknown[] }> = [];
   private ephemeralThreads = new Set<string>();
   backgroundTransform?: (input: Record<string, unknown>) => unknown | Promise<unknown>;
@@ -103,8 +105,19 @@ export class FakeCodex implements CodexRpc {
     if (method === 'thread/inject_items') {
       const thread = this.requireThread(params);
       const items = copy(Array.isArray(params.items) ? params.items : []);
-      const guide = JSON.stringify(items).includes('Canvas output capabilities.');
-      (guide ? this.outputGuideInjections : this.contextInjections).push({ threadId: thread.id, items });
+      const contents = JSON.stringify(items);
+      if (contents.includes('Canvas progress checkpoint for this turn only.')) {
+        this.progressInjections.push(thread.id);
+        const held = this.held.get(thread.id);
+        if (held) this.emit('turn/plan/updated', { threadId: thread.id, turnId: held.turn.id, plan: [
+          { step: 'Reproduce the session reorder bug', status: 'completed' },
+          { step: 'Fix drag activation', status: 'completed' },
+          { step: 'Run browser tests', status: 'completed' },
+          { step: 'Review the diff', status: 'inProgress' },
+        ] });
+        return {} as T;
+      }
+      (contents.includes('Canvas output capabilities.') ? this.outputGuideInjections : contents.includes('Canvas folder start prompts (user-level instructions).') ? this.folderPromptInjections : this.contextInjections).push({ threadId: thread.id, items });
       return {} as T;
     }
     this.requests.push({ method, params: copy(params) });
@@ -309,7 +322,7 @@ export class FakeCodex implements CodexRpc {
   private begin(thread: Thread, turn: Turn, input: unknown[], clientId: string) {
     if (turn.status !== 'inProgress') return;
     this.emit('thread/status/changed', { threadId: thread.id, status: { type: 'active' } });
-    const longProgress = inputText(input) === 'long-progress-checklist';
+    const longProgress = /^long-progress-(checklist|already-planned|ending)$/.test(inputText(input));
     this.emit('turn/started', { threadId: thread.id, turn: longProgress ? { ...copy(turn), startedAt: (this.now() - 100_000) / 1000 } : copy(turn) });
     this.emitUser(thread, turn, input, clientId);
     const prompt = inputText(input);
@@ -341,14 +354,12 @@ export class FakeCodex implements CodexRpc {
       return;
     }
     if (longProgress || prompt === 'short-progress-checklist') {
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Checking the sidebar.**'], content: [] });
       this.held.set(thread.id, { thread, turn });
-      this.updateProgress([
-        { step: 'Reproduce the session reorder bug', status: 'completed' },
-        { step: 'Fix drag activation', status: 'completed' },
-        { step: 'Run browser tests', status: 'completed' },
-        { step: 'Review the diff', status: 'inProgress' },
-      ]);
+      if (prompt === 'long-progress-already-planned') this.updateProgress([{ step: 'Existing plan step', status: 'inProgress' }]);
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'check sidebar', commandActions: [], aggregatedOutput: 'Checked.', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'check browser', commandActions: [], aggregatedOutput: 'Checked.', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Checking the sidebar.**'], content: [] });
+      if (prompt === 'long-progress-ending') this.answer(thread, turn, 'Completed without needing a plan.');
       return;
     }
     if (prompt === 'work-header-boundaries') {

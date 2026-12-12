@@ -88,6 +88,8 @@ export type Metadata = Preferences & {
   sessionVersions?: Record<string, string[]>;
   archivedSessions?: string[];
   outputGuideSessions?: string[];
+  folderPrompts?: Record<string, string>;
+  folderPromptSessions?: string[];
   rightPaneWidth?: number;
 };
 export type ToolExecution = {
