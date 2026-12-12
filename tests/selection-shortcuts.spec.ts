@@ -174,3 +174,42 @@ test('plain clicks place a caret first, then expand and share the keyboard undo 
     await fixture.close();
   }
 });
+
+test('user and agent messages paint a caret before expanding without becoming editable', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Alpha beta. Gamma delta.');
+    await prompt.press('Enter');
+    const user = page.locator('article.user');
+    const agent = page.locator('article.assistant').filter({ hasText: 'Fixture reply:' });
+    await expect(agent).toBeVisible();
+    for (const [message, paragraph, offset] of [[user, 'Alpha beta. Gamma delta.', 2], [agent, 'Fixture reply: Alpha beta. Gamma delta.', 17]] as const) {
+      const rendered = message.getByText(paragraph, { exact: true });
+      const point = await textPoint(rendered, offset);
+      await page.mouse.click(point.x, point.y);
+      const marker = message.locator('.message-caret');
+      await expect(marker).toBeVisible();
+      const bounds = (await marker.boundingBox())!;
+      expect(Math.abs(bounds.x - point.x)).toBeLessThan(10);
+      expect(point.y).toBeGreaterThan(bounds.y);
+      expect(point.y).toBeLessThan(bounds.y + bounds.height);
+      const selection = () => page.evaluate(() => document.getSelection()?.toString());
+      expect(await selection()).toBe('');
+      await page.keyboard.type('x');
+      await expect(rendered).toHaveText(paragraph);
+      await page.mouse.click(point.x, point.y);
+      await expect(marker).toHaveCount(0);
+      expect(await selection()).toBe('Alpha');
+      await page.mouse.click(point.x, point.y);
+      expect(await selection()).toContain('Alpha beta.');
+    }
+    await prompt.click();
+    await expect(page.locator('.message-caret')).toHaveCount(0);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});

@@ -36,7 +36,7 @@
 .codex-shell-card .tool-arguments { max-height: 5em; padding: 4px 0; }
 .codex-shell-output-row { padding-top: 5px; }
 .codex-shell-output { max-height: 150px; overflow: auto; scrollbar-width: thin; }
-.codex-shell-output .tool-output { max-height: none; overflow: visible; white-space: pre; }
+.codex-shell-output .tool-output { max-height: none; overflow: visible; }
 .codex-shell-card .tool-empty-output { color: var(--activity-text); }
 .codex-shell-status { justify-content: flex-end; margin-top: 3px; }
 .codex-shell-status[data-status=error] { color: var(--error); }

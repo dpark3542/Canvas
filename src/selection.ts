@@ -199,9 +199,47 @@ export class SelectionExpansion {
   listenForClicks(document: Document = window.document) {
     let gesture: { id: number; x: number; y: number; previous?: SelectionPosition } | undefined;
     let lastClick: { root: HTMLElement; x: number; y: number } | undefined;
+    // A collapsed DOM selection in read-only prose needs a visible caret.
+    let caretRoot: HTMLElement | undefined;
+    const marker = document.createElement('span');
+    marker.className = 'message-caret';
+    marker.setAttribute('aria-hidden', 'true');
+    marker.setAttribute('data-selection-ignore', '');
+    const paintCaret = () => {
+      if (!caretRoot) return;
+      const selection = document.getSelection();
+      const node = selection?.anchorNode;
+      const text = node?.parentElement;
+      if (!caretRoot.isConnected || !selection?.isCollapsed || !selection.rangeCount ||
+          !node || node.nodeType !== Node.TEXT_NODE || !text || !caretRoot.contains(node) ||
+          text.isContentEditable || document.activeElement?.matches('input,textarea,button,select,[contenteditable="true"]') ||
+          !document.hasFocus()) {
+        marker.remove();
+        return;
+      }
+      const bounds = selection.getRangeAt(0).getBoundingClientRect();
+      if (!bounds.height) { marker.remove(); return; }
+      const origin = caretRoot.getBoundingClientRect();
+      marker.style.left = `${bounds.left - origin.left - caretRoot.clientLeft}px`;
+      marker.style.top = `${bounds.top - origin.top - caretRoot.clientTop}px`;
+      marker.style.height = `${bounds.height}px`;
+      marker.style.color = getComputedStyle(text).color;
+      if (marker.parentElement !== caretRoot) caretRoot.append(marker);
+    };
+    const layout = new ResizeObserver(paintCaret);
+    function trackCaret(root?: HTMLElement) {
+      if (root !== caretRoot) {
+        layout.disconnect();
+        marker.remove();
+        caretRoot = root;
+        if (root) layout.observe(root);
+      }
+      paintCaret();
+    }
     const down = (event: PointerEvent) => {
       gesture = undefined;
       const element = event.target instanceof Element ? event.target : undefined;
+      if (caretRoot && (!element || !caretRoot.contains(element) || excludedClick(element))) trackCaret();
       if (event.defaultPrevented || !plain(event) || event.pointerType !== 'mouse' || !event.isPrimary ||
           !element?.closest('.app') || excludedClick(element)) return;
       const current = this.last?.root.contains(element) ? capture(document) : undefined;
@@ -220,6 +258,7 @@ export class SelectionExpansion {
           !element || excludedClick(element)) return;
       const context = capture(document);
       if (!context || !context.root.contains(element)) return;
+      const message = context.root.matches('.message.user, .message.assistant');
       const caret = caretAt(document, event, context);
       const previous = sameScope(press.previous, context) ? press.previous : undefined;
       const clickedRange = caret === undefined ? context.range : { start: caret, end: caret };
@@ -231,24 +270,37 @@ export class SelectionExpansion {
       } else {
         // Like a normal click, start at the caret. A repeat click (or the
         // keyboard shortcut) is what takes the first expansion step.
-        const at = context.range.start === context.range.end ? context.range.start : caret ?? Math.floor((context.range.start + context.range.end) / 2);
+        const at = message && caret !== undefined ? caret
+          : context.range.start === context.range.end ? context.range.start : caret ?? Math.floor((context.range.start + context.range.end) / 2);
         context.apply({ start: at, end: at, backward: false });
         this.history = [];
         this.remember(document);
       }
       lastClick = { root: context.root, x: event.clientX, y: event.clientY };
+      trackCaret(message ? context.root : undefined);
     };
     document.addEventListener('pointerdown', down, true);
     document.addEventListener('pointermove', move, true);
     document.addEventListener('pointercancel', cancel, true);
     document.addEventListener('dragstart', cancel, true);
     document.addEventListener('click', click);
+    document.addEventListener('selectionchange', paintCaret);
+    document.addEventListener('focusin', paintCaret);
+    document.defaultView?.addEventListener('resize', paintCaret);
+    document.defaultView?.addEventListener('blur', paintCaret);
+    document.defaultView?.addEventListener('focus', paintCaret);
     return () => {
       document.removeEventListener('pointerdown', down, true);
       document.removeEventListener('pointermove', move, true);
       document.removeEventListener('pointercancel', cancel, true);
       document.removeEventListener('dragstart', cancel, true);
       document.removeEventListener('click', click);
+      document.removeEventListener('selectionchange', paintCaret);
+      document.removeEventListener('focusin', paintCaret);
+      document.defaultView?.removeEventListener('resize', paintCaret);
+      document.defaultView?.removeEventListener('blur', paintCaret);
+      document.defaultView?.removeEventListener('focus', paintCaret);
+      trackCaret();
     };
   }
 }

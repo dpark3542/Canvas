@@ -1,3 +1,4 @@
+import type { ProgressStep } from './progress.ts';
 import type { CapabilitySelection, CapabilityTag } from './capabilities.ts';
 import type { GoalAction, ThreadGoal } from './goals.ts';
 /** Browser-facing conversation types. They are intentionally Canvas-owned rather
@@ -12,7 +13,8 @@ export type ActivityTiming = { startedAtMs?: number; completedAtMs?: number; dur
 export type ThinkingSource = 'reasoning' | 'plan' | 'hookPrompt';
 export type ThinkingBlock = ActivityTiming & { type: 'thinking'; thinking: string; source?: ThinkingSource };
 export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; arguments: unknown };
-export type Block = TextBlock | ThinkingBlock | ToolCallBlock;
+export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: ProgressStep[] };
+export type Block = TextBlock | ThinkingBlock | ToolCallBlock | ProgressBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
 
 export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; annotations?: PromptAnnotation[]; capabilities?: CapabilityTag[]; timestamp: number; entryId?: string };
@@ -46,6 +48,7 @@ export type CanvasAgentEvent =
   | { type: 'thinking_level_changed'; level: ThinkingLevel };
 
 export type AssistantMessageEvent =
+  | { type: 'progress'; contentIndex: number; progress: ProgressBlock }
   | { type: 'text_start'; contentIndex: number }
   | { type: 'thinking_start'; contentIndex: number; startedAtMs?: number; source?: ThinkingSource }
   | { type: 'text_delta'; contentIndex: number; delta: string }
@@ -217,6 +220,7 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
       const block = content[i];
       let argumentText = value.argumentText;
       switch (update.type) {
+        case 'progress': content[i] = update.progress; break;
         case 'text_start': content[i] = { type: 'text', text: '' }; break;
         case 'thinking_start': content[i] = { type: 'thinking', thinking: '', ...(update.source ? { source: update.source } : {}), ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
         case 'text_delta': content[i] = { type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;

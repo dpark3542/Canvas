@@ -309,7 +309,8 @@ export class FakeCodex implements CodexRpc {
   private begin(thread: Thread, turn: Turn, input: unknown[], clientId: string) {
     if (turn.status !== 'inProgress') return;
     this.emit('thread/status/changed', { threadId: thread.id, status: { type: 'active' } });
-    this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
+    const longProgress = inputText(input) === 'long-progress-checklist';
+    this.emit('turn/started', { threadId: thread.id, turn: longProgress ? { ...copy(turn), startedAt: (this.now() - 100_000) / 1000 } : copy(turn) });
     this.emitUser(thread, turn, input, clientId);
     const prompt = inputText(input);
     if (prompt.includes('test typed skill')) {
@@ -337,6 +338,17 @@ export class FakeCodex implements CodexRpc {
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Second work segment.**'], content: [], startedAtMs: now - 2_000, completedAtMs: now - 500 });
       this.held.set(thread.id, { thread, turn });
       if (this.releaseRequested.delete(thread.id)) this.release();
+      return;
+    }
+    if (longProgress || prompt === 'short-progress-checklist') {
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Checking the sidebar.**'], content: [] });
+      this.held.set(thread.id, { thread, turn });
+      this.updateProgress([
+        { step: 'Reproduce the session reorder bug', status: 'completed' },
+        { step: 'Fix drag activation', status: 'completed' },
+        { step: 'Run browser tests', status: 'completed' },
+        { step: 'Review the diff', status: 'inProgress' },
+      ]);
       return;
     }
     if (prompt === 'work-header-boundaries') {
@@ -402,6 +414,10 @@ export class FakeCodex implements CodexRpc {
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
+    if (prompt === 'long-shell-output') this.fixtureTool(thread, turn, {
+      type: 'commandExecution', command: 'print long log', commandActions: [],
+      aggregatedOutput: 'first line\n    indented: TOKEN' + 'x'.repeat(1400) + '\nlast line\n', exitCode: 0,
+    });
     if (/use-tool/i.test(prompt)) this.tool(thread, turn);
     this.answer(thread, turn, prompt.includes('OK') ? 'OK' : `Fixture reply: ${prompt || 'annotation'}`);
   }
@@ -453,6 +469,11 @@ export class FakeCodex implements CodexRpc {
       const queued = thread.queue.shift()!;
       this.emit('thread/queue/changed', { threadId: thread.id });
       setTimeout(() => this.startQueued(thread, queued), 0);
+    }
+  }
+  updateProgress(plan: unknown) {
+    for (const { thread, turn } of this.held.values()) {
+      this.emit('turn/plan/updated', { threadId: thread.id, turnId: turn.id, plan });
     }
   }
   release() {

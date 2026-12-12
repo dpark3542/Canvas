@@ -1,10 +1,11 @@
+import type { ProgressStep } from '../progress.ts';
 import type { Message, Transcript } from '../shared.ts';
 
 export const messageKey = (message: Message, position: number) => message.entryId ? `${message.role}:id:${encodeURIComponent(message.entryId)}` : `${message.role}:${message.timestamp}:${position}`;
 export type ActivityStep = { key: string; message: number; block: number };
 type Working = { kind: 'working'; latest?: ActivityStep; note?: string };
 export type WorkState = { kind: 'worked' } | Working;
-export type ActivityGroup = { id: string; steps: ActivityStep[] };
+export type ActivityGroup = { id: string; steps: ActivityStep[]; checklist?: ProgressStep[] };
 export type ConversationWork = { kind: 'idle' } | { kind: 'inline' | 'footer'; group: ActivityGroup; state: Working };
 const worked: WorkState = { kind: 'worked' };
 export function workState(group: ActivityGroup, work: ConversationWork): WorkState {
@@ -13,7 +14,7 @@ export function workState(group: ActivityGroup, work: ConversationWork): WorkSta
 export type AssistantEntry =
   | { kind: 'work'; group: ActivityGroup }
   | { kind: 'prose'; block: number; text: string };
-export type Turn = { id: string; steps: ActivityStep[]; groups: ActivityGroup[] };
+export type Turn = { id: string; steps: ActivityStep[]; groups: ActivityGroup[]; checklist?: ProgressStep[] };
 type Tail = Extract<AssistantEntry, { kind: 'work' }>;
 
 export function assistantStatus(message: Extract<Message, { role: 'assistant' }>) {
@@ -65,6 +66,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
         continue;
       }
       if (value.type === 'thinking' && !value.thinking.trim()) continue;
+      if (value.type === 'progress') turn.checklist = value.steps;
       const step = { key: `${key}|${block}`, message: index, block };
       const identity = `activity:${step.key}`;
       const known = previous.get(identity);
@@ -96,6 +98,11 @@ export function conversationTurns(messages: Message[], offset: number, progress:
   const work: ConversationWork = !progress.busy ? { kind: 'idle' } : tail
     ? { kind: 'inline', group: tail.group, state: { ...state, latest: tail.group.steps.at(-1) } }
     : { kind: 'footer', group: { id: `waiting:${turn?.id ?? 'new'}`, steps: [] }, state };
+  for (const owner of turns) {
+    if (!owner.checklist?.length) continue;
+    const group = owner === turn && work.kind !== 'idle' ? work.group : owner.groups.at(-1);
+    if (group) group.checklist = owner.checklist;
+  }
 
   return { turns, byMessage, assistantEntries, membership, work };
 }

@@ -1,4 +1,7 @@
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { writeFileSync } from 'node:fs';
+import { parseProgress, progressDelayMs, progressInstruction } from '../progress.ts';
+import { checkpointPath } from './progress.ts';
 import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
@@ -48,6 +51,7 @@ type Run = {
   effort: ThinkingLevel;
   name?: string;
   activeTurnId?: string;
+  progressTurn?: { id: string; started: number; block?: { assistant: LocalAssistant; index: number } };
   activeTurns: Set<string>;
   assistants: Map<string, LocalAssistant[]>;
   assistantItems: Map<string, LocalAssistant>;
@@ -130,6 +134,14 @@ function reasoningStream(item?: NativeItem): ReasoningStream {
   return indexedReasoning(item?.summary);
 }
 function thinkingText(item: NativeItem, streamed?: ReasoningStream): string {
+  if (item.type === 'hookPrompt') {
+    const fragments = array(item.fragments);
+    if (fragments.length) return fragments.flatMap(fragment => {
+      const prompt = text(record(fragment)?.text);
+      return prompt && prompt.trim() !== progressInstruction ? [prompt] : [];
+    }).join('\n\n');
+    return text(item.text)?.trim() === progressInstruction ? '' : text(item.text) ?? '';
+  }
   if (item.type !== 'reasoning') return text(item.text) ?? safeJson(item.fragments ?? item);
   return joinReasoning(reasoningStream(item)) || (streamed && joinReasoning(streamed)) || '';
 }
@@ -170,15 +182,17 @@ export class Agent {
   private readonly unsubscribeNotification: () => void;
   private readonly unsubscribeNotice: () => void;
   private readonly unsubscribeDisconnect: () => void;
+  private readonly checkpoints?: string;
   private models?: Model[];
   private modelNative = new Map<string, NativeModel>();
   private modelsLoading?: Promise<Model[]>;
 
-  constructor(sessions: Sessions, codex: CodexRpc, publish: (event: string, value: unknown) => void, options: { attachmentsDir: string }) {
+  constructor(sessions: Sessions, codex: CodexRpc, publish: (event: string, value: unknown) => void, options: { attachmentsDir: string; checkpoints?: string }) {
     this.sessions = sessions;
     this.codex = codex;
     this.publish = publish;
     this.attachmentsDir = options.attachmentsDir;
+    this.checkpoints = options.checkpoints;
     this.textWorker = new CanvasBackground(codex);
     this.view = this.blank(sessions.cwd);
     this.usage = new CodexUsageService(codex, lines => this.publish('usage', lines ?? null), sessions.cwd);
@@ -1571,6 +1585,16 @@ export class Agent {
           run.awaitingQueuedTurn = false;
           run.activeTurnId = turn.id;
           run.activeTurns.add(turn.id);
+          if (run.progressTurn?.id !== turn.id) {
+            const now = Date.now();
+            const nativeStarted = number(turn.startedAt);
+            const started = nativeStarted === undefined ? now : Math.min(now, nativeStarted * 1000);
+            run.progressTurn = { id: turn.id, started };
+            if (this.checkpoints) {
+              try { writeFileSync(checkpointPath(this.checkpoints, run.thread.id, turn.id), String(started), { mode: 0o600, flag: 'wx' }); }
+              catch { /* Progress is optional. */ }
+            }
+          }
         }
         if (!run.view.transcript.busy) this.dispatch(run, { type: 'agent_start' });
         // A native follow-up can cross the stop boundary just as Codex starts
@@ -1579,6 +1603,7 @@ export class Agent {
         if (turn && run.preventQueueStart) void this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: turn.id }).catch(() => { /* It may already have completed. */ });
         break;
       }
+      case 'turn/plan/updated': this.progressUpdated(run, params); break;
       case 'item/started': this.itemStarted(run, params); break;
       case 'item/completed': this.itemCompleted(run, params); break;
       case 'item/agentMessage/delta': this.agentDelta(run, params); break;
@@ -1795,10 +1820,36 @@ export class Agent {
       partialResult: { content: [{ type: 'text', text: safeJson(changes) }], details: { changes } },
     });
   }
+  private progressUpdated(run: Run, params: Native) {
+    const turn = run.progressTurn;
+    if (!turn || turn.id !== params.turnId || !run.activeTurns.has(turn.id) || Date.now() - turn.started < progressDelayMs) return;
+    const steps = parseProgress(params.plan);
+    if (!steps || (!turn.block && !steps.some(step => step.status !== 'completed'))) return;
+    if (!turn.block) {
+      const assistant = this.assistant(run, turn.id);
+      turn.block = { assistant, index: assistant.message.content.length };
+    }
+    const { assistant, index } = turn.block;
+    const previous = assistant.message.content[index];
+    const progress = { type: 'progress' as const, steps, startedAtMs: previous?.type === 'progress' ? previous.startedAtMs : Date.now() };
+    assistant.message.content[index] = progress;
+    this.updateAssistant(run, assistant, { type: 'progress', contentIndex: index, progress });
+  }
+
   private turnCompleted(run: Run, params: Native) {
     const turn = nativeTurn(params.turn);
     if (!turn) return;
     run.activeTurns.delete(turn.id);
+    if (run.progressTurn?.id === turn.id) {
+      const block = run.progressTurn.block;
+      const progress = block?.assistant.message.content[block.index];
+      if (progress?.type === 'progress') progress.completedAtMs = Date.now();
+      run.progressTurn = undefined;
+    }
+    if (this.checkpoints) {
+      const path = checkpointPath(this.checkpoints, run.thread.id, turn.id);
+      void Promise.all([rm(path, { force: true }), rm(path + '.asked', { force: true, recursive: true })]).catch(() => {});
+    }
     if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
     this.finishAssistants(run, turn);
     if (!run.activeTurns.size) void this.continueOrSettle(run, turn.status === 'interrupted');

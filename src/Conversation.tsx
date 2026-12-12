@@ -328,7 +328,7 @@ function reasoningRows(content: string, titlesOnly: boolean) {
 function ActivityLine({ step, messages, offset, tools, argumentText, busy, active, showAll, onInspect }: ActivityProps) {
   const message = messages[step.message];
   const block = activityBlock(step, messages);
-  if (message?.role !== 'assistant' || !block || block.type === 'text') return null;
+  if (message?.role !== 'assistant' || !block || block.type === 'text' || block.type === 'progress') return null;
   const sourceKey = messageKey(message, offset + step.message);
   const isActive = active === step.key;
   if (block.type === 'toolCall') {
@@ -351,7 +351,7 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
   const busy = true;
   const message = messages[step.message];
   const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
-  if (!block || block.type === 'text') return null;
+  if (!block || block.type === 'text' || block.type === 'progress') return null;
   if (block.type === 'toolCall') {
     const child = Object.entries(tools).findLast(([id, tool]) => id.startsWith(block.id + '/') && tool.running);
     const id = child?.[0] ?? block.id;
@@ -396,27 +396,36 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
 }) {
   const steps = group.steps.filter(step => {
     const block = activityBlock(step, messages);
+    if (block?.type === 'progress') return false;
     return block?.type !== 'thinking' || block.source !== 'reasoning' || reasoningRows(block.thinking, true).length > 0;
   });
-  const disclosed = steps.length > 0 && (expanded || steps.some(step => pins.has(step.key)));
+  const checklist = group.checklist;
+  const disclosed = (steps.length > 0 || !!checklist?.length) && (expanded || steps.some(step => pins.has(step.key)));
   const live = state.kind === 'working';
   const latest = live ? steps.at(-1) : undefined;
   const note = state.kind === 'working' ? state.note : undefined;
   const [mountedAt] = useState(() => Date.now());
   const timings = group.steps.map(step => {
     const block = activityBlock(step, messages);
-    return block?.type === 'toolCall' ? tools[block.id] : block?.type === 'thinking' ? block : undefined;
+    return block?.type === 'toolCall' ? tools[block.id] : block?.type === 'thinking' || block?.type === 'progress' ? block : undefined;
   });
   // Use only the timestamps in this list, never the surrounding turn's clock.
   const duration = toolDuration(group.steps.length ? activityDuration(timings, live ? now : undefined) : Math.max(0, now - mountedAt));
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
   return <ActivityStack as="section" className="activity-surface work-log" data-work-id={group.id} data-work-state={state.kind}>
-    {steps.length ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
+    {(steps.length || (checklist?.length && !live)) ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
     {note && !disclosed && <div className="activity-row live-work-preview" role="status">{note}</div>}
     {!note && latest && !disclosed && <LiveActivityPreview step={latest} messages={messages} tools={tools} />}
+    {checklist?.length && (live || disclosed) ? <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
+      {checklist.map(({ step, status }, index) => <li className="activity-row" key={index} data-step-status={status}>
+        <span className="progress-symbol" aria-hidden="true">{status === 'completed' ? <Icon name="check" size={14} /> : status === 'inProgress' && live ? '●' : '○'}</span>
+        <span className="sr-only">{status === 'completed' ? 'Completed: ' : status === 'inProgress' && live ? 'In progress: ' : 'Not completed: '}</span>
+        <span>{step}</span>
+      </li>)}
+    </ul> : null}
     {disclosed && <ActivityStack className="work-log-details">{groupActivity(steps, messages, tools).map(cluster => {
       if (!cluster.integration && cluster.family !== 'exploration') return row(cluster.steps[0]);
       const exploration = cluster.family === 'exploration' ? explorationSummary(cluster.calls, tools, live) : undefined;

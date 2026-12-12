@@ -40,3 +40,30 @@ test('a shell tool discloses its command, output, status, and copy controls', as
     await fixture.close();
   }
 });
+
+test('expanded shell output wraps long tokens without widening the card', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 780 });
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'tool-wrap'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('long-shell-output');
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    await expect(page.getByText('Fixture reply: long-shell-output')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const row = page.locator('details.codex-tool-row').filter({ hasText: 'print long log' });
+    await row.locator(':scope > summary').click();
+    const output = row.getByRole('region', { name: 'Command output' });
+    await expect(output.locator('pre')).toHaveCSS('white-space', 'pre-wrap');
+    expect(await output.textContent()).toBe('first line\n    indented: TOKEN' + 'x'.repeat(1400) + '\nlast line\n');
+    const size = await output.evaluate(node => ({
+      viewportWidth: node.clientWidth, textWidth: node.scrollWidth,
+      viewportHeight: node.clientHeight, textHeight: node.scrollHeight,
+    }));
+    expect(size.textWidth).toBeLessThanOrEqual(size.viewportWidth + 1);
+    expect(size.textHeight).toBeGreaterThan(size.viewportHeight);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
