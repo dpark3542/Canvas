@@ -28,6 +28,7 @@ export class FakeCodex implements CodexRpc {
   private readonly disconnects = new Set<CodexDisconnectListener>();
   private readonly threads = new Map<string, Thread>();
   private readonly goals = new Map<string, ThreadGoal>();
+  private readonly planEnabled = new Set<string>();
   private readonly held = new Map<string, Held>();
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
@@ -109,7 +110,7 @@ export class FakeCodex implements CodexRpc {
       if (contents.includes('Canvas progress checkpoint for this turn only.')) {
         this.progressInjections.push(thread.id);
         const held = this.held.get(thread.id);
-        if (held) this.emit('turn/plan/updated', { threadId: thread.id, turnId: held.turn.id, plan: [
+        if (held && this.planEnabled.has(thread.id)) this.emit('turn/plan/updated', { threadId: thread.id, turnId: held.turn.id, plan: [
           { step: 'Reproduce the session reorder bug', status: 'completed' },
           { step: 'Fix drag activation', status: 'completed' },
           { step: 'Run browser tests', status: 'completed' },
@@ -139,6 +140,7 @@ export class FakeCodex implements CodexRpc {
           modelProvider: typeof provider === 'string' ? provider : 'openai',
           reasoningEffort: typeof config.model_reasoning_effort === 'string' ? config.model_reasoning_effort : 'medium', createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' }, turns: [], queue: [], forkedFromId: null };
         this.threads.set(thread.id, thread);
+        if (config['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         this.emit('thread/started', { thread: this.publicThread(thread) });
         return this.response(thread) as T;
       }
@@ -159,6 +161,7 @@ export class FakeCodex implements CodexRpc {
       case 'thread/read': return { thread: this.publicThread(this.requireThread(params)) } as T;
       case 'thread/resume': {
         const thread = this.requireThread(params);
+        if (record(params.config)['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         if (this.updateTimestampOnResume) thread.recencyAt = thread.updatedAt = this.now();
         return this.response(thread, params.excludeTurns === true) as T;
       }
@@ -223,6 +226,7 @@ export class FakeCodex implements CodexRpc {
           createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' },
         };
         this.threads.set(thread.id, thread);
+        if (config['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         const goal = this.goals.get(source.id);
         if (goal && params.deferGoalContinuation === true) this.goals.set(thread.id, { ...copy(goal), threadId: thread.id });
         this.emit('thread/started', { thread: this.publicThread(thread), threadId: thread.id });
@@ -357,7 +361,7 @@ export class FakeCodex implements CodexRpc {
     }
     if (longProgress || prompt === 'short-progress-checklist') {
       this.held.set(thread.id, { thread, turn });
-      if (prompt === 'long-progress-already-planned') this.updateProgress([{ step: 'Existing plan step', status: 'inProgress' }]);
+      if (prompt === 'long-progress-already-planned' && this.planEnabled.has(thread.id)) this.updateProgress([{ step: 'Existing plan step', status: 'inProgress' }]);
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'check sidebar', commandActions: [], aggregatedOutput: 'Checked.', exitCode: 0 });
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'check browser', commandActions: [], aggregatedOutput: 'Checked.', exitCode: 0 });
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Checking the sidebar.**'], content: [] });

@@ -40,4 +40,13 @@ test('long-run progress works without hooks, and never requests a checklist for 
   assert.equal(fixture.requests.filter(({ method }) => method === 'turn/start').length, 4);
   assert(!fixture.requests.some(({ method }) => method === 'turn/steer' || method.startsWith('hooks/')));
   await finish();
+
+  // The common upgrade case: reopen a chat created without the plan tool.
+  const cold = fixture.codex.seedHistory(fixture.cwd, 1);
+  await app.agent.open({ path: cold.path });
+  await app.agent.command(cold.path, { type: 'prompt', message: 'long-progress-checklist' });
+  await wait(() => fixture.codex.progressInjections.length === 2);
+  assert.deepEqual(fixture.codex.progressInjections, [id, cold.id]);
+  assert.match(JSON.stringify(app.agent.view.transcript.messages), /Review the diff/);
+  await finish();
 });

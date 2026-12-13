@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
+import { orderedSessions } from '../folders.ts';
 import { createFixture } from './fixture.ts';
 
 test('preloads only the first five chats per folder in bounded pages without opening or acknowledging them', async () => {
@@ -32,7 +33,7 @@ test('preloads only the first five chats per folder in bounded pages without ope
       archivedSessions: [archived],
       sessionActivity: { [right[0]]: { completed: 10, read: 0 } },
     }));
-    const ordered = await app.sessions.list();
+    const ordered = orderedSessions(await app.sessions.list(), app.metadata.get().sessionOrder);
     const desired = [...ordered.filter(row => left.includes(row.path)).slice(0, 5), ...ordered.filter(row => right.includes(row.path)).slice(0, 5)];
     await expect.poll(() => reads.length).toBe(10);
     expect(reads.map(read => read.threadId).sort()).toEqual(desired.map(row => row.id).sort());
@@ -111,7 +112,7 @@ test('warm switches reuse the first page and request older native turns only on 
     const transcript = page.getByLabel('Conversation', { exact: true });
     await expect(transcript.getByText('History reply 75', { exact: true })).toBeInViewport();
     await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toBeEditable();
-    expect(requests('thread/resume').map(call => call.params)).toEqual([{ threadId: target.id, excludeTurns: true }]);
+    expect(requests('thread/resume').map(call => call.params)).toEqual([{ threadId: target.id, excludeTurns: true, config: { 'tools.update_plan.enabled': true } }]);
     expect(requests('thread/turns/list')).toHaveLength(1);
     expect(app.agent.view.transcript.messages).toHaveLength(40);
     await expect(transcript.getByText('History reply 55', { exact: true })).toHaveCount(0);

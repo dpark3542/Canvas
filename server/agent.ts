@@ -19,6 +19,10 @@ import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
 import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
 import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
 
+// Codex 0.172+ does not register update_plan by default. Opt in for Canvas
+// conversations, not the user's other clients or Canvas background workers.
+const progressToolConfig = { 'tools.update_plan.enabled': true };
+
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
 // Canvas only reads fields it displays and leaves unknown fields owned by Codex.
 type Native = Record<string, unknown>;
@@ -623,7 +627,7 @@ export class Agent {
   private async loadHistory(threadId: string): Promise<{ entries: NativeEntry[]; turns: NativeTurn[] }> {
     // Legacy hydration for new and rewritten sessions.
     let response: { thread?: unknown };
-    try { response = await this.codex.request<{ thread?: unknown }>('thread/resume', { threadId }); }
+    try { response = await this.codex.request<{ thread?: unknown }>('thread/resume', { threadId, config: progressToolConfig }); }
     catch (error) {
       // A newly-created Codex thread has no rollout until its first turn.
       if (error instanceof Error && /no rollout found/i.test(error.message)) return { entries: [], turns: [] };
@@ -905,7 +909,7 @@ export class Agent {
           if (!preview && first) void first.then(value => this.showOpeningPreview(opening, value?.preview)).catch(() => {});
           try {
             const resume = (excludeTurns: boolean) => this.codex.request<{ thread?: unknown }>('thread/resume', {
-              threadId: target.id, ...(excludeTurns ? { excludeTurns: true } : {}),
+              threadId: target.id, config: progressToolConfig, ...(excludeTurns ? { excludeTurns: true } : {}),
             });
             let response = await resume(canPage);
             let thread = nativeThread(response.thread);
@@ -952,7 +956,7 @@ export class Agent {
         else await this.retireActive();
         const response = await this.codex.request<{ thread?: unknown }>('thread/start', {
           cwd, ...(settings?.model ? { model: settings.model.id, modelProvider: settings.model.provider } : {}),
-          ...(settings?.thinkingLevel ? { config: { model_reasoning_effort: settings.thinkingLevel } } : {}),
+          config: { ...progressToolConfig, ...(settings?.thinkingLevel ? { model_reasoning_effort: settings.thinkingLevel } : {}) },
         });
         const run = await this.makeRun(nativeThread(response.thread), cwd, record(response) ?? {});
         // This new native history has no stale Canvas entries to clear.
@@ -1432,7 +1436,7 @@ export class Agent {
         threadId: run.thread.id, beforeTurnId: turnId, excludeTurns: true, cwd,
         ...(modelId ? { model: modelId, modelProvider: provider } : {}),
         ...(run.view.goal ? { deferGoalContinuation: true } : {}),
-        config: { model_reasoning_effort: effort },
+        config: { ...progressToolConfig, model_reasoning_effort: effort },
       });
       const fork = nativeThread(response.thread);
       if (fork.id === run.thread.id) throw new Error('Codex did not prepare a new conversation revision.');
