@@ -9,12 +9,12 @@ import { createFixture } from './fixture.ts';
 
 const supervisorToken = 'a'.repeat(64), launchToken = 'b'.repeat(64);
 
-async function setup(t: TestContext, supervised = true) {
+async function setup(t: TestContext, supervised = true, shutdownHook?: string) {
   const fixture = await createFixture();
   let shutdowns = 0;
   const app = await createCanvasServer({
     port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex,
-    ...(supervised ? { supervisor: { token: supervisorToken, launchToken, shutdown: () => { ++shutdowns; } } } : {}),
+    ...(supervised ? { supervisor: { token: supervisorToken, launchToken, shutdownHook, shutdown: () => { ++shutdowns; } } } : {}),
   });
   t.after(async () => { await app.close(); await fixture.close(); });
   const trusted = { Origin: app.url, 'X-Canvas-Request': '1', 'Content-Type': 'application/json' };
@@ -58,6 +58,23 @@ test('drain is private, locks API mutations, and shuts down only after an idle l
   assert.deepEqual(await (await control('shutdown')).json(), { locked: true });
   assert.equal(shutdowns(), 1);
   assert.equal((await control('unlock')).status, 409);
+});
+
+test('a validated scheduled shutdown stops even during an active turn', async t => {
+  const hookPath = '/fixture/scheduled.mjs';
+  const { app, fixture, post, Cookie, shutdowns } = await setup(t, true, hookPath);
+  await app.metadata.update(m => ({ ...m, autoShutdownEnabled: true, autoUpdateEnabled: false }));
+  const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.command(id, { type: 'prompt', message: 'thinking-live' });
+  assert.equal(app.agent.view.transcript.busy, true);
+  const auth = { Authorization: `Bearer ${supervisorToken}` };
+  const status = await (await post('/api/update/drain', { action: 'status' }, auth)).json();
+  const stop = { action: 'scheduled-shutdown', hookPath, hookVersion: status.hookVersion };
+  assert.equal((await post('/api/update/drain', stop, { Cookie })).status, 403);
+  assert.equal((await post('/api/update/drain', { ...stop, hookVersion: -1 }, auth)).status, 409);
+  assert.equal(shutdowns(), 0);
+  assert.equal((await post('/api/update/drain', stop, auth)).status, 200);
+  assert.equal(shutdowns(), 1);
 });
 
 test('normal Canvas has no supervisor-only drain endpoint', async t => {

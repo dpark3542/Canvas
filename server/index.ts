@@ -189,7 +189,13 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             const hookPath = await currentHook();
             return json(res, 200, { enabled, ...(hookPath ? { workVersion, hookPath, hookVersion } : {}) });
           }
-          if (input.workVersion !== undefined) {
+          const scheduled = input.action === 'scheduled-shutdown';
+          if (scheduled) {
+            const hookPath = await currentHook();
+            if (!hookPath || input.hookPath !== hookPath || input.hookVersion !== hookVersion || updateStopping) {
+              throw new Conflict('Canvas shutdown hook changed.');
+            }
+          } else if (input.workVersion !== undefined) {
             const hookPath = await currentHook();
             const currentHookVersion = input.hookVersion === hookVersion;
             if (!hookPath || input.workVersion !== workVersion ||
@@ -206,9 +212,9 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             draining = true;
             return json(res, 200, { locked: true });
           }
-          if (input.action === 'shutdown') {
-            if (!draining || !idleForUpdate()) throw new Conflict('Canvas must be locked and idle before restarting.');
-            updateStopping = true;
+          if (input.action === 'shutdown' || scheduled) {
+            if (!scheduled && (!draining || !idleForUpdate())) throw new Conflict('Canvas must be locked and idle before restarting.');
+            draining = updateStopping = true;
             const shutdown = () => {
               res.off('finish', shutdown);
               res.off('close', shutdown);
@@ -318,7 +324,11 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           res.write(`event: snapshot\ndata: ${JSON.stringify(agent.snapshot())}\n\n`);
           res.write(`event: sessions\ndata: ${JSON.stringify(sessions.cached())}\n\n`);
           clients.add(res);
-          const heartbeat = setInterval(() => res.write(': keepalive\n\n'), 15_000);
+          res.write(`event: metadata\ndata: ${JSON.stringify(metadata.get())}\n\n`);
+          const heartbeat = setInterval(() => {
+            if (res.writableEnded || res.destroyed || res.writableLength > 4 * 1024 * 1024) { res.destroy(); return; }
+            res.write('event: heartbeat\ndata: null\n\n');
+          }, 10_000);
           res.on('close', () => { clearInterval(heartbeat); clients.delete(res); });
           return;
         }

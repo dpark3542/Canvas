@@ -1,15 +1,16 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { parseProgress, progressDelayMs, progressInstruction, type ProgressStep } from '../progress.ts';
+import { observeProgressStep, parseProgress, progressDelayMs, progressInstruction, type ProgressStep, type ProgressStepInterval } from '../progress.ts';
 import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
   annotatedPrompt, emptyTranscript, messageText, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type ContextItem, type DisplayBlock, type HistoryPage, type ImageBlock, type SessionItem, type Message,
-  type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
+  type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type PendingCommandWake, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
 import { folderAncestors, folderStartPrompts, orderedSessions, UNSORTED } from '../folders.ts';
 import { CanvasBackground } from './background.ts';
+import { ExitNotifications, exitCallbackId, exitCallbackInput, exitSessionId, exitTool, exitToolResult, isExitCallback } from './exit-notifications.ts';
 import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
 import { expandPath, Sessions, validatePreferences, workingDirectory } from './sessions.ts';
@@ -54,7 +55,7 @@ type Run = {
   effort: ThinkingLevel;
   name?: string;
   activeTurnId?: string;
-  progressTurn?: { id: string; started: number; requested?: boolean; plan?: ProgressStep[]; block?: { assistant: LocalAssistant; index: number } };
+  progressTurn?: { id: string; started: number; requested?: boolean; plan?: ProgressStep[]; stepIntervals?: ProgressStepInterval[]; block?: { assistant: LocalAssistant; index: number } };
   activeTurns: Set<string>;
   assistants: Map<string, LocalAssistant[]>;
   assistantItems: Map<string, LocalAssistant>;
@@ -67,6 +68,7 @@ type Run = {
   queued: QueuedSubmission[];
   restoring: Set<string>;
   queueVersion: number;
+  exitEpoch?: number;
   goalVersion: number;
   awaitingQueuedTurn: boolean;
   queueWaitTimer?: ReturnType<typeof setTimeout>;
@@ -178,6 +180,10 @@ export class Agent {
   private readonly codex: CodexRpc;
   private readonly attachmentsDir: string;
   private readonly textWorker: CanvasBackground;
+  private readonly exitNotifications = new ExitNotifications();
+  private readonly exitChecks = new WeakSet<Run>();
+  private readonly exitCheckAgain = new WeakSet<Run>();
+  private readonly stopExitTool?: () => void;
   private readonly contextJobs = new Map<string, { messages: string[]; controller: AbortController }>();
   private contextSettingEpoch = 0;
   private readonly usage: CodexUsageService;
@@ -201,6 +207,7 @@ export class Agent {
     this.publish = publish;
     this.attachmentsDir = options.attachmentsDir;
     this.textWorker = new CanvasBackground(codex);
+    this.stopExitTool = codex.onExitTool?.(params => this.registerExit(text(params.threadId), params));
     this.view = this.blank(sessions.cwd);
     this.usage = new CodexUsageService(codex, lines => this.publish('usage', lines ?? null), sessions.cwd);
     this.unsubscribeNotification = codex.onNotification(notification => this.notification(notification));
@@ -342,11 +349,12 @@ export class Agent {
   }
   snapshot(): Snapshot {
     const { messages, tools, ...history } = this.historySlice(this.active);
-    return { ...this.view, usage: this.usage.current(), history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions() };
+    return { ...this.view, usage: this.usage.current(), history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions(), wakePendingSessions: this.wakePendingSessions() };
   }
   activeNativeThreadId(key?: string) { return key && this.active?.key === key ? this.active.thread.id : undefined; }
   idleForUpdate() {
     if (this.changing || this.contextJobs.size) return false;
+    if ([...this.runs.values()].some(run => this.exitNotifications.has(run.thread.id) || this.exitChecks.has(run))) return false;
     return [...this.runs.values()].every(run => !run.hydrating && !run.view.transcript.busy &&
       !run.activeTurnId && !run.activeTurns.size && !this.submitting.has(run) &&
       !run.queued.length && !run.awaitingQueuedTurn && !run.restoring.size && !run.contextSending &&
@@ -356,7 +364,30 @@ export class Agent {
     const active = this.active?.view.transcript.busy ? [this.active.key] : [];
     return [...new Set([...active, ...[...this.background.values()].filter(run => run.view.transcript.busy).map(run => run.key)])];
   }
-  private publishRuns() { this.publish('runs', this.runningSessions()); }
+  private wakePendingSessions(): PendingCommandWake[] {
+    return [...this.runs.values()].flatMap(run => {
+      if (run.disposed || run.preventQueueStart) return [];
+      const pending = this.exitNotifications.pending(run.thread.id);
+      const commands = pending.map(({ itemId, exited }) => {
+        const tool = run.toolsByItem.get(itemId);
+        const command = tool?.name === 'bash' ? text(record(tool.args)?.command) : undefined;
+        const preview = command && command.length > 2000 ? command.slice(0, 1999) + '…' : command;
+        return { itemId, command: preview, exited };
+      });
+      if (!commands.length && !this.exitChecks.has(run) &&
+          !run.queued.some(item => isExitCallback(item.clientUserMessageId, item.input))) return [];
+      return [{ sessionId: run.key, commands }];
+    });
+  }
+  private lastPublishedWakes = '';
+  private publishWakes() {
+    const pending = this.wakePendingSessions();
+    const key = JSON.stringify(pending);
+    if (key === this.lastPublishedWakes) return;
+    this.lastPublishedWakes = key;
+    this.publish('wake-pending', pending);
+  }
+  private publishRuns() { this.publish('runs', this.runningSessions()); this.publishWakes(); }
   private historySlice(run?: Run, before?: number): HistoryPage {
     const origin = run?.historyOrigin ?? 0;
     const page = historyPage(run?.view.transcript ?? this.view.transcript, this.historyRevision, before === undefined ? undefined : before - origin);
@@ -395,6 +426,12 @@ export class Agent {
   }
   private error(error: unknown) { this.publish('notice', error instanceof Error ? error.message : String(error)); }
   private disconnected(error: Error) {
+    this.exitNotifications.clear();
+    for (const run of this.runs.values()) {
+      run.exitEpoch = (run.exitEpoch ?? 0) + 1;
+      run.queued = run.queued.filter(item => !isExitCallback(item.clientUserMessageId, item.input));
+    }
+    this.publishWakes();
     this.preloads.clear();
     this.previousPreviews.clear();
     this.preloadDisabled = false;
@@ -508,7 +545,7 @@ export class Agent {
       steeringMode: 'one-at-a-time', followUpMode: 'one-at-a-time',
       sessionFile: run.key, sessionId: run.key, ...(run.name ? { sessionName: run.name } : {}),
       autoCompactionEnabled: true, messageCount: run.view.transcript.messages.length,
-      pendingMessageCount: run.queued.length,
+      pendingMessageCount: run.queued.filter(submission => !isExitCallback(submission.clientUserMessageId, submission.input)).length,
     };
   }
   private refreshState(run: Run, shouldPublish = run === this.active) {
@@ -543,10 +580,12 @@ export class Agent {
         void this.usage.refresh();
         this.publish('sessions-changed', null);
       } else if (this.background.get(run.thread.id) === run) {
-        if (run.view.goal?.status !== 'active') void this.disposeRun(run);
+        if (run.view.goal?.status !== 'active' && !this.exitNotifications.has(run.thread.id)) void this.disposeRun(run);
         this.publishRuns();
         this.publish('sessions-changed', null);
       }
+      this.exitNotifications.end(run.thread.id);
+      this.checkExit(run);
     }
     if (event.type === 'session_info_changed' || (event.type === 'message_end' && event.message.role === 'user')) this.publish('sessions-changed', null);
   }
@@ -663,6 +702,7 @@ export class Agent {
         if (item.type === 'userMessage') {
           this.sealAssistant(run, turnId);
           const inputs = array(item.content);
+          if (isExitCallback(item.clientId, inputs)) continue;
           messages.push(preview ? this.projectUser(this.displayInputs(inputs), timestamp, item.id, inputs)
             : await this.userFromItem(run, item, timestamp));
           continue;
@@ -820,21 +860,24 @@ export class Agent {
   private async disposeRun(run: Run, abort = false) {
     if (run.disposed) return;
     run.disposed = true;
+    this.exitNotifications.cancel(run.thread.id);
     this.clearQueuedTurnWait(run);
     if (abort && run.activeTurnId) await this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: run.activeTurnId }).catch(() => {});
     this.runs.delete(run.thread.id);
     this.background.delete(run.thread.id);
+    this.publishWakes();
   }
   private async retireActive() {
     const run = this.active;
     this.active = undefined;
-    if (run?.view.goal?.status === 'active') this.background.set(run.thread.id, run);
+    if (run && (run.view.goal?.status === 'active' || this.exitNotifications.has(run.thread.id))) this.background.set(run.thread.id, run);
     else if (run) { this.rememberPreview(run); await this.disposeRun(run); }
   }
   private finishChange() {
     this.changing = false; this.holdingTranscript = false;
     this.publish('snapshot', this.snapshot());
     this.queuePreloads();
+    for (const run of this.runs.values()) this.checkExit(run);
   }
   private async rememberActive(folderId?: string) {
     const path = this.active?.key;
@@ -955,7 +998,7 @@ export class Agent {
         if (this.active?.view.transcript.busy) this.detachRunning();
         else await this.retireActive();
         const response = await this.codex.request<{ thread?: unknown }>('thread/start', {
-          cwd, ...(settings?.model ? { model: settings.model.id, modelProvider: settings.model.provider } : {}),
+          cwd, ...(this.stopExitTool ? { dynamicTools: [exitTool] } : {}), ...(settings?.model ? { model: settings.model.id, modelProvider: settings.model.provider } : {}),
           config: { ...progressToolConfig, ...(settings?.thinkingLevel ? { model_reasoning_effort: settings.thinkingLevel } : {}) },
         });
         const run = await this.makeRun(nativeThread(response.thread), cwd, record(response) ?? {});
@@ -1110,6 +1153,7 @@ export class Agent {
       }
     } finally {
       this.submitting.delete(run);
+      this.checkExit(run);
     }
   }
   contextSettingChanged() {
@@ -1187,10 +1231,11 @@ export class Agent {
     run.goalVersion++;
     run.view.goal = goal ? { ...goal, threadId: run.key } : null;
     if (run === this.active && !this.holdingTranscript) this.publish('goal', { threadId: run.key, goal: run.view.goal });
-    if (goal?.status !== 'active' && this.background.get(run.thread.id) === run && !run.view.transcript.busy) {
+    if (goal?.status !== 'active' && this.background.get(run.thread.id) === run && !run.view.transcript.busy && !this.exitNotifications.has(run.thread.id)) {
       void this.disposeRun(run);
       this.publishRuns();
     }
+    this.checkExit(run);
   }
 
   private async changeGoal(run: Run, change: GoalAction) {
@@ -1234,6 +1279,9 @@ export class Agent {
         // Do not let a just-completed turn start one more native follow-up while
         // the user is stopping the conversation.
         run.preventQueueStart = true;
+        run.exitEpoch = (run.exitEpoch ?? 0) + 1;
+        this.exitNotifications.cancel(run.thread.id);
+        this.publishWakes();
         await this.clearQueue(run);
         if (run.activeTurnId) await this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: run.activeTurnId });
         return;
@@ -1284,6 +1332,96 @@ export class Agent {
     this.publishQueue(run, submissions);
     return submissions;
   }
+  private async registerExit(threadId: string | undefined, params: Native) {
+    const run = threadId ? this.runs.get(threadId) : undefined;
+    const turnId = text(params.turnId), args = record(params.arguments), sessionId = exitSessionId(args?.session_id);
+    if (!threadId || !run || run.disposed || this.stopped || run.preventQueueStart || !turnId || !run.activeTurns.has(turnId) ||
+        !args || Object.keys(args).length !== 1 || !sessionId) {
+      return exitToolResult(false, 'Use the session ID returned by a native background command in this conversation.');
+    }
+    this.exitNotifications.begin(threadId);
+    try {
+      let cursor: unknown = null;
+      // The terminal list is read-only; do not trust model-supplied process or item IDs.
+      for (let page = 0; page < 4; page++) {
+        const response = await this.codex.request<{ data?: unknown; nextCursor?: unknown }>('thread/backgroundTerminals/list', { threadId, cursor, limit: 50 });
+        if (run.disposed || this.stopped || run.preventQueueStart || !run.activeTurns.has(turnId)) break;
+        if (this.exitNotifications.register(threadId, turnId, sessionId, response.data)) {
+          this.publishWakes();
+          return exitToolResult(true, 'Registered. Canvas will notify you after the command finishes and this conversation is idle.');
+        }
+        cursor = response.nextCursor;
+        if (!cursor) break;
+      }
+      return exitToolResult(false, 'Canvas could not find that native background command, or there are too many commands registered.');
+    } catch {
+      return exitToolResult(false, 'This Codex connection does not provide background command tracking.');
+    }
+  }
+
+  private canAdmitExit(run: Run) {
+    return !this.stopped && !this.changing && !run.disposed && !run.hydrating && !run.preventQueueStart &&
+      !run.view.transcript.busy && !run.activeTurns.size && !run.awaitingQueuedTurn && !run.queued.length &&
+      !run.restoring.size && !this.submitting.has(run) && run.view.goal?.status !== 'active' &&
+      !this.sessions.metadata.get().archivedSessions?.includes(run.key);
+  }
+
+  private checkExit(run: Run) {
+    const threadId = run.thread.id;
+    if (!this.canAdmitExit(run) || !this.exitNotifications.ready(threadId)) return;
+    if (this.exitChecks.has(run)) { this.exitCheckAgain.add(run); return; }
+    this.exitChecks.add(run);
+    const epoch = run.exitEpoch;
+    void (async () => {
+      const [queue, native, goal] = await Promise.all([
+        this.loadQueue(threadId),
+        this.codex.request<{ thread?: unknown }>('thread/read', { threadId, includeTurns: false }),
+        this.codex.request<{ goal?: ThreadGoal | null }>('thread/goal/get', { threadId }),
+      ]);
+      const thread = record(native.thread);
+      if (epoch !== run.exitEpoch || !this.canAdmitExit(run) || queue.length || thread?.id !== threadId ||
+          record(thread.status)?.type !== 'idle' || goal.goal?.status === 'active') return;
+      // turn/start may steer an existing turn on 0.172. Native queue admission
+      // is the non-interrupting primitive, including when a new user turn wins
+      // a race after the idle check. Never retry an ambiguous admission.
+      const exits = this.exitNotifications.take(threadId);
+      if (!exits.length) return;
+      this.submitting.add(run);
+      try {
+        const response = await this.codex.request<{ queuedSubmission?: unknown }>('thread/queue/add', {
+          threadId, input: exitCallbackInput(exits), clientUserMessageId: exitCallbackId(randomUUID()),
+        });
+        const cancelled = run.preventQueueStart || epoch !== run.exitEpoch || run.disposed || this.stopped;
+        if (!run.activeTurns.size && !cancelled) {
+          run.awaitingQueuedTurn = true;
+          this.clearQueuedTurnWait(run);
+          run.queueWaitTimer = setTimeout(() => { void this.queueStartTimedOut(run); }, 15_000);
+          run.queueWaitTimer.unref();
+        }
+        if (cancelled && !this.stopped && !run.disposed) {
+          const id = text(record(response.queuedSubmission)?.id);
+          if (id) await this.codex.request('thread/queue/delete', { threadId, queuedSubmissionId: id }).catch(() => {});
+        }
+      } finally {
+        this.submitting.delete(run);
+      }
+    })().catch(() => {
+      // No automatic retries after transport or unsupported-method errors.
+      // Drop outstanding work rather than retaining a run that cannot wake.
+      this.exitNotifications.cancel(threadId);
+    }).finally(() => {
+        this.exitChecks.delete(run);
+        this.exitNotifications.end(threadId);
+        this.publishWakes();
+        if (this.exitCheckAgain.delete(run)) this.checkExit(run);
+        if (this.background.get(threadId) === run && !run.view.transcript.busy && !run.activeTurns.size &&
+            run.view.goal?.status !== 'active' && !this.exitNotifications.has(threadId) && !run.queued.length &&
+            !run.awaitingQueuedTurn) {
+          void this.disposeRun(run);
+        }
+      });
+  }
+
   private async loadQueue(threadId: string) {
     const submissions: QueuedSubmission[] = [];
     let cursor: unknown = null;
@@ -1301,7 +1439,8 @@ export class Agent {
   }
   private publishQueue(run: Run, submissions: QueuedSubmission[]) {
     run.queued = submissions;
-    const followUp = submissions.map(({ id, input }) => ({
+    this.publishWakes();
+    const followUp = submissions.filter(submission => !isExitCallback(submission.clientUserMessageId, submission.input)).map(({ id, input }) => ({
       id,
       text: array(input).map(raw => {
         const item = record(raw);
@@ -1310,6 +1449,7 @@ export class Agent {
     }));
     this.dispatch(run, { type: 'queue_update', steering: [], followUp });
     this.refreshState(run);
+    this.checkExit(run);
   }
   private async queuedDraft(submission: QueuedSubmission): Promise<{ message: string; images: PromptImage[]; capabilities?: CapabilityTag[] }> {
     const unavailable = () => new Conflict('This follow-up contains an attachment or input Canvas cannot restore. It is still queued.');
@@ -1458,6 +1598,7 @@ export class Agent {
         sessionVersions: { ...metadata.sessionVersions, [key]: [...this.sessions.versions(key, metadata), fork.id] },
       }));
       committed = true;
+      this.exitNotifications.cancel(run.thread.id);
       await this.retireActive();
       this.activate(candidate);
       this.publish('metadata', next);
@@ -1601,6 +1742,7 @@ export class Agent {
         break;
       }
       case 'thread/queue/changed': void this.refreshQueue(run).catch(error => this.error(error)); break;
+      case 'thread/status/changed': if (record(params.status)?.type === 'idle') this.checkExit(run); break;
       case 'thread/compacted':
         run.contextEpoch++;
         if (run.view.transcript.activity !== 'Compacting context') this.dispatch(run, { type: 'compaction_start' });
@@ -1625,7 +1767,17 @@ export class Agent {
       }
       case 'turn/plan/updated': this.progressUpdated(run, params); break;
       case 'item/started': this.itemStarted(run, params); break;
-      case 'item/completed': this.itemCompleted(run, params); break;
+      case 'item/completed': {
+        const item = nativeItem(params.item), turnId = this.turnId(params);
+        if (item?.type === 'commandExecution' && turnId && !run.preventQueueStart) {
+          if (run.activeTurns.has(turnId) && typeof item.processId === 'string') this.exitNotifications.begin(run.thread.id);
+          this.exitNotifications.completed(run.thread.id, turnId, item);
+          this.checkExit(run);
+        }
+        this.itemCompleted(run, params);
+        if (item?.type === 'commandExecution' && this.exitNotifications.has(run.thread.id)) this.publishWakes();
+        break;
+      }
       case 'item/agentMessage/delta': this.agentDelta(run, params); break;
       case 'item/reasoning/textDelta': break; // Content is not a summary or title.
       case 'item/reasoning/summaryTextDelta': this.reasoningDelta(run, params, true); break;
@@ -1636,6 +1788,8 @@ export class Agent {
       case 'item/fileChange/patchUpdated': this.fileChangePatch(run, params); break;
       case 'turn/completed': this.turnCompleted(run, params); break;
       case 'thread/deleted':
+        this.exitNotifications.cancel(run.thread.id);
+        this.publishWakes();
         if (run === this.active && this.deleting !== run.thread.id) this.error('This Codex conversation was deleted.');
         break;
     }
@@ -1689,6 +1843,7 @@ export class Agent {
     if (run.seenItems.has(item.id)) return;
     run.seenItems.add(item.id);
     if (item.type === 'userMessage') {
+      if (isExitCallback(item.clientId, item.content)) { this.sealAssistant(run, turnId); return; }
       const clientId = text(item.clientId), local = clientId ? run.localUsers.get(clientId) : undefined;
       if (local) {
         if (local.queuedContext) { local.queuedContext = false; this.recordContexts(run, messageText(local.message)); }
@@ -1873,8 +2028,10 @@ export class Agent {
     if (!turn || turn.id !== params.turnId || !run.activeTurns.has(turn.id)) return;
     const steps = parseProgress(params.plan);
     if (!steps) return;
+    const now = Date.now();
     turn.plan = steps;
-    if (Date.now() - turn.started < progressDelayMs ||
+    turn.stepIntervals = observeProgressStep(turn.stepIntervals ?? [], steps, now);
+    if (now - turn.started < progressDelayMs ||
         (!turn.block && !steps.some(step => step.status !== 'completed'))) return;
     if (!turn.block) {
       const assistant = this.assistant(run, turn.id);
@@ -1882,7 +2039,8 @@ export class Agent {
     }
     const { assistant, index } = turn.block;
     const previous = assistant.message.content[index];
-    const progress = { type: 'progress' as const, steps, startedAtMs: previous?.type === 'progress' ? previous.startedAtMs : Date.now() };
+    const progress = { type: 'progress' as const, steps, stepIntervals: turn.stepIntervals,
+      startedAtMs: previous?.type === 'progress' ? previous.startedAtMs : now };
     assistant.message.content[index] = progress;
     this.updateAssistant(run, assistant, { type: 'progress', contentIndex: index, progress });
   }
@@ -1894,7 +2052,11 @@ export class Agent {
     if (run.progressTurn?.id === turn.id) {
       const block = run.progressTurn.block;
       const progress = block?.assistant.message.content[block.index];
-      if (progress?.type === 'progress') progress.completedAtMs = Date.now();
+      if (progress?.type === 'progress') {
+        const now = Date.now();
+        progress.completedAtMs = now;
+        progress.stepIntervals = observeProgressStep(progress.stepIntervals ?? [], [], now);
+      }
       run.progressTurn = undefined;
     }
     if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
@@ -1918,6 +2080,7 @@ export class Agent {
     await this.refreshQueue(run).catch(error => this.error(error));
     if (run.disposed || run.activeTurns.size) return;
     if (aborted || run.preventQueueStart) {
+      this.exitNotifications.cancel(run.thread.id);
       run.awaitingQueuedTurn = false;
       this.clearQueuedTurnWait(run);
       this.settle(run, aborted);
@@ -1935,12 +2098,22 @@ export class Agent {
   private async queueStartTimedOut(run: Run) {
     run.queueWaitTimer = undefined;
     if (run.disposed || run.activeTurns.size || run.preventQueueStart) return;
-    await this.refreshQueue(run).catch(error => this.error(error));
+    const submissions = await this.refreshQueue(run).catch(() => run.queued);
     if (run.disposed || run.activeTurns.size) return;
-    // Keep any unstarted native submission visible so the user can restore it;
-    // Canvas must not silently re-submit or duplicate it.
+    // Ordinary follow-ups stay visible for the user to recover. Discard
+    // synthetic entries that the native queue did not advance; never replay.
+    await this.deleteExitSubmissions(run, submissions);
+    if (run.disposed || run.activeTurns.size) return;
     run.awaitingQueuedTurn = false;
     this.settle(run);
+    if (this.background.get(run.thread.id) === run && !run.view.transcript.busy &&
+        !run.queued.length && run.view.goal?.status !== 'active' && !this.exitNotifications.has(run.thread.id)) {
+      void this.disposeRun(run);
+    }
+  }
+  private async deleteExitSubmissions(run: Run, submissions: QueuedSubmission[]) {
+    await Promise.all(submissions.flatMap(submission => isExitCallback(submission.clientUserMessageId, submission.input)
+      ? [this.codex.request('thread/queue/delete', { threadId: run.thread.id, queuedSubmissionId: submission.id }).catch(() => {})] : []));
   }
 
   async stop() {
@@ -1954,12 +2127,15 @@ export class Agent {
     for (const job of this.contextJobs.values()) job.controller.abort();
     this.contextJobs.clear();
     this.textWorker.close();
+    this.exitNotifications.clear();
+    this.stopExitTool?.();
     this.unsubscribeNotification(); this.unsubscribeNotice(); this.unsubscribeDisconnect();
     const runs = [...new Set([this.active, ...this.background.values()].filter((run): run is Run => !!run))];
     this.active = undefined; this.background.clear(); this.runs.clear();
     await Promise.all(runs.map(async run => {
       run.disposed = true;
       this.clearQueuedTurnWait(run);
+      await this.deleteExitSubmissions(run, run.queued);
       if (run.activeTurnId) await this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId: run.activeTurnId }).catch(error => this.error(error));
     }));
   }

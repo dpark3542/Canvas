@@ -1,7 +1,7 @@
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PromptImage } from '../shared.ts';
+import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -12,12 +12,14 @@ import { Composer } from './Composer.tsx';
 import { getDraft, loadDraft, saveDraft, type Draft } from './drafts.ts';
 import { hasUnsavedPromptDraft, hasUnsentPromptDraft, takeUpdateResume, Updater } from './Updater.tsx';
 import { GoalCard, GoalDialog } from './Goal.tsx';
+import { BackgroundWakeCard } from './ComposerStatus.tsx';
 import { goalSlashCommand, type GoalAction, type ThreadGoal } from '../goals.ts';
 import { TextDialog, FolderDialog, FolderPromptDialog, RewriteDialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
 import { SelectionExpansion } from './selection.ts';
 import { matches, shortcuts } from './shortcuts.ts';
 import { SessionHeaderTitle } from './SessionHeaderTitle.tsx';
+import { useShutdownWakeLock } from './useShutdownWakeLock.ts';
 import { useUnreadNotifications } from './unreadNotifications.ts';
 import { listenForSessionMouseButtons, SessionHistory } from './sessionHistory.ts';
 
@@ -47,6 +49,9 @@ const mobileLayout = '(max-width: 760px)';
 export function App() {
   const [boot, setBoot] = useState<Bootstrap>();
   const [metadata, setMetadata] = useState<Metadata>();
+  const [shutdownDeadline, setShutdownDeadline] = useState<number>();
+  const scheduledShutdown = metadata?.autoShutdownEnabled === true ? shutdownDeadline : undefined;
+  useShutdownWakeLock(scheduledShutdown !== undefined);
   const [vscodeSSHHost, setVSCodeSSHHost] = useState(loadVSCodeSSHHost);
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -167,6 +172,8 @@ export function App() {
   useEffect(() => {
     let events: EventSource | undefined;
     let refreshTimer: ReturnType<typeof setInterval> | undefined;
+    let liveTimer: ReturnType<typeof setInterval> | undefined;
+    let lastLivePacket = 0;
     let disposed = false;
     let refreshing = false;
     async function refreshSessions() {
@@ -186,8 +193,33 @@ export function App() {
       const initial = await api<Bootstrap>('/api/bootstrap');
       if (disposed) return;
       setBoot(initial); setMetadata(initial.metadata); setSessions(initial.sessions);
-      events = new EventSource('/api/events');
-      function listen<T>(name: string, receive: (data: T) => void) { events!.addEventListener(name, event => { if (!disposed) receive(JSON.parse((event as MessageEvent).data)); }); }
+      openLiveStream();
+      refreshTimer = setInterval(() => { void refreshSessions(); }, 30_000);
+      liveTimer = setInterval(recoverLiveStream, 5_000);
+      document.addEventListener('visibilitychange', recoverLiveStream);
+      window.addEventListener('pageshow', recoverLiveStream);
+    }
+    function recoverLiveStream() {
+      if (disposed || !events || events.readyState === EventSource.CLOSED ||
+          document.visibilityState !== 'visible' || Date.now() - lastLivePacket < 30_000) return;
+      setConnected(false);
+      setSessionPreview(undefined);
+      openLiveStream();
+    }
+    function openLiveStream() {
+      events?.close();
+      const source = new EventSource('/api/events');
+      events = source;
+      lastLivePacket = Date.now();
+      const current = () => !disposed && events === source;
+      function listen<T>(name: string, receive: (data: T) => void) {
+        source.addEventListener(name, event => {
+          if (!current()) return;
+          lastLivePacket = Date.now();
+          receive(JSON.parse((event as MessageEvent).data));
+        });
+      }
+      listen('heartbeat', () => {});
       listen<SessionPreview>('session-preview', preview => {
         if (openingSession.current?.path === preview.path) {
           setSessionPreview(preview);
@@ -195,6 +227,7 @@ export function App() {
         }
       });
       listen<Snapshot>('snapshot', snapshot => {
+        setConnected(true);
         setSessionPreview(undefined);
         setView(snapshot);
         const resumeSession = takeUpdateResume();
@@ -205,6 +238,7 @@ export function App() {
       listen<SessionItem[]>('sessions', setSessions);
       listen<{ threadId: string; goal: ThreadGoal | null }>('goal', ({ threadId, goal }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal } : v));
       listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
+      listen<PendingCommandWake[]>('wake-pending', wakePendingSessions => setView(value => ({ ...value, wakePendingSessions })));
       listen<SessionState>('state', state => setView(v => ({ ...v, state })));
       listen<CanvasAgentEvent>('agent', event => setView(v => {
         let state = v.state;
@@ -217,12 +251,20 @@ export function App() {
       listen<string>('notice', setNotice);
       listen<UsageReadout | null>('usage', usage => setView(v => ({ ...v, usage: usage ?? undefined })));
       listen('sessions-changed', () => { void refreshSessions(); });
-      refreshTimer = setInterval(() => { void refreshSessions(); }, 30_000);
-      events.onopen = () => setConnected(true);
-      events.onerror = () => { setConnected(false); setSessionPreview(undefined); if (events?.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.'); };
+      source.onerror = () => {
+        if (!current()) return;
+        setConnected(false);
+        setSessionPreview(undefined);
+        if (source.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.');
+      };
     }
     void connect().catch(error => { if (!disposed) report(error); });
-    return () => { disposed = true; clearInterval(refreshTimer); events?.close(); };
+    return () => {
+      disposed = true;
+      clearInterval(refreshTimer); clearInterval(liveTimer); events?.close();
+      document.removeEventListener('visibilitychange', recoverLiveStream);
+      window.removeEventListener('pageshow', recoverLiveStream);
+    };
   }, []);
   const loadEarlier = useCallback((before: string) => api<HistoryPage>('/api/history', { sessionId, before }), [sessionId]);
   const modelId = view.state?.model?.id, provider = view.state?.model?.provider;
@@ -580,12 +622,14 @@ export function App() {
   const availableRightWidth = Math.floor(viewportWidth - (sidebarHidden ? 48 : width) - 140);
   const rightMax = Math.max(sidebarSizes.min, Math.min(sidebarSizes.max, availableRightWidth));
   const rightWidth = Math.min(rightMax, rightResizeWidth ?? metadata?.rightPaneWidth ?? sidebarSizes.right);
+  const pendingWake = connected ? view.wakePendingSessions?.find(wake => wake.sessionId === active) : undefined;
   return <><div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px`, '--right-pane-open-width': `${rightWidth}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
-      {metadata && <Sidebar metadata={metadata} homeDirectory={boot?.homeDirectory ?? ''} vscodeSSHHost={vscodeSSHHost} saveVSCodeSSHHost={saveVSCodeSSHHost} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} shutdownHook={boot?.shutdownHook} saveShutdownHook={boot?.shutdownHookEditable ? async path => {
+      {metadata && <Sidebar metadata={metadata} homeDirectory={boot?.homeDirectory ?? ''} vscodeSSHHost={vscodeSSHHost} saveVSCodeSSHHost={saveVSCodeSSHHost} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} shutdownHook={boot?.shutdownHook} shutdownDeadline={scheduledShutdown} saveShutdownHook={boot?.shutdownHookEditable ? async path => {
         const { shutdownHook } = await api<{ shutdownHook: string | null }>('/api/shutdown-hook', { path });
+        setShutdownDeadline(undefined);
         setBoot(current => current && { ...current, shutdownHook: shutdownHook ?? undefined });
-      } : undefined} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      } : undefined} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>
@@ -607,7 +651,10 @@ export function App() {
         : <Conversation vscodeSSHHost={vscodeSSHHost} key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} followSent={followSent?.sessionId === sessionId ? followSent?.turn : undefined} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} searchFocus={searchFocus?.path === active ? searchFocus?.key : undefined} onSearchFocusDone={finishSearchJump} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !view.transcript.busy && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}
       <div className="composer-area" hidden={!!sessionPreview}>
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
-        <Composer key={draftKey} goalBar={view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
+        <Composer key={draftKey} statusRows={(view.goal || pendingWake) && <>
+          {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
+          {pendingWake && <BackgroundWakeCard wake={pendingWake} activeGoal={view.goal?.status === 'active'} />}
+        </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>
     </main>
     {metadata && !narrow && !rightPaneOpen && <div className="sidebar-rail sidebar-rail-right">
@@ -630,7 +677,7 @@ export function App() {
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
   </div>
     {searchOpen && <SearchAll sessions={allSessions} metadata={metadata} onClose={() => setSearchOpen(false)} onChoose={openSearchResult} />}
-    <Updater enabled={!!boot} sessionId={sessionId} promptText={draft.text} isBlocked={shutdown =>
+    <Updater enabled={!!boot} onShutdownDeadline={setShutdownDeadline} sessionId={sessionId} promptText={draft.text} isBlocked={shutdown =>
     !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.session-header-edit, .sidebar-hooks[open] .hook-path[data-unsaved], .sidebar-settings[open] .inline-preference-edit, .sidebar-row-context:popover-open .inline-preference-edit') ||
     view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' ||
     !!view.state?.pendingMessageCount || hasUnsentNoteDraft(undefined, metadata?.archivedSessions) ||

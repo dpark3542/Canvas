@@ -6,6 +6,7 @@ import { HooksMenu } from './HooksMenu.tsx';
 import { UsagePanel } from './UsagePanel.tsx';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import { Icon } from './Icon.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 import { shortcuts } from './shortcuts.ts';
 import { validVSCodeSSHHost } from './workspaceFileLink.ts';
 
@@ -23,9 +24,9 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' };
 type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
-export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, saveShutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, shutdownDeadline, saveShutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
-  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; shutdownHook?: string; saveShutdownHook?: (path: string) => Promise<void>; sessions: SessionItem[]; active?: string; working: Set<string>; pending: boolean; usage?: UsageReadout;
+  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownDeadline?: number; saveShutdownHook?: (path: string) => Promise<void>; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
   onNew: (folderId: string) => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
@@ -187,6 +188,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   function row(session: SessionItem, folder: string) {
     const title = sessionTitle(session);
     const receipt = metadata.sessionActivity?.[session.path];
+    const wake = wakePending.has(session.path);
     const status = working.has(session.path) ? 'working' : receipt && receipt.completed > receipt.read ? 'unread' : 'read';
     const statusLabel = status === 'working' ? 'Working' : status === 'unread' ? 'Finished · unread' : 'Finished · read';
     return <div className={`session-item ${session.path === active ? 'active' : ''} ${dragged === session.path ? 'dragging' : ''}`}
@@ -214,7 +216,8 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
       }}>
       <button className="session-row" data-session-path={session.path} aria-current={session.path === active ? 'page' : undefined} title={`${title}\n${session.cwd}`} onClick={() => onResume(session.path)} onKeyDown={event => { if (isMenuKey(event)) openRowMenu(event, { kind: 'session', key: session.path }); }} disabled={pending} draggable={!pending} onDragStart={event => startDrag(event, 'session', session.path)} onDragEnd={endDrag}>
         <span className="session-title">{title}</span>
-        <span className={`session-indicator indicator-${status}`} role="img" aria-label={statusLabel} title={status === 'read' ? 'Caught up' : statusLabel}><Icon name={status === 'read' ? 'check' : status === 'unread' ? 'dot' : 'spinner'} size={16} /></span>
+        {wake && <StatusBadge state="wake" label="Background wake-up pending" title="Background" />}
+        {(!wake || status !== 'read') && <StatusBadge state={status} label={statusLabel} title={status === 'read' ? 'Caught up' : statusLabel} />}
       </button>
     </div>;
   }
@@ -332,10 +335,29 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
           </div>
         </details>
         <HooksMenu autoShutdownEnabled={autoShutdownEnabled && !!(saveShutdownHook || shutdownHook)} shutdownHook={shutdownHook} saveShutdownHook={saveShutdownHook} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
+        {autoShutdownEnabled && shutdownDeadline !== undefined && <ShutdownCountdown key={shutdownDeadline} deadline={shutdownDeadline} />}
         </div>
       </div>
     </aside>
   </>;
+}
+
+function ShutdownCountdown({ deadline }: { deadline: number }) {
+  const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    function update() {
+      const remaining = Math.max(0, deadline - Date.now());
+      setSeconds(Math.ceil(remaining / 1000));
+      if (remaining > 0) timer = setTimeout(update, remaining % 1000 || 1000);
+    }
+    update();
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(deadline);
+  return <span className="shutdown-countdown" role="timer" aria-label="Time until shutdown" title={time}>
+    <Icon name="clock" />{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
+  </span>;
 }
 
 function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disabled, validate, save, suggest }: {

@@ -19,6 +19,10 @@ export function ActivityStack({ as: Stack = 'div', inset = false, className, ...
   return <Stack {...props} className={['activity-stack', inset && 'activity-inset', className].filter(Boolean).join(' ')} />;
 }
 
+export function MotionExpand({ children, native = false }: { children: ReactNode; native?: boolean }) {
+  return <div className="motion-expand" data-native={native || undefined}><div className="motion-expand-inner">{children}</div></div>;
+}
+
 type DisclosureProps = Omit<ComponentPropsWithoutRef<'details'>, 'children' | 'open' | 'onToggle'> & {
   summary: ReactNode; summaryClassName?: string; children: () => ReactNode; initialOpen?: boolean; autoOpen?: boolean; keepMounted?: boolean; suspended?: boolean; onInspect?: () => void;
 };
@@ -29,7 +33,7 @@ export function Disclosure({ summary, summaryClassName, children, initialOpen = 
     if (event.currentTarget.open === open) return;
     setManual(event.currentTarget.open);
     if (event.currentTarget.open) onInspect?.();
-  }}><summary className={summaryClassName}>{summary}</summary>{!suspended && (open || keepMounted) && children()}</details>;
+  }}><summary className={summaryClassName}>{summary}</summary>{!suspended && (open || keepMounted) && <MotionExpand native>{children()}</MotionExpand>}</details>;
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {

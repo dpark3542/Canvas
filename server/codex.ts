@@ -1,9 +1,11 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { exitTool, exitToolResult } from './exit-notifications.ts';
 
 export type CodexNotification = { method: string; params: Record<string, unknown> };
 export type CodexNoticeListener = (message: string) => void;
 export type CodexNotificationListener = (notification: CodexNotification) => void;
 export type CodexDisconnectListener = (error: Error) => void;
+export type CodexExitToolHandler = (params: Record<string, unknown>) => Promise<unknown>;
 
 /** The small JSON-RPC surface Canvas needs from a persistent Codex app-server. */
 export interface CodexRpc {
@@ -13,6 +15,7 @@ export interface CodexRpc {
   onNotification(listener: CodexNotificationListener): () => void;
   onNotice(listener: CodexNoticeListener): () => void;
   onDisconnect(listener: CodexDisconnectListener): () => void;
+  onExitTool?(handler: CodexExitToolHandler): () => void;
   close(): Promise<void>;
 }
 
@@ -51,6 +54,7 @@ export class CodexAppServer implements CodexRpc {
   private readonly notifications = new Set<CodexNotificationListener>();
   private readonly notices = new Set<CodexNoticeListener>();
   private readonly disconnects = new Set<CodexDisconnectListener>();
+  private exitToolHandler?: CodexExitToolHandler;
   private nextId = 1;
   private buffer = '';
   private ready = false;
@@ -73,6 +77,10 @@ export class CodexAppServer implements CodexRpc {
   onDisconnect(listener: CodexDisconnectListener) {
     this.disconnects.add(listener);
     return () => this.disconnects.delete(listener);
+  }
+  onExitTool(handler: CodexExitToolHandler) {
+    this.exitToolHandler = handler;
+    return () => { if (this.exitToolHandler === handler) this.exitToolHandler = undefined; };
   }
   private notice(message: string) {
     for (const listener of this.notices) listener(message);
@@ -192,6 +200,19 @@ export class CodexAppServer implements CodexRpc {
 
   private handle(message: RpcMessage) {
     if (message.method && message.id !== undefined) {
+      const params = message.params;
+      if (message.method === 'item/tool/call' && params?.tool === exitTool.name &&
+          (params.namespace === undefined || params.namespace === null) && this.exitToolHandler) {
+        const id = message.id;
+        const child = this.child;
+        const handler = this.exitToolHandler;
+        void Promise.resolve().then(() => handler(params))
+          .catch(() => exitToolResult(false, 'Canvas could not register this background command.'))
+          .then(result => {
+            if (this.child === child && child?.stdin.writable) this.send({ id, result });
+          }).catch(() => { /* This transport may have closed during the callback. */ });
+        return;
+      }
       // Auto Review runs inside Codex. Unexpected client requests are not
       // forwarded to the browser and never receive an approval from Canvas.
       this.send({ id: message.id, error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });

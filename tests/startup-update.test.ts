@@ -23,6 +23,10 @@ const source = `
     } else if (req.url === '/api/bootstrap') {
       res.setHeader('Content-Type', 'application/json');
       res.end(JSON.stringify({ metadata: {}, build: BUILD, runDir: fileURLToPath(new URL('..', import.meta.url)) }));
+    } else if (req.url === '/api/events') {
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      res.write('event: fixture\\ndata: null\\n\\n');
+      setTimeout(() => res.destroy(), 100);
     } else if (req.url === '/api/update/drain') {
       let body = '';
       for await (const chunk of req) body += chunk;
@@ -133,6 +137,22 @@ test('an unreachable Git origin does not prevent Canvas startup', { timeout: 15_
   assert.equal(await fixture.launch(), 1);
   assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
   assert(fixture.logs.some(line => line.startsWith('Canvas update skipped:')));
+});
+
+test('an interrupted upstream event stream closes at the public port without killing the launcher', { timeout: 15_000 }, async t => {
+  const fixture = await setup(t, undefined, { defer: true });
+  fixture.git('remote', 'set-url', 'origin', '.cache/missing-origin');
+  const instance = await fixture.start();
+  try {
+    const stream = await fetch(instance.url + '/api/events', { signal: AbortSignal.timeout(3_000) });
+    assert.equal(stream.status, 200);
+    const reader = stream.body!.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value), /event: fixture/);
+    await assert.rejects(reader.read(), /terminated/);
+    const app = await fetch(instance.url + '/api/bootstrap');
+    assert.equal((await app.json()).build, 1);
+    assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
+  } finally { await instance.close(); }
 });
 
 test('a candidate that cannot launch falls back without moving main', { skip: !process.env.npm_execpath, timeout: 30_000 }, async t => {

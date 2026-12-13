@@ -79,9 +79,11 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 }
 .session-row { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; text-align: left; padding: 9px; font-size: 14px; line-height: 1.3; }
 .session-title { flex: 1; }
-.session-indicator { display: grid; place-items: center; flex: 0 0 22px; height: 22px; border-radius: 50%; background: color-mix(in srgb, currentColor 12%, transparent); }
+.status-badge { display: grid; place-items: center; flex: 0 0 22px; width: 22px; height: 22px; border-radius: 50%; background: color-mix(in srgb, currentColor 12%, transparent); }
 .indicator-read { color: var(--sidebar-read); }
 .indicator-unread { color: var(--sidebar-unread); }
+.indicator-wake { color: #7351a1; }
+.indicator-open { color: var(--muted); }
 .indicator-working { color: var(--sidebar-running); }
 @media (prefers-reduced-motion: no-preference) { .indicator-working svg { animation: status-spin 1s linear infinite; } }
 @keyframes status-spin { to { transform: rotate(360deg); } }
@@ -95,6 +97,7 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .sidebar-footer { padding: 12px 10px 2px; font-size: 12px; color: var(--muted); border-top: 1px solid var(--border); }
 .usage-panel { line-height: 1.8; overflow-wrap: anywhere; margin-inline: -10px; padding: 0 10px 7px; border-bottom: 1px solid var(--border); }
 .usage-panel > strong { display: block; color: var(--text); font-weight: 550; margin-bottom: 3px; }
+.usage-panel > strong > a { color: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .usage-table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; line-height: 1.4; }
 .usage-table :is(th, td) { padding: 3px 5px; text-align: right; vertical-align: baseline; }
 .usage-table th { font-weight: 500; }
@@ -103,8 +106,10 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .usage-table tbody { color: var(--text); }
 .usage-table tbody td:last-child { color: var(--muted); }
 .sidebar-footer-controls { display: flex; align-items: center; gap: 6px; position: relative; margin: 1px 0 -3px; }
+.shutdown-countdown { display: inline-flex; align-items: center; gap: 4px; padding-inline-start: 6px; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.shutdown-countdown > svg { flex: none; color: var(--text); }
 .usage-panel + .sidebar-footer-controls { margin-top: 7px; }
-.sidebar-footer-controls > details > summary { display: flex; align-items: center; gap: 6px; min-width: 30px; height: 30px; padding: 0 6px; list-style: none; border-radius: 7px; color: var(--text); cursor: pointer; }
+.sidebar-footer-controls > details > summary { display: flex; align-items: center; justify-content: center; position: relative; width: 30px; height: 30px; list-style: none; border-radius: 7px; color: var(--text); cursor: pointer; }
 .sidebar-footer-controls > details > summary::-webkit-details-marker { display: none; }
 .sidebar-footer-controls > details > summary:hover, .sidebar-footer-controls > details[open] > summary { background: var(--hover); }
 .sidebar-settings-panel { position: absolute; z-index: 13; inset: auto 0 calc(100% + 5px) 0; max-width: 236px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 24px #00000012; }
@@ -130,7 +135,7 @@ button.inline-preference-row > :last-child { min-width: 0; padding: 2px 5px; tex
 .context-switch-track::before { content: ''; position: absolute; inset: 2px auto auto 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
 .context-switch[aria-checked="true"] .context-switch-track { background: var(--button); border-color: var(--button); }
 .context-switch[aria-checked="true"] .context-switch-track::before { transform: translateX(10px); background: var(--button-text); }
-.hook-count { padding: 1px 5px; border-radius: 9px; background: color-mix(in srgb, var(--sidebar-running) 14%, var(--surface)); color: var(--sidebar-running); font-size: 11px; }
+.hook-count { position: absolute; inset-block-start: -3px; inset-inline-end: -3px; padding: 0 3px; border-radius: 9px; background: color-mix(in srgb, var(--sidebar-running) 14%, var(--surface)); color: var(--sidebar-running); font-size: 10px; line-height: 13px; }
 .hooks-popover { position: fixed; z-index: 55; width: min(430px, calc(100vw - 16px)); max-height: min(460px, 62vh); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); color: var(--text); box-shadow: 0 8px 25px #0002; overflow: hidden; }
 .hooks-popover > header { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
 .hooks-popover > header button { width: 26px; height: 26px; padding: 0; font-size: 20px; color: var(--muted); }
@@ -216,14 +221,14 @@ main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; m
   margin: 14px 0 18px; color: var(--activity-text); font-size: 16px; line-height: 1.65;
 }
 .activity-only > .activity-surface { margin: 0; }
-.status-disclosure > .activity-inset { padding-inline-start: 16px; }
+.status-disclosure > .motion-expand > .motion-expand-inner > .activity-inset { padding-inline-start: 16px; }
 /* All work rows, including previews and nested disclosures, use the same
    stack. Details bodies use an inset gap after their native summary. */
 .activity-surface .activity-stack, .activity-surface.activity-stack { display: grid; gap: var(--activity-row-gap); min-width: 0; }
 .activity-surface .activity-stack > *, .activity-surface.activity-stack > * { margin-block: 0; }
 .activity-surface .activity-row { min-height: var(--activity-row-height); padding-block: 0; }
 .activity-surface :is(.activity-item, .tool-cluster, .tool-activity) { margin: 0; }
-.activity-surface :is(.activity-inset, .tool-block > .tool-body) { margin-block: var(--activity-row-gap) 0; }
+.activity-surface :is(.activity-inset, .tool-block > .motion-expand > .motion-expand-inner > .tool-body) { margin-block: var(--activity-row-gap) 0; }
 .activity-surface :is(summary, .command-hint) { line-height: inherit; }
 .activity-surface .command-hint { font: inherit; }
 .work-log-toggle {
@@ -235,10 +240,10 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .work-log .tool-cluster > summary > svg { flex: none; color: var(--muted); }
 .work-log .reasoning-item { align-content: center; }
 .progress-checklist { list-style: none; padding-inline-start: 16px; }
-.progress-checklist > li { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: baseline; gap: 8px; overflow-wrap: anywhere; }
-.progress-symbol { display: grid; width: 16px; height: 16px; place-items: center; color: var(--muted); font-size: 11px; }
-.work-log[data-work-state="working"] .progress-checklist [data-step-status="inProgress"] .progress-symbol { color: var(--text); }
-
+.progress-checklist > li { min-width: 0; overflow-wrap: anywhere; }
+.progress-step-row { display: flex; align-items: center; gap: 8px; }
+.progress-step-duration { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
+.activity-surface .progress-step-activity { margin-block: var(--activity-row-gap) 0; padding-inline-start: 30px; }
 .live-work-preview { display: flex; align-items: center; min-width: 0; }
 .live-action { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--activity-text); }
 .live-action > :not(.tool-symbol):not(.reasoning-icon) { flex-shrink: 0; }
@@ -417,8 +422,22 @@ dialog textarea { resize: vertical; line-height: 1.6; }
 .attachment-warning { margin: 8px 4px 0; }
 .annotation-card, .attachment, .annotation-add, .annotation-tooltip { animation: surface-reveal var(--motion-pane) var(--motion-ease); }
 /* Animate state changes, not streamed tokens or history insertion. */
+.motion-expand { display: grid; grid-template-rows: minmax(0, 1fr); min-inline-size: 0; }
+.motion-expand-inner { display: flow-root; min-inline-size: 0; min-block-size: 0; }
+.activity-surface .progress-step-activity > .motion-expand > .motion-expand-inner { display: grid; gap: var(--activity-row-gap); }
+.motion-expand:not([data-native]), details[open] > .motion-expand {
+  animation: activity-expand var(--motion-pane) var(--motion-ease);
+}
+.composer-status-row, .composer-status-details[open] .composer-status-detail-panel,
+.work-log[data-work-state="working"] .progress-checklist {
+  animation: surface-reveal var(--motion-fast) var(--motion-ease);
+}
+@keyframes activity-expand {
+  from { grid-template-rows: minmax(0, 0fr); opacity: .5; overflow: clip; }
+  to { grid-template-rows: minmax(0, 1fr); opacity: 1; overflow: clip; }
+}
 .activity-shimmer { color: transparent; background: linear-gradient(100deg, var(--activity-text) 25%, var(--text) 45%, var(--activity-text) 65%); background-size: 250% 100%; background-clip: text; -webkit-background-clip: text; animation: activity-shimmer 2s linear infinite; }
-:is(.thinking, .activity-group, .tool-block, .tool-details)[open] > :not(summary), dialog[open] { animation: surface-reveal var(--motion-pane) var(--motion-ease); }
+:is(.thinking, .activity-group, .tool-block, .tool-details)[open] > :not(summary, .motion-expand), dialog[open] { animation: surface-reveal var(--motion-pane) var(--motion-ease); }
 dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdrop-reveal var(--motion-pane) var(--motion-ease); }
 @keyframes activity-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @keyframes surface-reveal { from { opacity: 0; } to { opacity: 1; } }
@@ -454,24 +473,30 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
   .session-age { display: none; }
 }
 
-/* Keep the goal strip attached to the composer. */
-.goal-card { position: relative; display: flex; align-items: center; gap: 7px; min-width: 0; margin-inline: clamp(7px, 2vw, 20px); margin-bottom: -5px; padding: 3px 7px 8px 12px; border: 1px solid var(--border); border-bottom: 0; border-radius: 17px 17px 0 0; background: var(--surface); font-size: 13px; }
-.goal-card + .composer { position: relative; }
-.goal-card-icon { display: grid; place-items: center; flex: none; color: var(--muted); }
-.goal-card-status, .goal-card-time { flex: none; white-space: nowrap; }
-.goal-card-objective { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.goal-card-time { color: var(--muted); font-variant-numeric: tabular-nums; }
-.goal-actions { display: flex; align-items: center; flex: none; }
-.goal-actions .icon-button { width: 27px; height: 28px; color: var(--muted); }
-.goal-actions .icon-button:hover { color: var(--text); }
-.goal-details summary { list-style: none; cursor: pointer; }
-.goal-details summary::-webkit-details-marker { display: none; }
-.goal-details[open] summary svg { transform: rotate(-90deg); }
-.goal-details-panel { position: absolute; z-index: 5; inset: auto 0 calc(100% + 5px); max-height: min(38dvh, 15rem); overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 5px 18px #0002; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* Background commands and goals share the composer strip. */
+.composer-status { position: relative; min-width: 0; margin-inline: clamp(7px, 2vw, 20px); margin-bottom: -5px; padding-bottom: 5px; border: 1px solid var(--border); border-bottom: 0; border-radius: 17px 17px 0 0; background: var(--surface); font-size: 13px; }
+.composer-status + .composer { position: relative; }
+.composer-status-row { display: flex; align-items: center; min-width: 0; min-height: 32px; gap: 7px; padding: 2px 7px 2px 12px; }
+.composer-status-row + .composer-status-row { border-top: 1px solid var(--border); }
+.composer-status-icon { display: grid; place-items: center; flex: none; color: var(--muted); }
+.composer-status-label, .composer-status-meta { flex: none; white-space: nowrap; }
+.composer-status-summary { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.composer-status-meta { color: var(--muted); font-variant-numeric: tabular-nums; }
+.composer-status-actions { display: flex; align-items: center; flex: none; }
+.composer-status-actions .icon-button { width: 27px; height: 28px; color: var(--muted); }
+.composer-status-actions .icon-button:hover { color: var(--text); }
+.composer-status-details summary { list-style: none; cursor: pointer; }
+.composer-status-details summary::-webkit-details-marker { display: none; }
+.composer-status-details[open] summary svg { transform: rotate(-90deg); }
+.composer-status-detail-panel { position: absolute; z-index: 5; inset: auto 0 calc(100% + 5px); max-height: min(38dvh, 15rem); overflow: auto; padding: 10px 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); box-shadow: 0 5px 18px #0002; white-space: pre-wrap; overflow-wrap: anywhere; }
 .goal-details-metrics { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.wake-commands { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.wake-commands li { display: flex; align-items: baseline; gap: 8px; }
+.wake-commands code { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wake-commands li > span { margin-inline-start: auto; flex-shrink: 0; color: var(--muted); }
 @media (max-width: 480px) {
-  .goal-card { gap: 5px; padding-inline: 8px 3px; }
-  .goal-card-time { display: none; }
+  .composer-status-row { gap: 5px; padding-inline: 8px 3px; }
+  .composer-status-meta { display: none; }
 }
 
 .markdown .embedded-image-block { position: relative; display: inline-block; max-width: 100%; vertical-align: top; }

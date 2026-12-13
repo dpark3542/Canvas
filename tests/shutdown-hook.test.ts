@@ -42,6 +42,7 @@ test('a later deadline moves the cutoff; confirmation schedules no more script c
   const schedule = createShutdownSchedule(10);
   assert.equal(schedule.shouldCheck(0), true);
   schedule.record(100, 0);
+  assert.equal(schedule.displayDeadline(), 100);
   assert.equal(schedule.shouldCheck(89), false);
   assert.equal(schedule.shouldCheck(90), true);
   schedule.record(150, 90);
@@ -63,6 +64,7 @@ test('a backwards or invalid result does not authorize shutdown and retries with
   const schedule = createShutdownSchedule(10);
   schedule.record(100, 0);
   schedule.record(80, 90);
+  assert.equal(schedule.displayDeadline(), undefined);
   assert.equal(schedule.due(100), false);
   assert.equal(schedule.shouldCheck(99), false);
   assert.equal(schedule.shouldCheck(100), true);
@@ -177,22 +179,15 @@ test('the launcher discards a cleared hook and stops after the confirmed deadlin
     const deadline = Date.now() + 6500;
     const timestamp = new Date(deadline).toISOString();
     await writeFile(mode, timestamp);
-    await report(false, undefined, true);
+    await report(true, undefined, true);
     await toggle(true);
     await eventually(async () => (await readRuns()) === `gate\n${timestamp}\n${timestamp}\n` ? true : undefined);
-    // A later result after the cutoff is not read, even if a draft delays shutdown.
+    assert.equal((await report(true, undefined, true)).shutdownDeadline, deadline);
+    // A later result after the cutoff is not read. The busy tab never votes
+    // to close, including once the deadline passes.
     await writeFile(mode, new Date(deadline + 3_600_000).toISOString());
-    await delay(Math.max(0, deadline - Date.now()) + 3000);
-    assert.equal((await report(false, undefined, true)).phase, 'idle');
-    assert.equal(child.exitCode, null);
-    assert.equal(await readRuns(), `gate\n${timestamp}\n${timestamp}\n`);
-    const generation = await eventually(async () => {
-      const status = await report(false);
-      return status.phase === 'prepare' && status.shutdown ? status.generation : undefined;
-    });
-    assert.equal(await readRuns(), `gate\n${timestamp}\n${timestamp}\n`);
-    await report(false, generation);
     assert.deepEqual(await exited, [0, null]);
     assert.match(stdout, /Canvas stopped by its auto-shutdown hook/);
+    assert.equal(await readRuns(), `gate\n${timestamp}\n${timestamp}\n`);
     await assert.rejects(request('bootstrap'));
   });

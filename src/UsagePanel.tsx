@@ -2,7 +2,7 @@ import type { UsageReadout } from '../shared.ts';
 
 export function UsagePanel({ usage }: { usage: UsageReadout }) {
   return <div className="usage-panel" role="status" aria-label="Usage">
-    <strong>Usage</strong>
+    <strong><a href="https://chatgpt.com/settings/usage?tab=overview" target="_blank" rel="noopener noreferrer">Usage</a></strong>
     {!!usage.rows?.length && <table className="usage-table" aria-label="Usage limits">
       <tbody>{usage.rows.map(row => <tr key={row.label}>
         <th scope="row">{row.label}</th><td>{row.value}</td><td>{row.resets}</td>

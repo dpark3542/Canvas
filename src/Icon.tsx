@@ -26,6 +26,8 @@ const paths = {
   copy: 'M9 8h11v13H9V8ZM5 16H3V3h12v2',
   check: 'm5 12 4 4L19 6',
   dot: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8Z',
+  progressOpen: 'M12 5a7 7 0 1 0 0 14 7 7 0 0 0 0-14Z',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18Zm0 4v5l3 2',
   spinner: 'M12 3a9 9 0 1 1-9 9',
   image: 'M3 4h18v16H3V4Zm0 12 6-6 7 10m-3-5 4-4 4 4M16 7h.01',
   comment: 'M4 3h16v14H9l-5 4V3Zm4 5h8m-8 4h6',

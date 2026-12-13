@@ -37,15 +37,15 @@ export function hasUnsentPromptDraft(current: Draft, drafts: Record<string, Draf
   return false;
 }
 
-type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'stopping' | 'ready'; shutdown?: boolean; generation?: string; revision: string };
+type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'stopping' | 'ready'; shutdown?: boolean; shutdownDeadline?: number | null; generation?: string; revision: string };
 
-export function Updater({ enabled, isBlocked, sessionId, promptText }: {
-  enabled: boolean; isBlocked: (shutdown: boolean) => boolean; sessionId?: string; promptText: string;
+export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownDeadline }: {
+  enabled: boolean; isBlocked: (shutdown: boolean) => boolean; sessionId?: string; promptText: string; onShutdownDeadline?: (deadline?: number) => void;
 }) {
   const [phase, setPhase] = useState<'update' | 'shutdown' | 'disconnected'>();
-  const latest = useRef({ isBlocked, sessionId, promptText });
+  const latest = useRef({ isBlocked, sessionId, promptText, onShutdownDeadline });
   const overlay = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { latest.current = { isBlocked, sessionId, promptText }; });
+  useLayoutEffect(() => { latest.current = { isBlocked, sessionId, promptText, onShutdownDeadline }; });
   useLayoutEffect(() => { if (phase) overlay.current?.focus({ preventScroll: true }); }, [phase]);
 
   useEffect(() => {
@@ -122,10 +122,13 @@ export function Updater({ enabled, isBlocked, sessionId, promptText }: {
       try {
         const reply = await report();
         if (stopped) return;
+        if (!reply.ok) latest.current.onShutdownDeadline?.(undefined);
         if (reply.status === 404 && !locked) { unavailable = true; return; }
         if (!reply.ok) return;
         const status = await reply.json() as Reply;
         if (stopped || !status || typeof status.revision !== 'string') return;
+        latest.current.onShutdownDeadline?.(!status.shutdown && typeof status.shutdownDeadline === 'number' && Number.isFinite(status.shutdownDeadline)
+          ? status.shutdownDeadline : undefined);
         revision ??= status.revision;
         if (locked && shuttingDown && status.shutdown) setPhase('shutdown');
         if ((status.phase === 'ready' || status.phase === 'idle') && revision !== status.revision) {
@@ -143,11 +146,12 @@ export function Updater({ enabled, isBlocked, sessionId, promptText }: {
           if (locked && locked !== status.generation) unlock();
           if (!locked && !blocked(status.shutdown)) { lock(status.generation, status.shutdown); delay = 0; }
         } else if ((status.phase === 'updating' || status.phase === 'stopping') && status.generation) {
-          if (locked || !blocked(status.shutdown)) lock(status.generation, status.shutdown);
+          if (status.shutdown || locked || !blocked()) lock(status.generation, status.shutdown);
         } else {
           unlock();
         }
       } catch {
+        if (!stopped) latest.current.onShutdownDeadline?.(undefined);
         // Keep the page locked until the supervisor returns or Canvas is relaunched.
         if (!stopped && locked && shuttingDown) setPhase('disconnected');
       }

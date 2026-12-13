@@ -47,3 +47,20 @@ test('unexpected permission requests fail closed and are not forwarded as notice
   }
   assert.deepEqual(events, []);
 });
+
+test('only the exact Canvas notification registration receives a tool result', async t => {
+  const rpc = startFixture(t);
+  const stop = rpc.onExitTool(async params => ({ success: params.arguments !== undefined, contentItems: [] }));
+  const params = { tool: 'notify_agent_on_exit', namespace: null, arguments: { session_id: 98564 } };
+  const request = (method: string, data: unknown) => rpc.request('test/callback', { method, data });
+  assert.deepEqual(await request('item/tool/call', params), { id: 'server-callback', result: { success: true, contentItems: [] } });
+  for (const [method, data] of [
+    ['item/tool/call', { ...params, namespace: 'unrelated' }],
+    ['item/tool/call', { ...params, tool: 'other' }],
+    ['item/commandExecution/requestApproval', params],
+  ] as const) {
+    assert.deepEqual(await request(method, data), { id: 'server-callback', error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
+  }
+  stop();
+  assert.deepEqual(await request('item/tool/call', params), { id: 'server-callback', error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
+});

@@ -50,19 +50,23 @@ export async function writeShutdownHook(config, path) {
 export const shutdownLead = 60_000;
 
 export function createShutdownSchedule(lead = shutdownLead, state = {}) {
-  let { deadline, confirmed = false, nextCheck = -Infinity } = state;
+  let { deadline, confirmed = false, nextCheck = -Infinity, valid = deadline !== undefined } = state;
   return {
     shouldCheck: now => !confirmed && now >= nextCheck,
     due: now => confirmed && now >= deadline,
-    snapshot: () => ({ deadline, confirmed, nextCheck }),
+    snapshot: () => ({ deadline, confirmed, nextCheck, valid }),
+    displayDeadline: () => valid ? deadline : undefined,
     record(value, now) {
       if (confirmed) return;
       if (!Number.isFinite(value) || (deadline !== undefined && value < deadline)) {
+        valid = false;
         // An absent, invalid, or decreasing result never authorizes shutdown.
         nextCheck = now + lead;
       } else if (value === deadline) {
+        valid = true;
         confirmed = true;
       } else {
+        valid = true;
         deadline = value;
         nextCheck = value - lead;
       }

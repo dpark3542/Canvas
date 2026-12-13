@@ -1,4 +1,4 @@
-import type { ProgressStep } from './progress.ts';
+import type { ProgressStep, ProgressStepInterval } from './progress.ts';
 import type { CapabilitySelection, CapabilityTag } from './capabilities.ts';
 import type { GoalAction, ThreadGoal } from './goals.ts';
 /** Browser-facing conversation types. They are intentionally Canvas-owned rather
@@ -13,7 +13,7 @@ export type ActivityTiming = { startedAtMs?: number; completedAtMs?: number; dur
 export type ThinkingSource = 'reasoning' | 'plan' | 'hookPrompt';
 export type ThinkingBlock = ActivityTiming & { type: 'thinking'; thinking: string; source?: ThinkingSource };
 export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; arguments: unknown };
-export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: ProgressStep[] };
+export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: ProgressStep[]; stepIntervals?: ProgressStepInterval[] };
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock | ProgressBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
 
@@ -106,9 +106,10 @@ export type HistoryPosition = { revision: string; offset: number; before?: strin
 export type HistoryPage = HistoryPosition & Pick<Transcript, 'messages' | 'tools'>;
 export type UsageRow = { label: '5 hr' | 'Week' | 'Reset'; value: string; resets: string };
 export type UsageReadout = { rows?: UsageRow[]; status?: string };
+export type PendingCommandWake = { sessionId: string; commands: { itemId: string; command?: string; exited: boolean }[] };
 export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: UsageReadout; error?: string;
-  runningSessions: string[]; goal?: ThreadGoal | null;
+  runningSessions: string[]; wakePendingSessions?: PendingCommandWake[]; goal?: ThreadGoal | null;
 };
 export type Bootstrap = { homeDirectory: string; metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownHookEditable?: boolean };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };

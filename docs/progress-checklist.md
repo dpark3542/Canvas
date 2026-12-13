@@ -8,6 +8,8 @@ chat message or starts another turn. A long command still running at 90
 seconds does not have to stop to report progress. If Codex does not send a
 checklist, Canvas keeps showing the normal live activity.
 
-The checklist updates under the current tool or reasoning summary in Working
-and folds into Worked when the run ends. It is retained in the live transcript;
-Codex history does not return these notifications when loading from disk.
+The checklist shows time on steps that Canvas observed in progress. Working
+shows the current activity under the active step. Expand Working or Worked to
+see tool calls grouped by the active step when they started. Activity without
+a matching step remains separate. The checklist is retained in the live
+transcript; Codex history does not return these notifications from disk.

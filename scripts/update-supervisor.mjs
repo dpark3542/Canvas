@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { createServer, request } from 'node:http';
+import { pipeline } from 'node:stream';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
@@ -157,7 +158,8 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       if (!tab.blocked && Date.now() - tab.seen > tabLeaseMs) tabs.delete(id);
     }
   }
-  const snapshot = () => ({ phase, revision, ...(generation ? { generation } : {}), ...(preparingShutdown ? { shutdown: true } : {}) });
+  const snapshot = () => ({ phase, revision, ...(generation ? { generation } : {}),
+    ...(preparingShutdown ? { shutdown: true } : {}), shutdownDeadline: hookSchedule?.schedule.displayDeadline() ?? null });
   async function handle(req, res) {
     if (!trusted(req)) return write(res, 403, { error: 'Untrusted browser request.' });
     let pathname;
@@ -185,7 +187,9 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
     delete headers['x-forwarded-for'];
     const remote = request(backend, { path: req.url, method: req.method, headers }, response => {
       res.writeHead(response.statusCode ?? 502, response.headers);
-      response.pipe(res);
+      // A response can abort after headers (SSE in particular). End the
+      // public stream too, so EventSource can reconnect to a fresh snapshot.
+      pipeline(response, res, () => {});
     });
     remote.on('error', () => {
       if (res.headersSent) res.destroy();
@@ -232,15 +236,18 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
     };
     await Promise.race([check(), processChild.dead.then(error => { throw error; })]);
   }
-  async function stopChild(instance, locked = false, workVersion, hookPath, hookVersion) {
+  async function stopChild(instance, locked = false) {
     if (!instance) return;
     if (locked) {
-      const response = await drain('shutdown', workVersion, hookPath, hookVersion);
+      const response = await drain('shutdown');
       if (response.status === 409) return false;
       if (!response.ok) throw new Error('Canvas could not shut down safely.');
     }
     else instance.processChild.kill('SIGTERM');
-    if (workVersion !== undefined) { await instance.dead; return true; }
+    await waitForChildExit(instance);
+    return true;
+  }
+  async function waitForChildExit(instance) {
     let timer;
     try {
       const didExit = await Promise.race([instance.dead.then(() => true), new Promise(resolve => { timer = setTimeout(() => resolve(false), 4000); })]);
@@ -249,7 +256,6 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
         await instance.dead;
       }
     } finally { clearTimeout(timer); }
-    return true;
   }
   async function removeStage(stage) {
     if (!stage || stage.root === projectRoot) return;
@@ -376,43 +382,37 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       generation = undefined;
     }
   }
-  async function considerShutdown(workVersion, hookPath, hookVersion) {
+  async function considerShutdown(hookPath, hookVersion) {
     if (!hookPath) { hookSchedule = undefined; return; }
-    if (signal.aborted || !Number.isSafeInteger(workVersion) || workVersion < 0 || !Number.isSafeInteger(hookVersion)) return;
+    if (signal.aborted || !Number.isSafeInteger(hookVersion)) return;
     if (hookSchedule?.path !== hookPath || hookSchedule.version !== hookVersion) {
       hookSchedule = { path: hookPath, version: hookVersion, schedule: createShutdownSchedule() };
     }
     const { schedule } = hookSchedule;
     if (schedule.shouldCheck(Date.now())) {
       const reported = await runShutdownHook(hookPath, projectRoot, signal);
+      // Don't advertise a newly returned deadline if the hook was disabled or
+      // replaced while it was running.
+      const status = await drain('status');
+      const current = status.ok ? await status.json() : null;
+      if (current?.hookPath !== hookPath || current.hookVersion !== hookVersion) { hookSchedule = undefined; return; }
       schedule.record(reported, Date.now());
     }
-    if (signal.aborted || !schedule.due(Date.now())) return;
+    if (signal.aborted || !child || !schedule.due(Date.now())) return;
 
-    // The cutoff commits the deadline, not a particular turn or draft. At the
-    // deadline, use the current work version and protect all open tabs as usual.
-    const browserBlocked = () => { prune(); return [...tabs.values()].some(tab => tab.blocked || tab.shutdownBlocked); };
-    if (browserBlocked() || !(await drain('check', workVersion, hookPath, hookVersion)).ok || signal.aborted) return;
-    phase = 'prepare'; preparingShutdown = true; generation = randomUUID();
-    let locked = false;
+    // A confirmed deadline is a stop, not an update. The backend rechecks
+    // the hook, then interrupts work and closes without an idle/browser vote.
+    phase = 'stopping'; preparingShutdown = true; generation = randomUUID();
     try {
-      const until = Date.now() + 6500;
-      const browserReady = () => [...tabs.values()].every(tab => !tab.blocked && !tab.shutdownBlocked && tab.locked === generation);
-      for (;;) {
-        if (browserBlocked() || signal.aborted || Date.now() > until) return;
-        if (browserReady()) break;
-        await delay(100);
-      }
-      locked = (await drain('lock', workVersion, hookPath, hookVersion)).ok;
-      if (!locked || !browserReady() || signal.aborted) return;
-      phase = 'stopping';
-      if (!(await stopChild(child, true, workVersion, hookPath, hookVersion))) return;
+      const response = await drain('scheduled-shutdown', undefined, hookPath, hookVersion);
+      if (response.status === 409) { hookSchedule = undefined; return; }
+      if (!response.ok) throw new Error('Canvas could not stop at its shutdown deadline.');
+      await waitForChildExit(child);
       child = undefined;
       autoStopped = true;
       log('Canvas stopped by its auto-shutdown hook.');
     } finally {
       if (!autoStopped) {
-        if (locked) await drain('unlock').catch(() => {});
         phase = 'idle'; preparingShutdown = false; generation = undefined;
       }
     }
@@ -423,8 +423,8 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
     if (signal.aborted) return;
     const status = await drain('status');
     if (!status.ok) return;
-    const { enabled, workVersion, hookPath, hookVersion } = await status.json();
-    if (!startup) await considerShutdown(workVersion, hookPath, hookVersion);
+    const { enabled, hookPath, hookVersion } = await status.json();
+    if (!startup) await considerShutdown(hookPath, hookVersion);
     if (autoStopped || signal.aborted || !origin) return;
     if (enabled !== true) {
       await removeStage(staged); staged = undefined;

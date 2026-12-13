@@ -31,6 +31,11 @@ test('shows the Usage panel only while the Codex auth file exists', async ({ pag
       await expect(settings).toBeVisible();
 
       await writeFile(auth, 'not real credentials');
+      const link = usage.getByRole('link', { name: 'Usage', exact: true });
+      await expect(link).toHaveAttribute('href', 'https://chatgpt.com/settings/usage?tab=overview');
+      await expect(link).toHaveAttribute('target', '_blank');
+      await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+      await expect(link).toHaveCSS('text-decoration-line', 'underline');
       const table = usage.getByRole('table', { name: 'Usage limits' });
       await expect(table.getByRole('columnheader')).toHaveCount(0);
       await expect(table.getByRole('rowheader')).toHaveText(['5 hr', 'Week', 'Reset']);

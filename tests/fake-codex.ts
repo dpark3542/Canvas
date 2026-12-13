@@ -1,7 +1,7 @@
 import type { GoalStatus, ThreadGoal } from '../goals.ts';
 import { assumptionStatement, hardPermission } from '../contexts.ts';
 import { randomUUID } from 'node:crypto';
-import type { CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexNoticeListener, CodexRpc } from '../server/codex.ts';
+import type { CodexExitToolHandler, CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexNoticeListener, CodexRpc } from '../server/codex.ts';
 
 type Item = Record<string, unknown> & { id: string; type: string; startedAtMs?: number; completedAtMs?: number };
 type Turn = { id: string; items: Item[]; status: 'completed' | 'interrupted' | 'failed' | 'inProgress'; startedAt: number; completedAt?: number; error?: unknown; model?: string; reasoningEffort?: string };
@@ -56,6 +56,29 @@ export class FakeCodex implements CodexRpc {
   onDisconnect(listener: CodexDisconnectListener) { this.disconnects.add(listener); return () => this.disconnects.delete(listener); }
   private emit(method: string, params: Record<string, unknown>) {
     for (const listener of this.notifications) listener({ method, params });
+  }
+  private exitToolHandler?: CodexExitToolHandler;
+  private readonly terminals = new Map<string, { threadId: string; turnId: string; item: Item }>();
+  onExitTool(handler: CodexExitToolHandler) { this.exitToolHandler = handler; return () => { this.exitToolHandler = undefined; }; }
+  startTerminal(threadId: string, processId: string, command = 'fixture command') {
+    const thread = this.requireThread({ threadId }), turn = thread.turns.at(-1);
+    if (!turn || turn.status !== 'inProgress') throw new Error('Fixture needs an active turn.');
+    const item: Item = { type: 'commandExecution', id: this.id('command'), processId, status: 'inProgress', command, cwd: thread.cwd };
+    turn.items.push(item);
+    this.terminals.set(processId, { threadId, turnId: turn.id, item });
+    this.emit('item/started', { threadId, turnId: turn.id, item: copy(item) });
+    return turn.id;
+  }
+  registerTerminal(threadId: string, turnId: string, processId: string | number) {
+    return this.exitToolHandler?.({ threadId, turnId, tool: 'notify_agent_on_exit', arguments: { session_id: processId } });
+  }
+  finishTerminal(processId: string, duplicate = false) {
+    const own = this.terminals.get(processId);
+    if (!own) throw new Error('Fixture needs a background process.');
+    Object.assign(own.item, { status: 'completed', exitCode: 0, aggregatedOutput: 'fixture command finished' });
+    const event = { threadId: own.threadId, turnId: own.turnId, item: copy(own.item) };
+    this.emit('item/completed', event);
+    if (duplicate) this.emit('item/completed', event);
   }
   private id(prefix: string) { this.sequence++; return `${prefix}-${this.sequence}-${randomUUID().slice(0, 8)}`; }
   private now() { return Date.now(); }
@@ -244,6 +267,8 @@ export class FakeCodex implements CodexRpc {
         this.emit('thread/deleted', { threadId: thread.id });
         return {} as T;
       }
+      case 'thread/backgroundTerminals/list':
+        return { data: [...this.terminals.values()].filter(entry => entry.threadId === params.threadId && entry.item.status === 'inProgress').map(({ item }) => ({ itemId: item.id, processId: item.processId })), nextCursor: null } as T;
       case 'thread/queue/add': {
         const thread = this.requireThread(params);
         const queued: Queued = { id: this.id('queued'), input: Array.isArray(params.input) ? copy(params.input) : [], clientUserMessageId: typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client') };
@@ -492,6 +517,14 @@ export class FakeCodex implements CodexRpc {
     for (const { thread, turn } of this.held.values()) {
       this.emit('turn/plan/updated', { threadId: thread.id, turnId: turn.id, plan });
     }
+  }
+  addProgressCommand(command: string) {
+    for (const { thread, turn } of this.held.values()) {
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput: 'Checked.', exitCode: 0 });
+    }
+  }
+  addProgressProse(message: string) {
+    for (const { thread, turn } of this.held.values()) this.emitAgent(thread, turn, message);
   }
   release() {
     for (const thread of this.threads.values()) if (thread.status.type === 'active' && !this.held.has(thread.id)) this.releaseRequested.add(thread.id);

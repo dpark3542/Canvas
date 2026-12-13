@@ -1,11 +1,20 @@
 import type { ProgressStep } from '../progress.ts';
-import type { Message, Transcript } from '../shared.ts';
+import type { Message, ProgressBlock, Transcript } from '../shared.ts';
 
 export const messageKey = (message: Message, position: number) => message.entryId ? `${message.role}:id:${encodeURIComponent(message.entryId)}` : `${message.role}:${message.timestamp}:${position}`;
 export type ActivityStep = { key: string; message: number; block: number };
+export function planStepForActivity(step: ActivityStep, group: ActivityGroup, messages: Message[], tools?: Transcript['tools']) {
+  const message = messages[step.message];
+  const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
+  const at = block?.type === 'toolCall' ? tools?.[block.id]?.startedAtMs : block?.type === 'thinking' ? block.startedAtMs : undefined;
+  if (typeof at !== 'number') return;
+  const owner = group.stepIntervals?.findLast(range => at >= range.startedAtMs &&
+    (range.completedAtMs === undefined || at < range.completedAtMs));
+  if (owner && group.checklist?.filter(step => step.step === owner.step).length === 1) return owner.step;
+}
 type Working = { kind: 'working'; latest?: ActivityStep; note?: string };
 export type WorkState = { kind: 'worked' } | Working;
-export type ActivityGroup = { id: string; steps: ActivityStep[]; checklist?: ProgressStep[] };
+export type ActivityGroup = { id: string; steps: ActivityStep[]; checklist?: ProgressStep[]; stepIntervals?: ProgressBlock['stepIntervals'] };
 export type ConversationWork = { kind: 'idle' } | { kind: 'inline' | 'footer'; group: ActivityGroup; state: Working };
 const worked: WorkState = { kind: 'worked' };
 export function workState(group: ActivityGroup, work: ConversationWork): WorkState {
@@ -14,7 +23,7 @@ export function workState(group: ActivityGroup, work: ConversationWork): WorkSta
 export type AssistantEntry =
   | { kind: 'work'; group: ActivityGroup }
   | { kind: 'prose'; block: number; text: string };
-export type Turn = { id: string; steps: ActivityStep[]; groups: ActivityGroup[]; checklist?: ProgressStep[] };
+export type Turn = { id: string; steps: ActivityStep[]; groups: ActivityGroup[]; checklist?: ProgressStep[]; stepIntervals?: ProgressBlock['stepIntervals'] };
 type Tail = Extract<AssistantEntry, { kind: 'work' }>;
 
 export function assistantStatus(message: Extract<Message, { role: 'assistant' }>) {
@@ -29,7 +38,7 @@ export function rendersToolResult(message: Extract<Message, { role: 'toolResult'
 // The presentation model owns every header, including the waiting placeholder.
 // Only an actually rendered boundary can end a work group; empty streamed blocks,
 // message splits, and progress updates cannot create consecutive work entries.
-export function conversationTurns(messages: Message[], offset: number, progress: Pick<Transcript, 'busy' | 'activity'>, previous: ReadonlyMap<string, string>) {
+export function conversationTurns(messages: Message[], offset: number, progress: Pick<Transcript, 'busy' | 'activity'> & Partial<Pick<Transcript, 'tools'>>, previous: ReadonlyMap<string, string>) {
   const membership = new Map<string, string>();
   const byMessage = new Map<number, Turn>();
   const assistantEntries = new Map<number, AssistantEntry[]>();
@@ -66,7 +75,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
         continue;
       }
       if (value.type === 'thinking' && !value.thinking.trim()) continue;
-      if (value.type === 'progress') turn.checklist = value.steps;
+      if (value.type === 'progress') { turn.checklist = value.steps; turn.stepIntervals = value.stepIntervals; }
       const step = { key: `${key}|${block}`, message: index, block };
       const identity = `activity:${step.key}`;
       const known = previous.get(identity);
@@ -101,7 +110,20 @@ export function conversationTurns(messages: Message[], offset: number, progress:
   for (const owner of turns) {
     if (!owner.checklist?.length) continue;
     const group = owner === turn && work.kind !== 'idle' ? work.group : owner.groups.at(-1);
-    if (group) group.checklist = owner.checklist;
+    if (!group) continue;
+    group.checklist = owner.checklist;
+    group.stepIntervals = owner.stepIntervals;
+    // Keep each timed action under its checklist step even if a prose update
+    // split the original log. Don't move unclassified activities or prose.
+    const moved = new Set(owner.steps.filter(step => planStepForActivity(step, group, messages, progress.tools)));
+    if (!moved.size) continue;
+    const contained = new Set(group.steps);
+    group.steps = owner.steps.filter(step => moved.has(step) || contained.has(step));
+    for (const older of owner.groups) if (older !== group) older.steps = older.steps.filter(step => !moved.has(step));
+    owner.groups = owner.groups.filter(candidate => candidate.steps.length || candidate === group);
+  }
+  for (const [index, entries] of assistantEntries) {
+    assistantEntries.set(index, entries.filter(entry => entry.kind !== 'work' || entry.group.steps.length || entry.group === (work.kind === 'idle' ? undefined : work.group)));
   }
 
   return { turns, byMessage, assistantEntries, membership, work };

@@ -5,7 +5,7 @@ import { createFixture } from './fixture.ts';
 
 test('creates and controls a native Codex goal from the composer', async ({ page }) => {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port:0, cwd:fixture.cwd, dataDir:join(fixture.root, 'ui'), codex:fixture.codex });
+  const app = await createCanvasServer({ port:0, cwd:fixture.cwd, dataDir:join(fixture.root, 'ui'), dev:true, codex:fixture.codex });
   try {
     await page.goto(`${app.url}/#${app.token}`);
     const prompt = page.getByRole('textbox', { name:'Prompt', exact:true });
@@ -26,9 +26,9 @@ test('creates and controls a native Codex goal from the composer', async ({ page
     await prompt.press('Enter');
     const details = card.getByLabel('Goal details');
     await expect(details).toBeFocused();
-    await expect(card.locator('.goal-details-panel')).toHaveText('Finish the build with passing tests');
+    await expect(card.locator('.composer-status-detail-panel')).toHaveText('Finish the build with passing tests');
     await page.keyboard.press('Escape');
-    await expect(card.locator('.goal-details-panel')).toBeHidden();
+    await expect(card.locator('.composer-status-detail-panel')).toBeHidden();
 
     await card.getByRole('button', { name:'Pause goal' }).click();
     await expect(card.getByRole('status')).toHaveText('Paused goal');
