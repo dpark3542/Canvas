@@ -7,7 +7,7 @@ import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
-import { ActivityStack, Disclosure, MotionExpand, ToolBlock, ToolOutput } from './ToolActivity.tsx';
+import { ActivityStack, Disclosure, MotionExpand, ToolBlock, ToolOutput, ToolStatusSymbol } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { Annotations } from './Annotations.tsx';
@@ -16,8 +16,10 @@ import type { Annotation } from './annotations.ts';
 import { assistantStatus, conversationTurns, messageKey, planStepForActivity, rendersToolResult, workState, type ActivityGroup, type ActivityStep, type AssistantEntry, type ConversationWork, type WorkState } from './turns.ts';
 import { Icon } from './Icon.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
+import { McpIconScope, McpServerIcon } from './McpServerIcon.tsx';
+import { useLiveWorkMotion } from './live-work-motion.ts';
 import { CopyButton } from './CopyButton.tsx';
-import { isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
+import { EmbeddedVideo, isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
 import { Tikz } from './Tikz.tsx';
 import { JsxGraph } from './JsxGraph.tsx';
 
@@ -126,12 +128,18 @@ function transcriptLink(href?: string): URL | undefined {
     if (!url.username && !url.password) return url;
   } catch { /* Keep an invalid destination as plain text. */ }
 }
+// Only direct HTTPS media may load in the viewer. No HTML players or proxy.
+function remoteMedia(src?: string) {
+  if (!/^https:\/\//i.test(src ?? '')) return;
+  const url = transcriptLink(src);
+  return url?.protocol === 'https:' ? url : undefined;
+}
 function EmbeddedImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
   const [failed, setFailed] = useState(false);
   return <span className="embedded-image-block" data-image-label={alt || title}>
     {failed
-      ? <span className="image-unavailable" title="Image not available in this workspace">{alt || 'Image unavailable'}</span>
-      : <img className="embedded-image" src={src} alt={alt} title={title} decoding="async" loading="lazy" onError={() => setFailed(true)} />}
+      ? <span className="image-unavailable" title={remoteMedia(src) ? 'Image could not be loaded' : 'Image not available in this workspace'}>{alt || 'Image unavailable'}</span>
+      : <img className="embedded-image" src={src} alt={alt} title={title} referrerPolicy="no-referrer" decoding="async" loading="lazy" onError={() => setFailed(true)} />}
   </span>;
 }
 function imagePath(src: string | undefined) {
@@ -167,7 +175,7 @@ function embedWorkspaceReferences(session?: string, cwd?: string) {
         } catch { /* Malformed Markdown destination. */ }
         if (video) node.properties.src = chatVideoEndpoint + new URLSearchParams({ session, path: video });
         else if (path) node.properties.src = chatImageEndpoint + new URLSearchParams({ session, path });
-        else delete node.properties.src;
+        else if (typeof src !== 'string' || !remoteMedia(src)) delete node.properties.src;
       }
       if ('children' in node) node.children.forEach(visit);
     }
@@ -194,8 +202,15 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
           return <WorkspaceVideo key={src} thread={imageSession} path={path} title={alt || title} />;
         }
       }
-      return imageSession && !streaming && src?.startsWith(chatImageEndpoint)
-        ? <EmbeddedImage key={src} src={src} alt={alt ?? ''} title={title} /> : <>{alt}</>;
+      if (imageSession && !streaming) {
+        const remote = remoteMedia(src);
+        if (remote && /\.(?:mp4|webm)$/i.test(remote.pathname)) {
+          return <EmbeddedVideo key={remote.href} src={remote.href} title={alt || title} />;
+        }
+        const imageSrc = remote?.href ?? (src?.startsWith(chatImageEndpoint) ? src : undefined);
+        if (imageSrc) return <EmbeddedImage key={imageSrc} src={imageSrc} alt={alt ?? ''} title={title} />;
+      }
+      return <>{alt}</>;
     },
     a: ({ href, title, children }) => {
       const match = href?.match(/^#canvas-capability-(\d+)$/);
@@ -359,8 +374,8 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
     const execution = tools[id] ?? tools[block.id];
     const state = toolState(execution, busy);
     const presentation = toolPresentation(execution?.toolName ?? block.name, toolArguments(block.arguments, execution), state);
-    return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-state={state}>
-      <span className="tool-symbol"><Icon name={presentation.icon} size={16} /></span><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
+    return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
+      <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationFor({ ...block, id }, tools)} /><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
       {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{presentation.hint}</span>}
     </div></div>;
   }
@@ -422,7 +437,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
       const label = cluster.integration ? `${working ? 'Using' : 'Used'} ${integrationLabel(cluster.integration)}` : exploration!.label;
       const hint = cluster.integration ? `${cluster.calls.length} action${cluster.calls.length === 1 ? '' : 's'}` : undefined;
       return <Disclosure key={cluster.steps[0].key} className="activity-group tool-cluster" summaryClassName="activity-row" keepMounted autoOpen={cluster.steps.some(step => pins.has(step.key))}
-        summary={<><Icon name={cluster.integration ? 'tool' : 'search'} size={15} /><span>{label}</span>{hint && <span className="activity-count" title={hint}>{hint}</span>}{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
+        summary={<>{cluster.integration ? <McpServerIcon server={cluster.integration} size={15} /> : <Icon name="search" size={15} />}<span>{label}</span>{hint && <span className="activity-count" title={hint}>{hint}</span>}{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
         {() => <ActivityStack className="activity-children" inset>{cluster.steps.map(row)}</ActivityStack>}
       </Disclosure>;
   });
@@ -440,6 +455,12 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const progressOrder = { completed: 0, inProgress: 1, pending: 2 };
   const orderedChecklist = checklist?.map((item, index) => ({ ...item, index })).sort((a, b) =>
     progressOrder[a.status] - progressOrder[b.status]);
+  const rootTools = new Set(steps.flatMap(step => {
+    const block = activityBlock(step, messages);
+    return block?.type === 'toolCall' ? [block.id] : [];
+  }));
+  const nestedTools = live ? Object.keys(tools).filter(id => id.includes('/') && rootTools.has(id.split('/', 1)[0])) : [];
+  const workMotion = useLiveWorkMotion(live, [...rootTools, ...nestedTools].sort());
   const preview = !note && latest && !disclosed ? <LiveActivityPreview step={latest} messages={messages} tools={tools} /> : undefined;
   const checklistView = (live || disclosed) && <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
     {orderedChecklist?.map(({ step, status, index }) => {
@@ -463,7 +484,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
       </li>;
     })}
   </ul>;
-  return <ActivityStack as="section" className="activity-surface work-log" data-work-id={group.id} data-work-state={state.kind}>
+  return <ActivityStack as="section" ref={workMotion} className="activity-surface work-log" data-work-id={group.id} data-work-state={state.kind}>
     {(steps.length || checklist?.length) ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
@@ -785,7 +806,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       return next;
     });
   }
-  return <div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
+  return <McpIconScope sessionId={sessionId}><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
     // A delayed scroll event from our prepend/resize correction must not replace
     // the retained anchor after an intervening intrinsic-size change.
@@ -812,5 +833,5 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
     <Annotations root={scroller} annotations={annotations} focus={annotationFocus} sentJump={sentJump} historyStatus={`${before}:${loading}:${error}`} onPrepareSent={prepareSent} onAdd={onAddAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
-  </div>;
+  </div></McpIconScope>;
 }

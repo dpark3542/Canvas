@@ -32,6 +32,7 @@ export class FakeCodex implements CodexRpc {
   private readonly held = new Map<string, Held>();
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
+  mcpServerStatuses: unknown[] = [];
   readonly backgroundRequests: Array<{ method: string; params: unknown }> = [];
   readonly outputGuideInjections: Array<{ threadId: string; items: unknown[] }> = [];
   readonly progressInjections: string[] = [];
@@ -72,10 +73,10 @@ export class FakeCodex implements CodexRpc {
   registerTerminal(threadId: string, turnId: string, processId: string | number) {
     return this.exitToolHandler?.({ threadId, turnId, tool: 'notify_agent_on_exit', arguments: { session_id: processId } });
   }
-  finishTerminal(processId: string, duplicate = false) {
+  finishTerminal(processId: string, duplicate = false, exitCode = 0) {
     const own = this.terminals.get(processId);
     if (!own) throw new Error('Fixture needs a background process.');
-    Object.assign(own.item, { status: 'completed', exitCode: 0, aggregatedOutput: 'fixture command finished' });
+    Object.assign(own.item, { status: exitCode ? 'failed' : 'completed', exitCode, aggregatedOutput: 'fixture command finished' });
     const event = { threadId: own.threadId, turnId: own.turnId, item: copy(own.item) };
     this.emit('item/completed', event);
     if (duplicate) this.emit('item/completed', event);
@@ -103,6 +104,10 @@ export class FakeCodex implements CodexRpc {
 
   async request<T = unknown>(method: string, raw: unknown = {}): Promise<T> {
     const params = record(raw);
+    if (method === 'mcpServerStatus/list') {
+      this.requests.push({ method, params: copy(params) });
+      return { data: copy(this.mcpServerStatuses), nextCursor: null } as T;
+    }
     if (method === 'thread/start' && params.ephemeral === true) {
       const id = this.id('ephemeral');
       this.ephemeralThreads.add(id);

@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
 import type { ToolExecution, Transcript } from '../shared.ts';
 import { executionDuration, toolArguments, toolDuration, toolPresentation, toolState, type ToolState } from './activity.ts';
 import { Icon } from './Icon.tsx';
+import { McpServerIcon } from './McpServerIcon.tsx';
 import { copyText } from './CopyButton.tsx';
 import './tool-activity.css';
 
@@ -15,8 +16,8 @@ export function ToolOutput({ content }: { content: unknown }) {
 }
 
 // The work log and all its sublists share one vertical rhythm.
-export function ActivityStack({ as: Stack = 'div', inset = false, className, ...props }: ComponentPropsWithoutRef<'div'> & { as?: 'div' | 'section'; inset?: boolean }) {
-  return <Stack {...props} className={['activity-stack', inset && 'activity-inset', className].filter(Boolean).join(' ')} />;
+export function ActivityStack({ as: Stack = 'div', inset = false, className, ref, ...props }: ComponentPropsWithoutRef<'div'> & { as?: 'div' | 'section'; inset?: boolean; ref?: Ref<HTMLElement> }) {
+  return <Stack {...props} ref={ref as Ref<HTMLDivElement>} className={['activity-stack', inset && 'activity-inset', className].filter(Boolean).join(' ')} />;
 }
 
 export function MotionExpand({ children, native = false }: { children: ReactNode; native?: boolean }) {
@@ -34,6 +35,22 @@ export function Disclosure({ summary, summaryClassName, children, initialOpen = 
     setManual(event.currentTarget.open);
     if (event.currentTarget.open) onInspect?.();
   }}><summary className={summaryClassName}>{summary}</summary>{!suspended && (open || keepMounted) && <MotionExpand native>{children()}</MotionExpand>}</details>;
+}
+
+// Keep the historical tool glyph. Only a call seen working in this view
+// swaps the spinner for a result, using the same fixed-size slot.
+export function ToolStatusSymbol({ kind, state, server }: { kind: Parameters<typeof Icon>[0]['name']; state: ToolState; server?: string }) {
+  const running = state === 'running' || state === 'pending';
+  const [seenRunning, setSeenRunning] = useState(running);
+  useLayoutEffect(() => { if (running) setSeenRunning(true); }, [running]);
+  const glyph = server ? <McpServerIcon server={server} /> : <Icon name={kind} size={16} />;
+  if (!running && !seenRunning) return <span className="tool-symbol">{glyph}</span>;
+  return <span className="tool-symbol tool-status-symbol" data-symbol-state={state} aria-hidden="true">
+    <span data-symbol="working"><Icon name="spinner" size={16} /></span>
+    <span data-symbol="complete"><Icon name="check" size={16} /></span>
+    <span data-symbol="error"><Icon name="close" size={16} /></span>
+    <span data-symbol="incomplete">{glyph}</span>
+  </span>;
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {
@@ -107,9 +124,9 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const command = presentation.kind === 'command' ? presentation.target : '';
   const missingArguments = execution?.record && execution.record.arguments === undefined && actual === undefined;
   return <div className="tool-activity" hidden={!visible} data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><span className="tool-symbol"><Icon name={livePresentation.icon} size={16} /></span><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}</div> : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolStatusSymbol key={liveId} kind={livePresentation.icon} state={liveState} server={liveExecution?.group?.integration ?? (liveId === id ? integrationName : undefined)} /><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}</div> : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
       summary={<>
-        <span className="tool-symbol"><Icon name={presentation.icon} size={16} /></span>
+        <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationName} />
         <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
         {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{integrationName ? operation : presentation.hint}</span>}
         {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
@@ -117,7 +134,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
         <span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
       </>}>
       {() => <>{command ? <ShellCard command={command} execution={execution} state={state} busy={busy} source={source} /> : <div className="tool-body codex-generic-tool-card">
-        <div className="codex-tool-heading"><Icon name={presentation.icon} size={14} /><span>{integrationName ? `${integrationName} · ${operation}` : name}</span></div>
+        <div className="codex-tool-heading">{integrationName ? <McpServerIcon server={integrationName} size={14} /> : <Icon name={presentation.icon} size={14} />}<span>{integrationName ? `${integrationName} · ${operation}` : name}</span></div>
         <div className="tool-section-label">Arguments</div>
         {missingArguments ? <p className="tool-history-note">Arguments not retained by Codex{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p> : <pre className="tool-arguments" data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|arguments` : undefined}>{raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(actual, null, 2)}</pre>}
         {execution?.result && <>

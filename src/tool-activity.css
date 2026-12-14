@@ -45,3 +45,17 @@
 @media (max-width: 600px) {
   .tool-body.codex-shell-card, .tool-body.codex-generic-tool-card { margin-left: 0; }
 }
+
+.tool-symbol.tool-status-symbol { display: grid; width: 16px; height: 16px; place-items: center; }
+.tool-status-symbol > span { grid-area: 1 / 1; display: flex; opacity: 0; transition: opacity var(--motion-fast) var(--motion-ease); }
+.tool-status-symbol:is([data-symbol-state="pending"], [data-symbol-state="running"]) > [data-symbol="working"],
+.tool-status-symbol[data-symbol-state="complete"] > [data-symbol="complete"],
+.tool-status-symbol[data-symbol-state="error"] > [data-symbol="error"],
+.tool-status-symbol[data-symbol-state="incomplete"] > [data-symbol="incomplete"] { opacity: 1; }
+.tool-status-symbol [data-symbol="complete"] { color: var(--sidebar-read); }
+.tool-status-symbol [data-symbol="error"] { color: var(--error); }
+@media (prefers-reduced-motion: no-preference) {
+  .tool-status-symbol:is([data-symbol-state="pending"], [data-symbol-state="running"]) [data-symbol="working"] svg { animation: status-spin 1s linear infinite; }
+}
+
+.mcp-server-icon { display: block; object-fit: contain; flex-shrink: 0; }

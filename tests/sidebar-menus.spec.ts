@@ -41,15 +41,20 @@ test('folder and chat options are opaque, above their neighbors, and still invok
         };
       });
       expect(hit).toEqual({ overlaps: true, receivesClicks: true, opaque: true });
-      await panel.getByRole('button', { name: 'Rename', exact: true }).click();
+      const rename = panel.getByRole('button', { name: 'Rename', exact: true });
+      const deleteColor = await panel.getByRole('button', { name: dialogName.replace('Rename', 'Delete'), exact: true })
+        .evaluate(button => getComputedStyle(button).color);
+      expect(deleteColor).not.toEqual(await rename.evaluate(button => getComputedStyle(button).color));
+      await rename.click();
       await expect(panel).toHaveCount(0);
       await expect(page.getByRole('dialog', { name: dialogName })).toBeVisible();
       await page.keyboard.press('Escape');
       await expect(page.getByRole('dialog')).toHaveCount(0);
+      return deleteColor;
     }
     await expect(page.getByLabel(/^Options for/)).toHaveCount(0);
-    await openOver(folder, chat, 'Rename folder');
-    await openOver(chat, adjacentChat, 'Rename chat');
+    const folderDelete = await openOver(folder, chat, 'Rename folder');
+    expect(await openOver(chat, adjacentChat, 'Rename chat')).toBe(folderDelete);
 
     // A narrow drawer must not clip menu actions or trap keyboard focus.
     await page.setViewportSize({ width: 390, height: 480 });
