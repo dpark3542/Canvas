@@ -84,6 +84,52 @@ test('creates folders at the top level and lets users drag them into a parent', 
   }
 });
 
+test('a root folder can drop above and below a nested folder', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.metadata.update(value => ({
+      ...value,
+      groups: [...value.groups,
+        { id: 'project', name: 'Project', collapsed: false },
+        { id: 'first', name: 'First', collapsed: false, parentId: 'project' },
+        { id: 'second', name: 'Second', collapsed: false, parentId: 'project' },
+        { id: 'movable', name: 'Movable', collapsed: false },
+        { id: 'child', name: 'Child', collapsed: false, parentId: 'movable' }],
+    }));
+    await page.goto(`${app.url}/#${app.token}`);
+    const nav = page.getByRole('navigation', { name: 'Sessions' });
+    const projectFolders = nav.locator('[data-folder-id="project"] > .folder-sessions > section');
+    const order = () => projectFolders.evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.folderId));
+    const row = (name: string) => nav.getByRole('button', { name, exact: true });
+    const movable = row('Movable');
+    await expect.poll(order).toEqual(['first', 'second']);
+
+    // Drop in the spacing directly above a nested header, not on the header itself.
+    const start = (await movable.boundingBox())!;
+    await page.mouse.move(start.x + 60, start.y + start.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(start.x + 74, start.y + start.height / 2, { steps: 3 });
+    await expect(page.locator('.folder-root-drop')).toBeVisible();
+    const second = (await row('Second').boundingBox())!;
+    await page.mouse.move(second.x + 65, second.y - 1, { steps: 8 });
+    await page.mouse.move(second.x + 66, second.y - 1);
+    await expect(nav.locator('[data-folder-id="second"]')).toHaveClass(/folder-drop-before/);
+    await page.mouse.up();
+    await expect.poll(order).toEqual(['first', 'movable', 'second']);
+    await expect(nav.locator('[data-folder-id="movable"] [data-folder-id="child"]')).toBeVisible();
+
+    // Pull it out as a root by using a root edge, then place it after a nested sibling.
+    await movable.dragTo(row('Project'), { targetPosition: { x: 65, y: 3 } });
+    await expect(nav.locator(':scope > [data-folder-id="movable"]')).toBeVisible();
+    await movable.dragTo(row('Second'), { targetPosition: { x: 65, y: second.height - 3 } });
+    await expect.poll(order).toEqual(['first', 'second', 'movable']);
+    await page.reload();
+    await expect.poll(order).toEqual(['first', 'second', 'movable']);
+    await expect(nav.locator('[data-folder-id="movable"] [data-folder-id="child"]')).toBeVisible();
+  } finally { await app.close(); await fixture.close(); }
+});
+
 test('whole chat rows reorder within a folder and the order survives a reload', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });

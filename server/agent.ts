@@ -1222,6 +1222,11 @@ export class Agent {
       }
     })().catch(() => {});
   }
+  warmBackgroundModel() {
+    const { contextEnabled, notePolishEnabled } = this.sessions.metadata.get();
+    if (contextEnabled === true || notePolishEnabled === true) void this.textWorker.warmup();
+  }
+
   async polishNotes(text: string, signal: AbortSignal) {
     return polishNote((prompt, schema) => this.textWorker.run(prompt, schema, signal), text);
   }

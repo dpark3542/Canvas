@@ -550,6 +550,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
     server.listen(options.port ?? 5173, '127.0.0.1', done);
   });
   port = (server.address() as { port: number }).port;
+  agent.warmBackgroundModel();
   return {
     server, agent, sessions, metadata, token, url: `http://127.0.0.1:${port}`,
     async close() {

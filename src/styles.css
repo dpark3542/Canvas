@@ -217,11 +217,11 @@ main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; m
 .message-caret { position: absolute; z-index: 1; width: 1px; background: currentColor; pointer-events: none; animation: message-caret-blink 1.1s step-end infinite; }
 @keyframes message-caret-blink { 55% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .message-caret { animation: none; } }
-.message.activity-only { margin-block: var(--activity-row-gap); }
+.conversation-inner > :is(.message.activity-only, .activity-surface) { margin-block: var(--activity-row-gap); }
 .activity-surface {
-  margin: 14px 0 18px; color: var(--activity-text); font-size: 16px; line-height: 1.65;
+  margin: 0; color: var(--activity-text); font-size: 16px; line-height: 1.65;
 }
-.activity-only > .activity-surface { margin: 0; }
+.message > .activity-surface + .activity-surface { margin-block-start: var(--activity-row-gap); }
 .status-disclosure > .motion-expand > .motion-expand-inner > .activity-inset { padding-inline-start: 16px; }
 /* All work rows, including previews and nested disclosures, use the same
    stack. Details bodies use an inset gap after their native summary. */
@@ -260,7 +260,7 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .markdown [data-streamdown="strong"] { font-weight: 600; }
 .live-tool { display: flex; gap: 8px; color: var(--activity-text); font-size: inherit; line-height: inherit; min-width: 0; }
 .answer-block + .answer-block { margin-top: 15px; }
-.work-log + .answer-block { margin-top: 16px; }
+.answer-block + .activity-surface, .activity-surface + .answer-block { margin-block-start: 18px; }
 .queued-message { display: block; margin-left: auto; margin-bottom: 18px; max-width: 85%; text-align: left; border: 0; cursor: pointer; background: var(--bubble); color: var(--text); }
 .queued-message:hover { background: color-mix(in srgb, var(--bubble), var(--text) 8%); }
 .queued-message > span:first-child { display: block; white-space: pre-wrap; }
@@ -299,13 +299,13 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"]) { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); }
 .block-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
 .block-bookmark:hover { background: var(--surface); color: var(--text); }
-.markdown :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > div:first-child) { min-height: 39px; display: flex; align-items: center; padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }
+.markdown :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > div:first-of-type) { min-height: 39px; display: flex; align-items: center; padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }
 .markdown [data-streamdown="code-block-body"] { margin: 0; padding: 14px; overflow-x: auto; background: transparent; font-size: 14px; line-height: 1.7; white-space: pre; tab-size: 2; }
 .markdown [data-streamdown="code-block-body"] pre { margin: 0; font-size: inherit; color: var(--sdm-fg, inherit); }
 .markdown [data-streamdown="code-block-body"] span[style] { color: var(--sdm-c, inherit); }
 .markdown [data-streamdown="code-block-body"] code { display: block; font-size: inherit; }
 .markdown [data-streamdown="code-block-body"] code > span { display: block; }
-.markdown [data-streamdown="mermaid-block"] > div:nth-child(2) { padding: 12px; }
+.markdown [data-streamdown="mermaid-block"] > div:nth-of-type(2) { padding: 12px; }
 .markdown [data-streamdown="mermaid"] { width: 100%; max-height: min(65vh, 560px); }
 .markdown [data-streamdown="mermaid"] > div { position: relative; display: flex; min-height: 100px; padding-bottom: 34px; box-sizing: content-box; overflow: hidden; }
 .markdown [data-streamdown="mermaid"] [role="application"] { display: flex; flex: 1; min-width: 0; align-items: center; justify-content: center; }

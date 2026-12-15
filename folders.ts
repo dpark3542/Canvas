@@ -28,7 +28,7 @@ export function orderedFolders(groups: Folder[], parentId?: string): Folder[] {
 }
 export function relocateFolder(groups: Folder[], id: string, parentId?: string, beforeId?: string): Folder[] {
   const folder = groups.find(f => f.id === id);
-  if (!folder || parentId === id || (parentId && (!groups.some(f => f.id === parentId) || folderAncestors(groups, parentId).includes(id)))) return groups;
+  if (!folder || (id === UNSORTED && parentId !== undefined) || parentId === id || (parentId && (!groups.some(f => f.id === parentId) || folderAncestors(groups, parentId).includes(id)))) return groups;
   const next = groups.filter(f => f.id !== id);
   const moved: Folder = { ...folder, parentId };
   const before = beforeId ? next.findIndex(f => f.id === beforeId && f.parentId === parentId) : -1;

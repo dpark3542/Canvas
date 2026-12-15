@@ -23,7 +23,7 @@ test('JSXGraph draws linked geometry, plays frames, updates plots, and does not 
     await page.getByRole('button', { name: 'Send prompt' }).click();
     const reply = page.getByRole('article', { name: 'Codex message' }).last();
     const geometry = reply.locator('.jsxgraph-diagram').nth(0);
-    const geometrySvg = geometry.locator('svg');
+    const geometrySvg = geometry.locator('.jsxgraph-board svg');
     const point = geometrySvg.locator('ellipse').first();
     const segment = geometrySvg.locator('line').first();
     await expect(point).toBeVisible();
@@ -89,7 +89,7 @@ test('JSXGraph composes geometry and parametric curves on a narrow screen', asyn
     ] }));
     await page.getByRole('button', { name: 'Send prompt' }).click();
     const diagram = page.getByRole('article', { name: 'Codex message' }).last().locator('.jsxgraph-diagram');
-    const svg = diagram.locator('svg');
+    const svg = diagram.locator('.jsxgraph-board svg');
     for (const label of ['A', 'B', 'C', 'I', 'G']) await expect(svg.getByText(label, { exact: true })).toBeVisible();
     await expect(svg.locator('polygon')).toBeVisible();
     await expect(svg.locator('path[stroke="#2563eb"]').first()).toBeVisible();

@@ -147,7 +147,7 @@ test('switching back to a compacted conversation shows the latest reply without 
     if (new URL(request.url()).pathname === '/api/history' && request.postDataJSON().sessionId === compacted.id) historyRequests++;
   });
   await row(compacted.id).click();
-  const compactedRow = conversation.locator('summary').filter({ hasText: 'Context compacted' });
+  const compactedRow = conversation.getByRole('status').filter({ hasText: /^Context compacted$/ });
   await expect(compactedRow).toBeVisible();
   await expect(conversation.getByText('History reply 79', { exact: true })).toBeInViewport();
   const workRow = conversation.locator('.work-log-toggle').last();

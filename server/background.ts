@@ -9,6 +9,13 @@ export class BackgroundFailure extends Error {
   readonly kind: BackgroundFailureCode;
   constructor(kind: BackgroundFailureCode, message: string) { super(message); this.kind = kind; }
 }
+class BackgroundModelUnavailable extends BackgroundFailure {
+  readonly model: string;
+  constructor(model: string) { super('unavailable', 'The Canvas background model is unavailable.'); this.model = model; }
+}
+class BackgroundTurnFailed extends BackgroundFailure {
+  constructor() { super('unavailable', 'The Canvas background model did not finish.'); }
+}
 function needsCodexLogin(value: unknown) {
   const fields = object(value);
   const data = object(fields.data);
@@ -22,7 +29,12 @@ function needsCodexLogin(value: unknown) {
   return typeof fields.message === 'string' &&
     /^(?:not logged in|not authenticated|authentication required)\b|\b(?:run|please use) [`'"]?codex login\b/i.test(fields.message);
 }
-function processingFailure(value: unknown, fallback: string) {
+function processingFailure(value: unknown, fallback: string, model?: string) {
+  const fields = object(value), data = object(fields.data);
+  const info = fields.codexErrorInfo ?? data.codexErrorInfo;
+  if (model && (info === 'modelNotFound' || fields.code === 'model_not_found' || data.code === 'model_not_found')) {
+    return new BackgroundModelUnavailable(model);
+  }
   if (value instanceof CodexRpcError && value.code === -32001) {
     return new BackgroundFailure('timed-out', 'Canvas background work timed out.');
   }
@@ -36,6 +48,11 @@ const maxText = 64 * 1024;
 const jobLimit = 4;
 const deadlineMs = 30_000;
 const readTimeoutMs = 8_000;
+const probeTimeoutMs = 10_000;
+const probePrompt = 'This is a connection check. Echo the JSON object below exactly. Do not use tools.\n\n{"ready":true}';
+const probeSchema = {
+  type: 'object', additionalProperties: false, required: ['ready'], properties: { ready: { type: 'boolean' } },
+};
 const modelTtlMs = 60_000;
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -50,7 +67,7 @@ function effortIndex(value: string) {
 
 // model/list has no universal latency estimate. Use explicit latency data when
 // present, otherwise prefer models marketed for speed and pick the lowest effort.
-export function backgroundModel(data: unknown[]) {
+function rankedBackgroundModels(data: unknown[]) {
   const choices = data.flatMap((value, position) => {
     const row = object(value);
     const model = id(row.id ?? row.model);
@@ -74,33 +91,76 @@ export function backgroundModel(data: unknown[]) {
     || effortIndex(a.effort ?? '') - effortIndex(b.effort ?? '')
     || Number(b.preferred) - Number(a.preferred) || a.position - b.position
   ));
-  const result = choices[0];
+  return choices.map(({ model, effort }) => ({ model, ...(effort ? { effort } : {}) }));
+}
+
+export function backgroundModel(data: unknown[]) {
+  const result = rankedBackgroundModels(data)[0];
   if (!result) throw new Error('No text model is available for Canvas background work.');
-  return { model: result.model, ...(result.effort ? { effort: result.effort } : {}) };
+  return result;
 }
 
 type Job = { cancel: () => void };
+type BackgroundModel = ReturnType<typeof rankedBackgroundModels>[number];
+type ModelCatalog = { choices: BackgroundModel[]; rejected: Set<string>; expires: number };
 
 export class CanvasBackground {
   private readonly active = new Set<Job>();
   private readonly ids = new Set<string>();
   private closed = false;
-  private model?: { selection: ReturnType<typeof backgroundModel>; expires: number };
-  private selecting?: Promise<ReturnType<typeof backgroundModel>>;
+  private catalog?: ModelCatalog;
+  private selecting?: Promise<ModelCatalog>;
+  private proven?: BackgroundModel;
+  private warming?: Promise<void>;
   private readonly codex: CodexRpc;
   constructor(codex: CodexRpc) { this.codex = codex; }
 
   owns(threadId: string) { return this.ids.has(threadId); }
 
-  private selectModel() {
-    if (this.model && this.model.expires > Date.now()) return Promise.resolve(this.model.selection);
-    this.selecting ??= boundedCodexRequest(this.codex, 'model/list', { includeHidden: false, limit: 100 }, readTimeoutMs).then(value => {
+  private modelCatalog() {
+    if (this.catalog && this.catalog.expires > Date.now()) return Promise.resolve(this.catalog);
+    return this.selecting ??= boundedCodexRequest(this.codex, 'model/list', { includeHidden: false, limit: 100 }, readTimeoutMs).then(value => {
       const catalog = object(value);
-      const selection = backgroundModel(Array.isArray(catalog.data) ? catalog.data : Array.isArray(catalog.models) ? catalog.models : []);
-      this.model = { selection, expires: Date.now() + modelTtlMs };
-      return selection;
+      const choices = rankedBackgroundModels(Array.isArray(catalog.data) ? catalog.data : Array.isArray(catalog.models) ? catalog.models : []);
+      return this.catalog = { choices, rejected: new Set<string>(), expires: Date.now() + modelTtlMs };
     }).finally(() => { this.selecting = undefined; });
-    return this.selecting;
+  }
+
+  private async selectModel(excluded?: string) {
+    if (this.proven && this.proven.model !== excluded) return this.proven;
+    const catalog = await this.modelCatalog();
+    const selection = catalog.choices.find(choice => choice.model !== excluded && !catalog.rejected.has(choice.model));
+    if (!selection) throw new BackgroundFailure('unavailable', 'No accessible text model is available for Canvas background work.');
+    return selection;
+  }
+
+  warmup() {
+    if (this.closed || this.proven) return Promise.resolve();
+    return this.warming ??= this.probeModels().catch(() => {
+      // Startup is nonblocking; real requests still receive their own error or result.
+    }).finally(() => { this.warming = undefined; });
+  }
+
+  private async probeModels() {
+    const deadline = Date.now() + deadlineMs;
+    const catalog = await this.modelCatalog();
+    const tried = new Set(catalog.rejected);
+    for (const candidate of catalog.choices) {
+      if (this.closed || Date.now() >= deadline) return;
+      if (tried.has(candidate.model)) continue;
+      tried.add(candidate.model);
+      try {
+        const result = await this.runAttempt(probePrompt, probeSchema, Math.min(deadline, Date.now() + probeTimeoutMs), { candidate });
+        if (object(result).ready === true && !this.closed) {
+          this.proven = candidate;
+          return;
+        }
+      } catch (error) {
+        if (error instanceof BackgroundModelUnavailable) catalog.rejected.add(candidate.model);
+        else if (!(error instanceof BackgroundTurnFailed) &&
+                 (!(error instanceof BackgroundFailure) || (error.kind !== 'invalid-result' && error.kind !== 'timed-out'))) return;
+      }
+    }
   }
 
   close() {
@@ -109,9 +169,25 @@ export class CanvasBackground {
   }
 
   async run(prompt: string, schema: object, signal?: AbortSignal): Promise<unknown> {
+    if (this.warming) await this.warming;
+    const deadline = Date.now() + deadlineMs;
+    let excluded: string | undefined;
+    for (let attempt = 0; ; attempt++) {
+      try { return await this.runAttempt(prompt, schema, deadline, { signal, excluded }); }
+      catch (error) {
+        if (!(error instanceof BackgroundModelUnavailable)) throw error;
+        this.catalog?.rejected.add(error.model);
+        if (this.proven?.model === error.model) this.proven = undefined;
+        if (attempt > 0 || this.closed || signal?.aborted || Date.now() >= deadline) throw error;
+        excluded = error.model;
+      }
+    }
+  }
+
+  private async runAttempt(prompt: string, schema: object, deadline: number, { signal, excluded, candidate }: { signal?: AbortSignal; excluded?: string; candidate?: BackgroundModel }): Promise<unknown> {
     if (this.closed || signal?.aborted || this.active.size >= jobLimit) throw new BackgroundFailure('unavailable', 'Canvas background work is unavailable.');
     if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw new Error('Canvas background input is too long or empty.');
-    let threadId: string | undefined, turnId: string | undefined, cwd: string | undefined;
+    let threadId: string | undefined, turnId: string | undefined, cwd: string | undefined, model: string | undefined;
     let cancelled = false, finished = false;
     let fail!: (error: Error) => void;
     let complete!: (value: unknown) => void;
@@ -130,7 +206,9 @@ export class CanvasBackground {
       if (finished || cancelled) return;
       finished = true;
       if (turn.status !== 'completed') {
-        fail(processingFailure(turn.error, 'The Canvas background model did not finish.'));
+        const error = processingFailure(turn.error, 'The Canvas background model did not finish.', model);
+        fail(turn.status === 'failed' && error.kind === 'unavailable' && !(error instanceof BackgroundModelUnavailable)
+          ? new BackgroundTurnFailed() : error);
         return;
       }
       const items = Array.isArray(turn.items) ? turn.items.map(object) : [];
@@ -153,11 +231,12 @@ export class CanvasBackground {
         else if (candidate && !turnId && completedEarly.size < 4) completedEarly.set(candidate, turn);
       }
     });
-    const offDisconnect = this.codex.onDisconnect(() => { this.model = undefined; cancel(); });
-    const timer = setTimeout(() => stop(new BackgroundFailure('timed-out', 'Canvas background work timed out.')), deadlineMs);
+    const offDisconnect = this.codex.onDisconnect(() => { this.catalog = undefined; this.proven = undefined; cancel(); });
+    const timer = setTimeout(() => stop(new BackgroundFailure('timed-out', 'Canvas background work timed out.')), Math.max(0, deadline - Date.now()));
     timer.unref();
     const command = async () => {
-      const selection = await this.selectModel();
+      const selection = candidate ?? await this.selectModel(excluded);
+      model = selection.model;
       if (cancelled) return;
       cwd = await mkdtemp(join(tmpdir(), 'canvas-model-'));
       if (cancelled) return;
@@ -202,13 +281,14 @@ export class CanvasBackground {
       if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => {});
     };
     const producer = command().catch(error => {
-      fail(processingFailure(error, 'Canvas background processing could not start.'));
+      fail(error instanceof BackgroundFailure ? error : processingFailure(error, 'Canvas background processing could not start.', model));
     });
     try { return await output; }
     finally {
       clearTimeout(timer); offNotification(); offDisconnect(); signal?.removeEventListener('abort', cancel);
       // A cancelled RPC can still return later. Use its actual thread and turn IDs
       // for cleanup without making callers wait for an unresponsive transport.
+      if (finished) this.active.delete(job);
       void producer.then(cleanup).finally(() => this.active.delete(job));
     }
   }

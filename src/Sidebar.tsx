@@ -139,10 +139,29 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     event.dataTransfer.effectAllowed = 'move';
     if (kind === 'session') setDragged(id); else setDraggedFolder(id);
   }
-  function folderDropPosition(event: DragEvent<HTMLElement>) {
-    const rect = event.currentTarget.getBoundingClientRect();
-    const fraction = (event.clientY - rect.top) / rect.height;
-    return fraction < .25 ? 'before' : fraction > .75 ? 'after' : 'inside';
+  function folderDropAt(event: DragEvent<HTMLElement>, source?: string) {
+    if (!source) return;
+    const y = event.clientY;
+    const headers = event.currentTarget.querySelectorAll<HTMLElement>('.folder-header');
+    let previous: { id: string; bottom: number } | undefined;
+    for (const header of headers) {
+      const id = header.parentElement?.dataset.folderId;
+      if (!id) continue;
+      const { top, bottom, height } = header.getBoundingClientRect();
+      if (y < top) {
+        // Include the gap between rows; choose whichever edge is nearer.
+        if (previous && y - previous.bottom < top - y) return { id: previous.id, position: 'after' } as const;
+        return { id, position: 'before' } as const;
+      }
+      if (y <= bottom) {
+        const fraction = (y - top) / height;
+        const position = source === UNSORTED ? (fraction < .5 ? 'before' : 'after')
+          : fraction < 1 / 3 ? 'before' : fraction > 2 / 3 ? 'after' : 'inside';
+        return { id, position } as const;
+      }
+      previous = { id, bottom };
+    }
+    if (previous) return { id: previous.id, position: 'after' } as const;
   }
   const byFolder = useMemo(() => {
     const grouped = new Map<string, SessionItem[]>();
@@ -224,28 +243,9 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   function folderView(folder: Folder, depth = 0) {
     const siblings = folderChildren(folders, folder.parentId);
     const index = siblings.findIndex(f => f.id === folder.id);
-    const dropPosition = (event: DragEvent<HTMLElement>, source?: string) =>
-      source === UNSORTED && folder.parentId ? undefined :
-        source === UNSORTED ? (event.clientY < event.currentTarget.getBoundingClientRect().top + event.currentTarget.offsetHeight / 2 ? 'before' : 'after') :
-        folderDropPosition(event);
     const position = folderTarget?.id === folder.id ? folderTarget.position : undefined;
     return <section className={`session-folder ${dropTarget === folder.id ? 'drop-target' : ''} ${position ? `folder-drop-${position}` : ''} ${draggedFolder === folder.id ? 'dragging-folder' : ''}`} aria-label={`Folder ${folder.name}`} data-folder-id={folder.id} key={folder.id} style={{ '--folder-depth': depth } as CSSProperties} {...sessionDrop(folder.id)}>
-      <div className="folder-header" onContextMenu={event => openRowMenu(event, { kind: 'folder', key: folder.id })} onDragOver={event => {
-        if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
-        event.stopPropagation();
-        const position = dropPosition(event, draggedFolder);
-        if (!position) { setFolderTarget(undefined); return; }
-        event.preventDefault(); event.dataTransfer.dropEffect = 'move';
-        setFolderTarget({ id: folder.id, position });
-      }} onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFolderTarget(undefined); }} onDrop={event => {
-        if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
-        event.preventDefault(); event.stopPropagation();
-        const id = event.dataTransfer.getData(folderDragType), destination = dropPosition(event, id);
-        if (!destination) { endDrag(); return; }
-        const groups = dropFolder(folders, id, folder.id, destination);
-        endDrag();
-        if (groups !== folders) onSave({ ...metadata, groups: destination === 'inside' ? groups.map(f => f.id === folder.id ? { ...f, collapsed: false } : f) : groups });
-      }}>
+      <div className="folder-header" onContextMenu={event => openRowMenu(event, { kind: 'folder', key: folder.id })}>
         <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={!pending} onDragStart={event => startDrag(event, 'folder', folder.id)} onDragEnd={endDrag} disabled={pending} onKeyDown={event => {
           if (isMenuKey(event)) { openRowMenu(event, { kind: 'folder', key: folder.id }); return; }
           if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
@@ -271,7 +271,29 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
         }}><Icon name="arrow" size={18} />Move to top level</div>}
       </div>
       <nav aria-label="Sessions" tabIndex={0} onContextMenu={event => openRowMenu(event, { kind: 'tree' })}
-        onKeyDown={event => { if (event.target === event.currentTarget && isMenuKey(event)) openRowMenu(event, { kind: 'tree' }); }}>
+        onKeyDown={event => { if (event.target === event.currentTarget && isMenuKey(event)) openRowMenu(event, { kind: 'tree' }); }}
+        onDragOver={event => {
+          if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
+          const target = folderDropAt(event, draggedFolder);
+          if (!target || !draggedFolder || dropFolder(folders, draggedFolder, target.id, target.position) === folders) {
+            setFolderTarget(undefined);
+            return;
+          }
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+          setFolderTarget(old => old?.id === target.id && old.position === target.position ? old : target);
+        }}
+        onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setFolderTarget(undefined); }}
+        onDrop={event => {
+          if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
+          event.preventDefault();
+          const id = event.dataTransfer.getData(folderDragType);
+          const target = folderDropAt(event, id);
+          endDrag();
+          if (!target) return;
+          const groups = dropFolder(folders, id, target.id, target.position);
+          if (groups !== folders) onSave({ ...metadata, groups: target.position === 'inside' ? groups.map(f => f.id === target.id ? { ...f, collapsed: false } : f) : groups });
+        }}>
         {sessionDiscovery === 'unavailable' && <div className="session-discovery-status" role="status">Chat list unavailable. Retrying…</div>}
         {folderChildren(folders).map(folder => folderView(folder))}
       </nav>

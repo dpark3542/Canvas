@@ -1,3 +1,4 @@
+import { useBoxFocus } from './box-focus.ts';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
@@ -65,6 +66,8 @@ export function App() {
     else localStorage.removeItem(vscodeSSHHostKey);
     setVSCodeSSHHost(value);
   }
+  const focusRoot = useRef<HTMLDivElement>(null);
+  useBoxFocus(focusRoot);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [sessionDiscovery, setSessionDiscovery] = useState<SessionDiscoveryStatus>('loading');
   const [view, setView] = useState<Snapshot>(blankView);
@@ -632,7 +635,7 @@ export function App() {
   const rightMax = Math.max(sidebarSizes.min, Math.min(sidebarSizes.max, availableRightWidth));
   const rightWidth = Math.min(rightMax, rightResizeWidth ?? metadata?.rightPaneWidth ?? sidebarSizes.right);
   const pendingWake = connected ? view.wakePendingSessions?.find(wake => wake.sessionId === active) : undefined;
-  return <><div className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px`, '--right-pane-open-width': `${rightWidth}px` } as CSSProperties}>
+  return <><div ref={focusRoot} className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px`, '--right-pane-open-width': `${rightWidth}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
       {metadata && <Sidebar metadata={metadata} homeDirectory={boot?.homeDirectory ?? ''} vscodeSSHHost={vscodeSSHHost} saveVSCodeSSHHost={saveVSCodeSSHHost} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} shutdownHook={boot?.shutdownHook} shutdownDeadline={scheduledShutdown} saveShutdownHook={boot?.shutdownHookEditable ? async path => {
         const { shutdownHook } = await api<{ shutdownHook: string | null }>('/api/shutdown-hook', { path });

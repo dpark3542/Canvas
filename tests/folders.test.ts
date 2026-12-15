@@ -27,6 +27,19 @@ test('folder reordering, nesting, top-level moves and removal retain descendants
   assert.equal(dropFolder(groups, UNSORTED, 'a', 'before')[0].id, UNSORTED, 'Unsorted is a real, reorderable folder.');
 });
 
+test('placing a folder beside a nested target adopts its parent without losing children', () => {
+  const tree = [...groups, { id: 'd', name: 'D', collapsed: false, parentId: 'b' }];
+  for (const position of ['before', 'after'] as const) {
+    const moved = dropFolder(tree, 'b', 'c', position);
+    assert.deepEqual(orderedFolders(moved, 'a').map(folder => folder.id), position === 'before' ? ['b', 'd', 'c'] : ['c', 'b', 'd']);
+    assert.equal(moved.find(folder => folder.id === 'b')?.parentId, 'a');
+    assert.equal(moved.find(folder => folder.id === 'd')?.parentId, 'b');
+    assert.equal(dropFolder(tree, 'b', 'd', position), tree);
+    assert.equal(dropFolder(tree, UNSORTED, 'c', position), tree);
+  }
+  assert.equal(dropFolder(tree, UNSORTED, 'a', 'inside'), tree);
+});
+
 test('session order preserves unarranged chats and other folders', () => {
   const sessions = [
     { path: 'a', created: '2026-12-09', modified: '2026-12-13' },

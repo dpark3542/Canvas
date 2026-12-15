@@ -10,7 +10,7 @@ export function WorkspaceVideo({ thread, path, title }: { thread: string; path: 
 export function EmbeddedVideo({ src, title, workspace = false }: { src: string; title?: string; workspace?: boolean }) {
   const [failed, setFailed] = useState(false);
   if (failed) return <span className="image-unavailable" title={workspace ? 'Video not available in this workspace' : 'Video could not be loaded'}>{title || 'Video unavailable'}</span>;
-  return <video
+  return <span className="embedded-video-block"><video
     src={src}
     aria-label={title || (workspace ? 'Workspace video' : 'Video')}
     title={title || undefined}
@@ -19,5 +19,5 @@ export function EmbeddedVideo({ src, title, workspace = false }: { src: string; 
     preload="metadata"
     onError={() => setFailed(true)}
     style={{ display: 'block', maxWidth: '100%', maxHeight: '60vh', borderRadius: 8, background: 'black' }}
-  />;
+  /></span>;
 }

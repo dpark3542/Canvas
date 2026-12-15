@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { CodexRpcError } from '../server/codex.ts';
 import { createCanvasServer } from '../server/index.ts';
+import { MetadataStore } from '../server/sessions.ts';
 import { createFixture } from './fixture.ts';
 
 test('Codex conversations retain Canvas-owned inferred context and bookmarks metadata', async t => {
@@ -138,4 +139,49 @@ test('note formatting is isolated, opt-in at the client, and validates code and 
   const unavailable = await post('/api/notes/polish', { text: note }, headers);
   assert.equal(unavailable.status, 503);
   assert.deepEqual(await unavailable.json(), { code: 'unavailable', error: 'Note polish is temporarily unavailable.' });
+});
+
+test('startup probes background models in order without blocking chats or sending notes', { timeout: 5000 }, async t => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const dataDir = join(fixture.root, 'ui');
+  const metadata = new MetadataStore(join(dataDir, 'ui.json'));
+  await metadata.update(value => ({ ...value, notePolishEnabled: true }));
+
+  let typedProbes = 0;
+  let reached!: () => void, release!: () => void;
+  const started = new Promise<void>(done => { reached = done; });
+  const hold = new Promise<void>(done => { release = done; });
+  fixture.codex.backgroundTransform = async input => {
+    if (typeof input.note === 'string') return { text: input.note };
+    assert.deepEqual(input, { ready: true });
+    if (++typedProbes === 1) {
+      reached();
+      await hold;
+      throw new CodexRpcError('Rejected fixture model.', -32603, { codexErrorInfo: 'modelNotFound' });
+    }
+    return { ready: true };
+  };
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir, codex: fixture.codex });
+  t.after(() => { release(); return app.close(); });
+  await started;
+  const { sessionId } = (await app.agent.open({ cwd: fixture.cwd })).state!;
+  await app.agent.command(sessionId, { type: 'prompt', message: 'Normal chat during startup probe.' });
+  for (let i = 0; i < 100 && app.agent.view.transcript.busy; i++) await new Promise(done => setTimeout(done, 10));
+  assert.equal(app.agent.view.transcript.busy, false);
+  assert.equal(typedProbes, 1);
+  release();
+
+  const post = (path: string, input: object, headers: Record<string, string>) => fetch(app.url + path, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1', Origin: app.url, ...headers },
+    body: JSON.stringify(input),
+  });
+  const connected = await post('/api/connect', {}, { Authorization: 'Bearer ' + app.token });
+  const note = 'A private fixture note.';
+  const formatted = await post('/api/notes/polish', { text: note }, { Cookie: connected.headers.get('set-cookie')!.split(';', 1)[0] });
+  assert.equal(formatted.status, 200);
+  assert.deepEqual(await formatted.json(), { text: note });
+  assert.equal(typedProbes, 2);
+  assert.deepEqual(fixture.codex.backgroundRequests.filter(r => r.method === 'turn/start').map(r => (r.params as { model: string }).model),
+    ['fixture', 'fixture-text', 'fixture-text']);
 });

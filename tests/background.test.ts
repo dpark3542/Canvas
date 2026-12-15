@@ -140,3 +140,67 @@ test('model discovery timeout can be retried without restarting', async () => {
     assert.equal(attempts, 2);
   } finally { worker.close(); }
 });
+
+test('a rejected background model falls back once and is skipped by subsequent notes', async () => {
+  const rpc = new Backend();
+  const native = rpc.request.bind(rpc);
+  rpc.request = async <T>(method: string, params?: unknown) => {
+    const turn = params as { threadId: string; model: string };
+    if (method !== 'turn/start' || turn.model !== 'fast-mini') return native<T>(method, params);
+    rpc.calls.push({ method, params });
+    const id = 'answer-' + turn.threadId;
+    rpc.emit({ method: 'turn/completed', params: { threadId: turn.threadId, turn: {
+      id, status: 'failed', error: { codexErrorInfo: 'modelNotFound' },
+    } } });
+    return { turn: { id, status: 'inProgress' } } as T;
+  };
+  const worker = new CanvasBackground(rpc);
+  try {
+    assert.deepEqual(await worker.run('private note', schema), { text: 'private note' });
+    assert.deepEqual(await worker.run('another note', schema), { text: 'another note' });
+    const turns = rpc.calls.filter(call => call.method === 'turn/start').map(call => call.params as { model: string });
+    assert.deepEqual(turns.map(turn => turn.model), ['fast-mini', 'standard', 'standard']);
+    assert.equal(rpc.calls.filter(call => call.method === 'model/list').length, 1);
+  } finally { worker.close(); }
+});
+
+test('background fallback stops after two explicit model rejections', async () => {
+  const rpc = new Backend();
+  const native = rpc.request.bind(rpc);
+  rpc.request = async <T>(method: string, params?: unknown) => {
+    if (method === 'model/list') return { data: [...catalog, model('third', ['high'])] } as T;
+    if (method !== 'turn/start') return native<T>(method, params);
+    rpc.calls.push({ method, params });
+    throw new CodexRpcError('private details', -32602, { codexErrorInfo: 'modelNotFound' });
+  };
+  const worker = new CanvasBackground(rpc);
+  try {
+    await assert.rejects(worker.run('private note', schema), error =>
+      error instanceof BackgroundFailure && error.kind === 'unavailable' && !error.message.includes('private details'));
+    assert.equal(rpc.calls.filter(call => call.method === 'turn/start').length, 2);
+  } finally { worker.close(); }
+});
+
+test('startup probe can skip multiple unusable results and keeps one working model', async () => {
+  const rpc = new Backend();
+  const native = rpc.request.bind(rpc);
+  const models = ['test-nano', 'test-mini', 'test-regular'];
+  rpc.request = async <T>(method: string, params?: unknown) => {
+    if (method === 'model/list') return { data: models.map(id => model(id, ['low'])) } as T;
+    const turn = params as { threadId: string; model: string; input: { text: string }[] };
+    if (method !== 'turn/start' || !turn.input[0].text.includes('connection check')) return native<T>(method, params);
+    rpc.calls.push({ method, params });
+    const id = 'answer-' + turn.threadId;
+    if (turn.model === models[0]) return { turn: { id, status: 'failed' } } as T;
+    const text = turn.model === models[1] ? '{"ready":false}' : '{"ready":true}';
+    return { turn: { id, status: 'completed', items: [{ type: 'agentMessage', text }] } } as T;
+  };
+  const worker = new CanvasBackground(rpc);
+  try {
+    await Promise.all([worker.warmup(), worker.warmup()]);
+    await worker.warmup();
+    assert.deepEqual(await worker.run('private note', schema), { text: 'private note' });
+    const turns = rpc.calls.filter(call => call.method === 'turn/start').map(call => call.params as { model: string });
+    assert.deepEqual(turns.map(turn => turn.model), [...models, models[2]]);
+  } finally { worker.close(); }
+});
