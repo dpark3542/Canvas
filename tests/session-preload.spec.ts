@@ -96,7 +96,7 @@ test('shows a warmed page before hydration finishes and discards it on failed ac
   } finally { release?.(); await app.close(); await fixture.close(); }
 });
 
-test('warm switches reuse the first page and request older native turns only on scroll', async ({ page }) => {
+test('the open chat fetches all older pages without mounting them before scrolling', async ({ page }) => {
   const fixture = await createFixture();
   const codex = fixture.codex;
   const old = codex.seedHistory(fixture.cwd, 1);
@@ -113,22 +113,64 @@ test('warm switches reuse the first page and request older native turns only on 
     await expect(transcript.getByText('History reply 75', { exact: true })).toBeInViewport();
     await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toBeEditable();
     expect(requests('thread/resume').map(call => call.params)).toEqual([{ threadId: target.id, excludeTurns: true, config: { 'tools.update_plan.enabled': true } }]);
-    expect(requests('thread/turns/list')).toHaveLength(1);
-    expect(app.agent.view.transcript.messages).toHaveLength(40);
+    // All 76 native turns are fetched, but only the recent page is rendered
+    // until the reader actually scrolls back.
+    await expect.poll(() => app.agent.view.transcript.messages.length).toBe(152);
+    expect(requests('thread/turns/list')).toHaveLength(4);
+    expect(requests('thread/turns/list').slice(1).every(call => !!(call.params as { cursor?: string }).cursor)).toBe(true);
     await expect(transcript.getByText('History reply 55', { exact: true })).toHaveCount(0);
-    await transcript.hover();
-    await page.mouse.wheel(0, -10000);
+    await expect(transcript.getByText('History reply 0', { exact: true })).toHaveCount(0);
+    await expect(page.locator('main')).not.toHaveAttribute('aria-busy', 'true');
+    await transcript.focus();
+    await transcript.press('Home');
     await expect(transcript.getByText('History reply 55', { exact: true })).toHaveCount(1);
     await expect(transcript.getByText('History reply 56', { exact: true })).toHaveCount(1);
     await expect(transcript.getByText('History reply 0', { exact: true })).toHaveCount(0);
-    expect(requests('thread/turns/list')).toHaveLength(2);
-    expect(requests('thread/turns/list')[1].params).toEqual(expect.objectContaining({ limit: 20, cursor: expect.any(String) }));
+    await transcript.press('Home');
+    await expect(transcript.getByText('History reply 35', { exact: true })).toHaveCount(1);
+    await transcript.press('Home');
+    await expect(transcript.getByText('History reply 0', { exact: true })).toHaveCount(1);
+    expect(requests('thread/turns/list')).toHaveLength(4);
 
     await page.locator(`[data-session-path="${old.id}"]`).click();
     await page.locator(`[data-session-path="${target.id}"]`).click();
     await expect(transcript.getByText('History reply 75', { exact: true })).toBeInViewport();
     await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toBeEditable();
     await expect(transcript.getByText('History reply 55', { exact: true })).toHaveCount(0);
-    expect(requests('thread/turns/list')).toHaveLength(2);
+    expect(requests('thread/turns/list').filter(call => !(call.params as { cursor?: string }).cursor)).toHaveLength(1);
   } finally { await app.close(); await fixture.close(); }
+});
+
+test('switching chats cancels the browser history download', async ({ page }) => {
+  const fixture = await createFixture();
+  const long = fixture.codex.seedHistory(fixture.cwd, 90);
+  const short = fixture.codex.seedHistory(fixture.cwd, 1);
+  const request = fixture.codex.request.bind(fixture.codex);
+  let release!: () => void, markStarted!: () => void;
+  let olderReads = 0;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  const paused = new Promise<void>(resolve => { release = resolve; });
+  fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+    const { threadId, cursor } = (params ?? {}) as { threadId?: string; cursor?: string };
+    if (method === 'thread/turns/list' && threadId === long.id && cursor) {
+      olderReads++;
+      markStarted();
+      await paused;
+    }
+    return request<T>(method, params);
+  };
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.agent.open({ path: long.path });
+    const canceled = page.waitForEvent('requestfailed', { predicate: request =>
+      new URL(request.url()).pathname === '/api/history' && request.postDataJSON().sessionId === long.path });
+    await page.goto(`${app.url}/#${app.token}`);
+    await started;
+    await page.locator(`[data-session-path="${short.path}"]`).click();
+    await expect(page.getByText('History reply 0', { exact: true })).toBeInViewport();
+    expect((await canceled).failure()).toBeTruthy();
+    release();
+    expect(olderReads).toBe(1);
+    await expect(page.getByText('History reply 89', { exact: true })).toHaveCount(0);
+  } finally { release(); await page.close(); await app.close(); await fixture.close(); }
 });

@@ -7,6 +7,7 @@ import { UsagePanel } from './UsagePanel.tsx';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import { Icon } from './Icon.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
+import { useSidebarMotion } from './sidebar-motion.ts';
 import { shortcuts } from './shortcuts.ts';
 import { validVSCodeSSHHost } from './workspaceFileLink.ts';
 
@@ -33,6 +34,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   onNewFolder: () => void; onRenameFolder: (folder: Folder) => void; onEditFolderPrompt: (folder: Folder) => void; onChangeFolderDirectory: (folder: Folder, cwd: string) => Promise<unknown>; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
   const sidebar = useRef<HTMLElement>(null);
+  const tree = useRef<HTMLElement>(null);
   const folders = useMemo(() => {
     const unsorted = metadata.groups.find(folder => folder.id === UNSORTED);
     // This built-in bucket is always a root, even with stale saved preferences.
@@ -40,6 +42,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
       ? metadata.groups.map(folder => folder === unsorted ? unsortedFolder(unsorted.collapsed) : folder)
       : [unsortedFolder(metadata.ungroupedCollapsed), ...metadata.groups];
   }, [metadata.groups, metadata.ungroupedCollapsed]);
+  useSidebarMotion(tree, [...folders.map(folder => `folder:${folder.id}`), ...sessions.map(session => `chat:${session.path}`)], sessionDiscovery === 'ready');
   const contextEnabled = metadata.contextEnabled === true;
   const notePolishEnabled = metadata.notePolishEnabled === true;
   const autoUpdateEnabled = metadata.autoUpdateEnabled !== false;
@@ -211,7 +214,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     const status = working.has(session.path) ? 'working' : receipt && receipt.completed > receipt.read ? 'unread' : 'read';
     const statusLabel = status === 'working' ? 'Working' : status === 'unread' ? 'Finished · unread' : 'Finished · read';
     return <div className={`session-item ${session.path === active ? 'active' : ''} ${dragged === session.path ? 'dragging' : ''}`}
-      data-session-drop={sessionTarget?.path === session.path ? sessionTarget.position : undefined} key={session.path}
+      data-sidebar-motion-row={`chat:${session.path}`} data-session-drop={sessionTarget?.path === session.path ? sessionTarget.position : undefined} key={session.path}
       onContextMenu={event => openRowMenu(event, { kind: 'session', key: session.path })}
       onDragOver={event => {
         if (pending || !event.dataTransfer.types.includes(sessionDragType)) return;
@@ -245,7 +248,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     const index = siblings.findIndex(f => f.id === folder.id);
     const position = folderTarget?.id === folder.id ? folderTarget.position : undefined;
     return <section className={`session-folder ${dropTarget === folder.id ? 'drop-target' : ''} ${position ? `folder-drop-${position}` : ''} ${draggedFolder === folder.id ? 'dragging-folder' : ''}`} aria-label={`Folder ${folder.name}`} data-folder-id={folder.id} key={folder.id} style={{ '--folder-depth': depth } as CSSProperties} {...sessionDrop(folder.id)}>
-      <div className="folder-header" onContextMenu={event => openRowMenu(event, { kind: 'folder', key: folder.id })}>
+      <div className="folder-header" data-sidebar-motion-row={`folder:${folder.id}`} onContextMenu={event => openRowMenu(event, { kind: 'folder', key: folder.id })}>
         <button className="folder-toggle" aria-expanded={!folder.collapsed} draggable={!pending} onDragStart={event => startDrag(event, 'folder', folder.id)} onDragEnd={endDrag} disabled={pending} onKeyDown={event => {
           if (isMenuKey(event)) { openRowMenu(event, { kind: 'folder', key: folder.id }); return; }
           if (!event.altKey || !['ArrowUp', 'ArrowDown'].includes(event.key)) return;
@@ -270,7 +273,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
           event.preventDefault(); topFolder(event.dataTransfer.getData(folderDragType)); endDrag();
         }}><Icon name="arrow" size={18} />Move to top level</div>}
       </div>
-      <nav aria-label="Sessions" tabIndex={0} onContextMenu={event => openRowMenu(event, { kind: 'tree' })}
+      <nav ref={tree} aria-label="Sessions" tabIndex={0} onContextMenu={event => openRowMenu(event, { kind: 'tree' })}
         onKeyDown={event => { if (event.target === event.currentTarget && isMenuKey(event)) openRowMenu(event, { kind: 'tree' }); }}
         onDragOver={event => {
           if (pending || !event.dataTransfer.types.includes(folderDragType)) return;

@@ -342,6 +342,8 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           res.write(`event: session-discovery\ndata: ${JSON.stringify(sessions.status())}\n\n`);
           clients.add(res);
           res.write(`event: metadata\ndata: ${JSON.stringify(metadata.get())}\n\n`);
+          const previews = agent.browserPreviews();
+          if (previews.length) res.write(`event: session-warm-cache\ndata: ${JSON.stringify(previews)}\n\n`);
           const heartbeat = setInterval(() => {
             if (res.writableEnded || res.destroyed || res.writableLength > 4 * 1024 * 1024) { res.destroy(); return; }
             res.write('event: heartbeat\ndata: null\n\n');

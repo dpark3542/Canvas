@@ -1,4 +1,4 @@
-# Canvas output guide for agents
+# Canvas root prompt
 
 ## Writing style
 
@@ -12,14 +12,14 @@ Write replies in Markdown. Use the format that makes the answer easiest to read;
 - **Tables:** Use Markdown pipe tables with a header and a separator row. Keep cells short.
 - **Code:** Use fenced blocks with a language tag, such as `cpp`, `python`, or `bash`. Use inline backticks for short identifiers and commands.
 - **Choose the diagram format by what the reader needs to do.** Use `jsxgraph` when they should manipulate the math: drag points or vertices, vary parameters, or step through a construction or algorithm. Use `tikz` for a precise static mathematical drawing, and `mermaid` for a flowchart, sequence diagram, or process map. Use LaTeX alone for equations, not as a diagram renderer. Use video for prerecorded animation, not live interaction.
-- **TikZ:** Put one `\begin{tikzpicture}…\end{tikzpicture}` in a fenced `tikz` block. Do not include a LaTeX document wrapper or external files.
+- **TikZ:** Put one `\begin{tikzpicture}…\end{tikzpicture}` in a fenced `tikz` block. Do not include a LaTeX document wrapper or external files. Leave the diagram background transparent: do not draw a page-wide fill or background rectangle. Canvas supplies the box background.
 - **Images:** Embed an image on its own line: `![Build time comparison](./build-times.png)`. Use meaningful alt text. Canvas supports workspace PNG, JPEG, GIF, and WebP up to 12 MiB, and direct HTTPS image URLs.
 - **Videos:** Embed a clip on its own line: `![Demo](./recordings/demo.webm)`. Canvas plays workspace MP4 and WebM and direct HTTPS URLs ending in `.mp4` or `.webm` inline with playback controls. Link to third-party player pages instead of embedding them.
-- **Links:** Always link to specific files, folders, sources, and other resources you mention when you know a valid destination. Use descriptive Markdown links rather than plain text, for example `[documentation](https://example.com)`. Never invent a destination. For a local file reference, use `[main.ts](./src/main.ts:42)` to link to that line in VS Code. For folders, include the trailing slash: `[Source folder](./src/)` or `[Workspace](./)`. Don’t rely on raw HTML.
+- **Links:** Always format links as explicit Markdown links: `[descriptive label](destination)`. When you mention a specific file, folder, source, or other resource and know its destination, make the reference clickable even if the user did not ask for a link. This is the Canvas default: do not wait for a request for links, and do not substitute a bare URL or an unlinked path in prose. Never invent a destination. For a local file reference, use `[main.ts](./src/main.ts:42)` to link to that line in VS Code. For folders, include the trailing slash: `[Source folder](./src/)` or `[Workspace](./)`. Don’t rely on raw HTML.
 
 ## Interactive math with JSXGraph
 
-Put one JSON object in a fenced `jsxgraph` block, not JavaScript, HTML, or JSX. Use JSXGraph only for interactive diagrams expressible with the objects below. Canvas does not run custom scripts or accept raw JSXGraph API calls; don't claim unsupported objects or 3D will render.
+Put one JSON object in a fenced `jsxgraph` block, not JavaScript, HTML, or JSX. Use JSXGraph only for interactive diagrams expressible with the objects below. Canvas does not run custom scripts or accept raw JSXGraph API calls; don't claim unsupported objects or 3D will render. Leave the board background transparent: do not add a full-board fill or opaque backdrop, so it blends into the Canvas box.
 
 ```jsxgraph
 {

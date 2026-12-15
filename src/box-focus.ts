@@ -4,6 +4,7 @@ const boxes = [
   ['[data-streamdown="code-block"]', 'code block'],
   ['[data-streamdown="mermaid-block"]', 'Mermaid diagram'],
   ['[data-streamdown="table-wrapper"]', 'table'],
+  ['.markdown .katex-display', 'equation'],
   ['.tikz-diagram', 'TikZ diagram'],
   ['.jsxgraph-diagram', 'JSXGraph diagram'],
   ['.embedded-image-block:has(img)', 'image'],
@@ -58,7 +59,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       const bounds = box.getBoundingClientRect();
       Object.assign(spacer.style, {
         height: `${bounds.height}px`, margin: layout.margin,
-        ...(layout.display === 'inline-block' ? { display: 'inline-block', width: `${bounds.width}px`, verticalAlign: layout.verticalAlign } : {}),
+        ...(layout.display === 'inline-block' ? { display: 'inline-block', width: `${bounds.width}px`, verticalAlign: layout.verticalAlign } : { display: 'block' }),
       });
       box.before(spacer);
       const restoreClosed = box instanceof HTMLDetailsElement && !box.open;

@@ -26,7 +26,8 @@ test('deletes from the menu without confirmation and preserves folder contents',
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(row).toHaveCount(0);
     await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toBeEditable();
-    expect(app.agent.snapshot().state).toBeNull();
+    await expect.poll(() => app.agent.snapshot().state).toBeNull();
+    await expect(page.getByRole('button', { name: 'Send prompt', exact: true })).toBeVisible();
     expect(fixture.requests.filter(request => request.method === 'thread/delete')).toEqual([{ method: 'thread/delete', params: { threadId: remove } }]);
 
     await page.getByRole('button', { name: 'Projects', exact: true }).click({ button: 'right' });
@@ -127,4 +128,44 @@ test('deletes an edited chat and its hidden history from the sidebar', async ({ 
     await app.close();
     await fixture.close();
   }
+});
+
+test('switches away from the current chat before deletion finishes and restores it after rejection', async ({ page }) => {
+  const fixture = await createFixture();
+  const native = fixture.codex.request.bind(fixture.codex);
+  let release!: () => void, reached!: () => void;
+  const hold = new Promise<void>(done => { release = done; });
+  const started = new Promise<void>(done => { reached = done; });
+  fixture.codex.request = async <T>(method: string, params?: unknown) => {
+    if (method !== 'thread/delete') return native<T>(method, params);
+    reached();
+    await hold;
+    throw new Error('Codex rejected the deletion.');
+  };
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex, dev: true });
+  try {
+    const { path } = seedHistory(fixture.codex, fixture.cwd, 1);
+    await app.agent.rename(path, 'Current chat');
+    await app.agent.open({ path });
+    await page.goto(`${app.url}/#${app.token}`);
+    const header = page.locator('.session-header');
+    const row = page.getByRole('button', { name: /^Current chat Finished/ });
+    const transcript = page.getByRole('article', { name: 'Codex message' });
+    await expect(header).toHaveText(/Current chat/);
+    await expect(transcript.first()).toBeVisible();
+    await row.click({ button: 'right' });
+    await page.getByRole('button', { name: 'Delete chat', exact: true }).click();
+
+    await expect(header).toHaveText(/New chat/);
+    await expect(transcript).toHaveCount(0);
+    await expect(row).toHaveCount(0);
+    await started;
+    expect(app.agent.snapshot().state?.sessionFile).toBe(path);
+    release();
+
+    await expect(page.getByRole('alert')).toHaveText('Codex rejected the deletion.');
+    await expect(header).toHaveText(/Current chat/);
+    await expect(row).toBeVisible();
+    await expect(transcript.first()).toBeVisible();
+  } finally { release(); await page.close(); await app.close(); await fixture.close(); }
 });

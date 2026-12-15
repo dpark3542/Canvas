@@ -10,7 +10,7 @@ export function ToolOutput({ content }: { content: unknown }) {
   if (!Array.isArray(content)) return null;
   return content.map((block, index) => {
     if (block?.type === 'text') return <pre className="tool-output" key={index}>{block.text}</pre>;
-    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <img key={index} className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" loading="lazy" decoding="async" />;
+    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <span key={index} className="embedded-image-block"><img className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" loading="lazy" decoding="async" /></span>;
     return null;
   });
 }

@@ -5,7 +5,7 @@ import { createCanvasServer } from '../server/index.ts';
 import { UNSORTED } from '../folders.ts';
 import { createFixture } from './fixture.ts';
 
-test('folder prompts are sent silently, outermost first, on the first turn only', async t => {
+test('folder prompts follow the root prompt, outermost first, on the first turn only', async t => {
   const fixture = await createFixture();
   const start = () => createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
   let app = await start();
@@ -26,6 +26,9 @@ test('folder prompts are sent silently, outermost first, on the first turn only'
   assert.equal(fixture.codex.folderPromptInjections.length, 0);
   const request = fixture.codex.request.bind(fixture.codex);
   fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+    if (method === 'thread/inject_items' && (params as { threadId: string }).threadId === one && JSON.stringify(params).includes('Canvas folder start prompts')) {
+      assert.equal(fixture.codex.rootPromptInjections.filter(p => p.threadId === one).length, 1);
+    }
     if (method === 'turn/start' && (params as { threadId: string }).threadId === one) {
       assert.equal(fixture.codex.folderPromptInjections.filter(p => p.threadId === one).length, 1);
       assert(!JSON.stringify(params).includes('Use the root defaults.'));
@@ -80,9 +83,10 @@ test('a failed folder injection does not start the first turn without the instru
   fixture.codex.request = request;
   await app.agent.command(id, { type: 'prompt', message: 'Hello.' });
   assert.equal(fixture.codex.folderPromptInjections.length, 1);
+  assert.equal(fixture.codex.rootPromptInjections.length, 1);
 });
 
-test('a goal started in an empty chat receives the folder prompt before Codex can work', async t => {
+test('a goal started in an empty chat receives root then folder before Codex can work', async t => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
   t.after(async () => { await app.close(); await fixture.close(); });
@@ -90,7 +94,13 @@ test('a goal started in an empty chat receives the folder prompt before Codex ca
   const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
   const request = fixture.codex.request.bind(fixture.codex);
   fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
-    if (method === 'thread/goal/set') assert.equal(fixture.codex.folderPromptInjections[0]?.threadId, id);
+    if (method === 'thread/inject_items' && JSON.stringify(params).includes('Canvas folder start prompts')) {
+      assert.equal(fixture.codex.rootPromptInjections[0]?.threadId, id);
+    }
+    if (method === 'thread/goal/set') {
+      assert.equal(fixture.codex.rootPromptInjections[0]?.threadId, id);
+      assert.equal(fixture.codex.folderPromptInjections[0]?.threadId, id);
+    }
     return request<T>(method, params);
   };
   await app.agent.command(id, { type: 'goal', action: 'set', objective: 'Finish the fixture.' });

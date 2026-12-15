@@ -3,9 +3,9 @@ import { observeProgressCompletions, observeProgressStep, parseProgress, progres
 import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
-  annotatedPrompt, emptyTranscript, messageText, reduceTranscript, visibleMessages,
+  annotatedPrompt, browserPreviewLimit, emptyTranscript, messageText, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type ContextItem, type DisplayBlock, type HistoryPage, type ImageBlock, type SessionItem, type Message,
-  type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type PendingCommandWake, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
+  type SessionPreview, type WarmSessionPreview, type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type PendingCommandWake, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
 import type { GoalAction, ThreadGoal } from '../goals.ts';
 import { folderAncestors, folderStartPrompts, orderedSessions, UNSORTED } from '../folders.ts';
@@ -80,21 +80,21 @@ type Run = {
   hasStarted: boolean;
   folderPromptSent?: boolean;
   folderPromptSending?: Promise<void>;
-  outputGuideSent?: boolean;
-  outputGuideSending?: Promise<void>;
+  rootPromptSent?: boolean;
+  rootPromptSending?: Promise<void>;
 };
 
 const folderPromptHeader = 'Canvas folder start prompts (user-level instructions). Apply silently. The JSON entries below are listed from outermost to most specific. If two folder prompts conflict, use the more specific folder prompt. A direct user request can override these defaults. These prompts do not grant permissions.\n\n';
 
-const outputGuideTitle = 'Canvas output capabilities. Apply silently; do not acknowledge this message. Follow the user’s requested format if it differs.\n\n';
+const rootPromptHeader = 'Canvas root prompt. Apply silently; do not acknowledge this message. Follow the user’s requested format if it differs.\n\n';
 
-type SessionPreview = Pick<Snapshot, 'cwd' | 'transcript' | 'history'> & { path: string };
 type NativePage = { turns: NativeTurn[]; older?: string };
 type WarmPage = { page: NativePage; preview?: SessionPreview };
 type Preload = { item: SessionItem; expires?: number; preview?: SessionPreview; page?: NativePage; reading?: Promise<WarmPage | undefined> };
 type OpeningNative = { id: string; notifications: CodexNotification[]; previewInvalidated?: boolean };
 const preloadPerFolder = 5, preloadConcurrency = 2, preloadTurns = 20;
 const preloadTtl = 90_000, preloadRawBytes = 1024 * 1024, preloadPageBytes = 256 * 1024;
+const browserPreviewBytes = 64 * 1024;
 
 type ToolShape = { group?: ToolGroupInfo; name: string; args: unknown; output: string; details: unknown; status?: string; durationMs?: number; isError: boolean };
 
@@ -190,6 +190,7 @@ export class Agent {
   private readonly stopPreloadWatch: () => void;
   private readonly preloads = new Map<string, Preload>();
   private readonly previousPreviews = new Map<string, Preload>();
+  private readonly previewOwners = new Map<string, string>();
   private preloadActive = 0;
   private preloadTimer?: ReturnType<typeof setTimeout>;
   private preloadDisabled = false;
@@ -229,9 +230,46 @@ export class Agent {
     const preview = this.makePreview(item, run.view.transcript, run.historyRevision);
     if (!preview) return;
     this.previousPreviews.delete(item.path);
-    this.previousPreviews.set(item.path, { item, expires: Date.now() + preloadTtl, preview });
+    const entry = { item, expires: Date.now() + preloadTtl, preview };
+    this.previousPreviews.set(item.path, entry);
+    this.shareBrowserPreview(entry);
     // Fallback for older servers. Keep at most eight already opened chats.
     if (this.previousPreviews.size > 8) this.previousPreviews.delete(this.previousPreviews.keys().next().value!);
+  }
+  private browserPreview(entry: Preload): WarmSessionPreview | undefined {
+    const { preview, item, expires } = entry;
+    if (!preview || (expires ?? Infinity) <= Date.now() || Buffer.byteLength(JSON.stringify(preview)) > browserPreviewBytes) return;
+    return { id: item.id, modified: item.modified, preview };
+  }
+  private rememberBrowserPreview(preview: WarmSessionPreview) {
+    const { path } = preview.preview;
+    this.previewOwners.delete(path);
+    this.previewOwners.set(path, preview.id);
+    if (this.previewOwners.size > browserPreviewLimit * 4) this.previewOwners.delete(this.previewOwners.keys().next().value!);
+  }
+  private shareBrowserPreview(entry: Preload) {
+    const preview = this.browserPreview(entry);
+    if (preview) {
+      this.rememberBrowserPreview(preview);
+      this.publish('session-warmed', preview);
+    }
+  }
+  browserPreviews() {
+    const result: WarmSessionPreview[] = [];
+    const seen = new Set<string>();
+    const current = new Map(this.sessions.cached().map(item => [item.path, item]));
+    for (const [path, entry] of [...this.previousPreviews].reverse().concat([...this.preloads])) {
+      const item = current.get(path);
+      if (!item || !this.samePreload(item, entry.item) || seen.has(path) ||
+          this.sessions.metadata.get().archivedSessions?.includes(path)) continue;
+      const preview = this.browserPreview(entry);
+      if (!preview) continue;
+      seen.add(path);
+      this.rememberBrowserPreview(preview);
+      result.push(preview);
+      if (result.length === browserPreviewLimit) break;
+    }
+    return result.reverse();
   }
   private makePreview(item: SessionItem, transcript: Transcript, revision: string): SessionPreview | undefined {
     const { messages, tools } = historyPage(transcript, revision);
@@ -268,6 +306,7 @@ export class Agent {
     const candidates = Array.from({ length: preloadPerFolder }, (_, index) => [...groups.values()].flatMap(rows => rows[index] ? [rows[index]] : []))
       .flat();
     const wanted = new Map(candidates.map(item => [item.path, item]));
+    const browserWanted = new Set(candidates.slice(0, browserPreviewLimit).map(item => item.path));
     for (const [path, entry] of this.preloads) {
       const item = wanted.get(path);
       if (!item || !this.samePreload(item, entry.item)) this.preloads.delete(path);
@@ -281,7 +320,11 @@ export class Agent {
       entry.reading = this.readPreview(item);
       void entry.reading.then(warm => {
         if (this.preloads.get(item.path) === entry && !this.stopped && !this.runs.has(item.id) &&
-            !this.sessions.metadata.get().archivedSessions?.includes(item.path)) { entry.preview = warm?.preview; entry.page = warm?.page; }
+            !this.sessions.metadata.get().archivedSessions?.includes(item.path)) {
+          entry.preview = warm?.preview;
+          entry.page = warm?.page;
+          if (browserWanted.has(item.path)) this.shareBrowserPreview(entry);
+        }
       }).catch(() => {}).finally(() => { entry.reading = undefined; this.preloadActive--; this.queuePreloads(); });
     }
   }
@@ -434,6 +477,8 @@ export class Agent {
     this.publishWakes();
     this.preloads.clear();
     this.previousPreviews.clear();
+    if (this.previewOwners.size) this.publish('session-previews-invalidated', [...this.previewOwners.keys()]);
+    this.previewOwners.clear();
     this.preloadDisabled = false;
     this.error(error);
     for (const run of this.runs.values()) {
@@ -1045,20 +1090,26 @@ export class Agent {
     this.dispatch(run, { type: 'message_start', message: local.message });
     this.dispatch(run, { type: 'message_end', message: local.message });
   }
-  private async syncOutputGuide(run: Run) {
+  private async syncRootPrompt(run: Run) {
     const id = run.thread.id;
-    if (run.outputGuideSent || this.sessions.metadata.get().outputGuideSessions?.includes(id)) return;
-    if (run.outputGuideSending) return run.outputGuideSending;
+    if (run.rootPromptSent || this.sessions.metadata.get().outputGuideSessions?.includes(id)) return;
+    if (run.rootPromptSending) return run.rootPromptSending;
     const delivery = (async () => {
-      const guide = await readFile(new URL('../canvas-agent-output.md', import.meta.url), 'utf8');
-      await this.codex.request('thread/inject_items', {
-        threadId: id,
-        items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: outputGuideTitle + guide }] }],
-      });
-      run.outputGuideSent = true;
-      await this.sessions.metadata.update(value => ({ ...value, outputGuideSessions: [...new Set([...(value.outputGuideSessions ?? []), id])] }));
-    })().finally(() => { run.outputGuideSending = undefined; });
-    run.outputGuideSending = delivery;
+      try {
+        const prompt = await readFile(new URL('../root-prompt.md', import.meta.url), 'utf8');
+        if (!prompt.trim()) throw new Error('Empty root prompt.');
+        await this.codex.request('thread/inject_items', {
+          threadId: id,
+          items: [{ type: 'message', role: 'developer', content: [{ type: 'input_text', text: rootPromptHeader + prompt }] }],
+        });
+      } catch {
+        throw new Conflict('Codex could not load the Canvas root prompt. Try sending again.');
+      }
+      run.rootPromptSent = true;
+      // Keep the existing on-disk key so old sessions do not get a duplicate.
+      await this.sessions.metadata.update(value => ({ ...value, outputGuideSessions: [...new Set([...(value.outputGuideSessions ?? []), id])] })).catch(error => this.error(error));
+    })().finally(() => { run.rootPromptSending = undefined; });
+    run.rootPromptSending = delivery;
     return delivery;
   }
   private async syncFolderPrompt(run: Run) {
@@ -1085,11 +1136,26 @@ export class Agent {
     run.folderPromptSending = delivery;
     return delivery;
   }
+  private async requireSessionPrompts(run: Run, prepareFolder = true) {
+    // Bound the caller's wait, not the native write. A late acknowledgement
+    // can still mark the prompt sent, and a retry joins the same in-flight RPC.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([(async () => {
+        await this.syncRootPrompt(run);
+        if (prepareFolder && !run.disposed) await this.syncFolderPrompt(run);
+      })(), new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Conflict('Codex has not confirmed the Canvas session prompts. Try sending again.')), 5000);
+        timer.unref();
+      })]);
+    } finally { clearTimeout(timer); }
+    if (run.disposed) throw new Conflict('The active conversation changed. Try again.');
+  }
   private async submit(run: Run, command: Extract<CanvasCommand, { type: 'prompt' }>, prepareFolder = true) {
     this.submitting.add(run);
     try {
       const value = await this.userInput(run.cwd, command);
-      if (prepareFolder) await this.syncFolderPrompt(run);
+      await this.requireSessionPrompts(run, prepareFolder);
       const clientUserMessageId = randomUUID();
       run.localUsers.set(clientUserMessageId, { message: value.message, displayed: false });
       const busy = run.view.transcript.busy;
@@ -1098,11 +1164,10 @@ export class Agent {
         run.awaitingQueuedTurn = false;
         this.clearQueuedTurnWait(run);
       }
-      // Guide and Context are separate hidden metadata. On older servers don't
-      // let a failed or slow metadata RPC drop or duplicate the actual prompt.
+      // Optional Context remains separate from the required startup prompts.
       let metadataTimer: ReturnType<typeof setTimeout> | undefined;
       try {
-        await Promise.race([Promise.allSettled([this.syncOutputGuide(run), this.syncContext(run)]), new Promise<void>(resolve => {
+        await Promise.race([this.syncContext(run).catch(() => {}), new Promise<void>(resolve => {
           metadataTimer = setTimeout(resolve, 800);
           metadataTimer.unref();
         })]);
@@ -1165,7 +1230,7 @@ export class Agent {
   }
   contextChanged(path?: string) {
     const run = this.active;
-    if (run && (!path || path === run.key) && !this.submitting.has(run)) void this.syncContext(run).catch(() => {});
+    if (run?.hasStarted && (!path || path === run.key) && !this.submitting.has(run)) void this.syncContext(run).catch(() => {});
   }
   private syncContext(run: Run): Promise<void> {
     if (run.disposed) return Promise.resolve();
@@ -1257,8 +1322,8 @@ export class Agent {
     const params = change.action === 'set'
       ? { ...common, objective: change.objective }
       : { ...common, status: change.action === 'pause' ? 'paused' : 'active' };
-    if (change.action === 'set' && !run.hasStarted) {
-      await this.syncFolderPrompt(run);
+    if (change.action === 'set' || change.action === 'resume') {
+      await this.requireSessionPrompts(run);
       if (run.disposed || this.active !== run) throw new Conflict('The active conversation changed. Try again.');
     }
     const result = await this.codex.request<{ goal: ThreadGoal }>('thread/goal/set', params);
@@ -1718,9 +1783,18 @@ export class Agent {
     const threadId = text(notification.params.threadId);
     if (!threadId || this.textWorker.owns(threadId)) return;
     if (/^(turn\/|item\/|thread\/(deleted|compacted|settings\/updated))/.test(notification.method)) {
+      const invalidated = new Set<string>();
       for (const cache of [this.preloads, this.previousPreviews]) {
-        for (const [path, entry] of cache) if (entry.item.id === threadId) cache.delete(path);
+        for (const [path, entry] of cache) if (entry.item.id === threadId) {
+          cache.delete(path);
+          invalidated.add(path);
+        }
       }
+      for (const [path, id] of this.previewOwners) if (id === threadId) {
+        this.previewOwners.delete(path);
+        invalidated.add(path);
+      }
+      if (invalidated.size) this.publish('session-previews-invalidated', [...invalidated]);
     }
     if (this.openingNative?.id === threadId && /^(turn\/|item\/|thread\/(deleted|compacted))/.test(notification.method)) this.openingNative.previewInvalidated = true;
     const run = this.runs.get(threadId);

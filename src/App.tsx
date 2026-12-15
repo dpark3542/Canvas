@@ -2,7 +2,7 @@ import { useBoxFocus } from './box-focus.ts';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type SessionDiscoveryStatus, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
+import { browserPreviewLimit, emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionPreview, type WarmSessionPreview, type SessionItem, type SessionDiscoveryStatus, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -29,14 +29,15 @@ import type { SearchDetail, SearchResult } from '../search.ts';
 import { loadVSCodeSSHHost, vscodeSSHHostKey } from './workspaceFileLink.ts';
 
 let pendingWrites = 0;
-export async function api<T>(path: string, input?: unknown): Promise<T> {
-  if (input !== undefined) pendingWrites++;
+export async function api<T>(path: string, input?: unknown, signal?: AbortSignal): Promise<T> {
+  const writes = input !== undefined && path !== '/api/history';
+  if (writes) pendingWrites++;
   try {
-    const response = await fetch(path, input === undefined ? undefined : { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1' }, body: JSON.stringify(input) });
+    const response = await fetch(path, input === undefined ? { signal } : { signal, method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1' }, body: JSON.stringify(input) });
     const value = await response.json();
     if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
     return value;
-  } finally { if (input !== undefined) pendingWrites--; }
+  } finally { if (writes) pendingWrites--; }
 }
 const loadHooks = () => api<HooksView>('/api/hooks');
 const changeHook = (action: HookAction, hook: CanvasHook, sessionId: string | null) =>
@@ -44,7 +45,9 @@ const changeHook = (action: HookAction, hook: CanvasHook, sessionId: string | nu
 
 type Modal = { kind:'goal'; initial?:string; sessionId?:string } | { kind: 'rename'; session: SessionItem } | { kind: 'folder' | 'folder-prompt'; folder: Folder } | ({ kind: 'rewrite'; sessionId: string; revision: string } & RewriteRequest);
 const blankView: Snapshot = { state: null, cwd: '', transcript: emptyTranscript(), history: { revision: 'empty', offset: 0 }, runningSessions: [] };
-type SessionPreview = Pick<Snapshot, 'cwd' | 'transcript' | 'history'> & { path: string };
+function withoutActiveChat({ cwd, usage, runningSessions, wakePendingSessions }: Snapshot): Snapshot {
+  return { ...blankView, cwd, usage, runningSessions, wakePendingSessions };
+}
 const mobileLayout = '(max-width: 760px)';
 
 export function App() {
@@ -70,8 +73,11 @@ export function App() {
   useBoxFocus(focusRoot);
   const [sessions, setSessions] = useState<SessionItem[]>([]);
   const [sessionDiscovery, setSessionDiscovery] = useState<SessionDiscoveryStatus>('loading');
-  const [view, setView] = useState<Snapshot>(blankView);
+  const [serverView, setView] = useState<Snapshot>(blankView);
+  const [deletingPath, setDeletingPath] = useState<string>();
+  const view = deletingPath && serverView.state?.sessionFile === deletingPath ? withoutActiveChat(serverView) : serverView;
   const [sessionPreview, setSessionPreview] = useState<SessionPreview>();
+  const browserPreviews = useRef(new Map<string, WarmSessionPreview>());
   const openingSession = useRef<object & { path: string }>(undefined);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [followSent, setFollowSent] = useState<{ sessionId: string; turn: number }>();
@@ -219,6 +225,7 @@ export function App() {
     }
     function openLiveStream() {
       events?.close();
+      browserPreviews.current.clear();
       const source = new EventSource('/api/events');
       events = source;
       lastLivePacket = Date.now();
@@ -231,6 +238,18 @@ export function App() {
         });
       }
       listen('heartbeat', () => {});
+      const rememberPreview = (item: WarmSessionPreview) => {
+        const cache = browserPreviews.current;
+        cache.delete(item.preview.path);
+        cache.set(item.preview.path, item);
+        while (cache.size > browserPreviewLimit) cache.delete(cache.keys().next().value!);
+      };
+      listen<WarmSessionPreview>('session-warmed', rememberPreview);
+      listen<WarmSessionPreview[]>('session-warm-cache', items => items.forEach(rememberPreview));
+      listen<string[]>('session-previews-invalidated', paths => {
+        for (const path of paths) browserPreviews.current.delete(path);
+        if (paths.includes(openingSession.current?.path ?? '')) setSessionPreview(undefined);
+      });
       listen<SessionPreview>('session-preview', preview => {
         if (openingSession.current?.path === preview.path) {
           setSessionPreview(preview);
@@ -265,6 +284,7 @@ export function App() {
       listen('sessions-changed', () => { void refreshSessions(); });
       source.onerror = () => {
         if (!current()) return;
+        browserPreviews.current.clear();
         setConnected(false);
         setSessionPreview(undefined);
         if (source.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.');
@@ -278,7 +298,7 @@ export function App() {
       window.removeEventListener('pageshow', recoverLiveStream);
     };
   }, []);
-  const loadEarlier = useCallback((before: string) => api<HistoryPage>('/api/history', { sessionId, before }), [sessionId]);
+  const loadEarlier = useCallback((before: string, signal: AbortSignal) => api<HistoryPage>('/api/history', { sessionId, before }, signal), [sessionId]);
   const modelId = view.state?.model?.id, provider = view.state?.model?.provider;
   useEffect(() => {
     if (sessionId || !connected) return;
@@ -344,6 +364,18 @@ export function App() {
     path => { if (connected && !openingSession.current && !metadata?.archivedSessions?.includes(path)) resume(path); });
   async function transact(action: () => Promise<unknown>) { setPending(true); setNotice(''); try { await action(); } finally { setPending(false); } }
   function perform(action: () => Promise<unknown>) { void transact(action).catch(report); }
+  function deleteChat(session: SessionItem) {
+    perform(async () => {
+      setDeletingPath(session.path);
+      if (narrow && active === session.path) setMobileSidebarOpen(false);
+      try {
+        await api('/api/delete-chat', { path: session.path });
+        removeNote(session.path);
+        setSessions(values => values.filter(value => value.path !== session.path));
+        setView(value => value.state?.sessionFile === session.path ? withoutActiveChat(value) : value);
+      } finally { setDeletingPath(undefined); }
+    });
+  }
   async function savePreferences(next: Preferences) {
     const previous = metadata!; setMetadata({ ...previous, ...next });
     try { await api('/api/ui', next); } catch (error) { setMetadata(previous); report(error); }
@@ -468,12 +500,18 @@ export function App() {
   async function openSession(path: string) {
     const opening = { path };
     if (openingSession.current) throw new Error('A conversation change is already in progress.');
-    setSessionPreview(undefined);
+    const current = sessions.find(session => session.path === path);
+    const warmed = browserPreviews.current.get(path);
+    const preview = path !== active && current && !metadata?.archivedSessions?.includes(path) &&
+      warmed?.id === current.id && warmed.modified === current.modified
+      ? warmed.preview : undefined;
+    setSessionPreview(preview);
     openingSession.current = opening;
     try { await api('/api/open', { path }); }
     catch (error) { setSessionPreview(undefined); throw error; }
     finally { if (openingSession.current === opening) openingSession.current = undefined; }
   }
+
   function resume(path: string) {
     if (pending) return;
     if (path === active && (narrow || view.transcript.busy || !sessions.some(s => s.path === path))) {
@@ -579,7 +617,7 @@ export function App() {
       }));
     } else if (command.type === 'set_thinking_level') setNewChatSettings(settings => ({ ...settings, thinkingLevel: command.level }));
   }
-  const allSessions = active && !sessions.some(s => s.path === active) ? [{ path: active, id: view.state!.sessionId, cwd: view.cwd, name: view.state!.sessionName, created: new Date().toISOString(), modified: new Date().toISOString(), messageCount: 0, firstMessage: 'New chat' }, ...sessions] : sessions;
+  const allSessions = (active && !sessions.some(s => s.path === active) ? [{ path: active, id: view.state!.sessionId, cwd: view.cwd, name: view.state!.sessionName, created: new Date().toISOString(), modified: new Date().toISOString(), messageCount: 0, firstMessage: 'New chat' }, ...sessions] : sessions).filter(session => session.path !== deletingPath);
   const selected = allSessions.find(s => s.path === active);
   const previewSession = sessionPreview && sessions.find(session => session.path === sessionPreview.path);
   const title = previewSession ? sessionTitle(previewSession) : view.state?.sessionName || (selected ? sessionTitle(selected) : 'New chat');
@@ -641,7 +679,7 @@ export function App() {
         const { shutdownHook } = await api<{ shutdownHook: string | null }>('/api/shutdown-hook', { path });
         setShutdownDeadline(undefined);
         setBoot(current => current && { ...current, shutdownHook: shutdownHook ?? undefined });
-      } : undefined} sessionDiscovery={sessionDiscovery} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      } : undefined} sessionDiscovery={sessionDiscovery} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={deleteChat} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>

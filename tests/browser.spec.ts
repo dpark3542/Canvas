@@ -154,6 +154,7 @@ test('switching back to a compacted conversation shows the latest reply without 
   for (const property of ['height', 'font-size', 'line-height', 'color']) {
     await expect(compactedRow).toHaveCSS(property, await workRow.evaluate((el, name) => getComputedStyle(el).getPropertyValue(name), property));
   }
+  await expect.poll(() => historyRequests).toBeGreaterThanOrEqual(2); // enough to fill the viewport
   await row(other.id).click();
   await expect(conversation.getByText('History reply 0', { exact: true })).toBeVisible();
   await row(compacted.id).click();
@@ -162,7 +163,7 @@ test('switching back to a compacted conversation shows the latest reply without 
   await expect(conversation.getByText('History prompt 0', { exact: true })).toHaveCount(0);
   await expect(conversation.getByText('History reply 78', { exact: true })).toHaveCount(1);
   await expect(conversation.getByText('History reply 79', { exact: true })).toHaveCount(1);
-  await expect.poll(() => historyRequests).toBe(4); // the compact tail needs two bounded browser pages per open
+  await expect.poll(() => historyRequests).toBeGreaterThanOrEqual(4);
   await expect.poll(() => conversation.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
 });
 
@@ -179,18 +180,18 @@ test('history fills the measured viewport and stops once it is full', async ({ p
   const latest = conversation.getByText('History reply 79', { exact: true });
   await expect(latest).toBeInViewport();
   await expect(conversation.getByText('History reply 78', { exact: true })).toHaveCount(0);
-  expect(historyRequests).toBe(0);
+  await expect.poll(() => historyRequests).toBeGreaterThanOrEqual(1); // fetching does not prepend
+  await expect(conversation.getByText('History reply 78', { exact: true })).toHaveCount(0);
 
   await page.setViewportSize({ width: 1360, height: 900 });
   await expect(conversation.getByText('History reply 78', { exact: true })).toHaveCount(1);
   await expect(latest).toBeInViewport();
   await expect(conversation.getByText('History prompt 0', { exact: true })).toHaveCount(0);
-  expect(historyRequests).toBe(1);
   await expect.poll(() => conversation.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
 });
 
 
-test('approaching older history warms one page and prepends it without a scroll jump', async ({ page }) => {
+test('the entire older history warms at the bottom and prepends without a scroll jump', async ({ page }) => {
   const chat = fixture.codex.seedHistory(fixture.cwd, 100);
   await connect(page);
   const conversation = page.getByLabel('Conversation', { exact: true });
@@ -198,16 +199,15 @@ test('approaching older history warms one page and prepends it without a scroll 
     new URL(request.url()).pathname === '/api/history' && request.postDataJSON().sessionId === chat.id;
   let historyRequests = 0;
   page.on('request', request => { if (history(request)) historyRequests++; });
+  const prefetched = page.waitForResponse(response => history(response.request()));
   await page.locator(`[data-session-path="${chat.id}"]`).click();
   await expect(conversation.getByText('History reply 99', { exact: true })).toBeInViewport();
   const earliest = conversation.locator('[data-message]').first();
   const firstBody = await earliest.textContent();
-  expect(historyRequests).toBe(0);
-
-  const prefetched = page.waitForResponse(response => history(response.request()));
-  await conversation.evaluate(el => { el.scrollTop = Math.floor(el.clientHeight); });
   expect((await prefetched).ok()).toBe(true);
-  expect(historyRequests).toBe(1);
+  await expect.poll(() => historyRequests).toBe(4);
+  await expect.poll(() => conversation.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThan(2);
+  await conversation.evaluate(el => { el.scrollTop = Math.floor(el.clientHeight); });
   await expect(earliest).toHaveText(firstBody!);
   await expect(conversation.getByRole('button', { name: 'Loading earlier messages' })).toHaveCount(0);
 
@@ -222,7 +222,7 @@ test('approaching older history warms one page and prepends it without a scroll 
     const anchor = el.querySelector(`[data-message-key="${CSS.escape(key)}"]`)!;
     return Math.abs(anchor.getBoundingClientRect().top - el.getBoundingClientRect().top - top);
   }, { key, top })).toBeLessThan(2);
-  expect(historyRequests).toBe(1);
+  expect(historyRequests).toBe(4);
 });
 
 

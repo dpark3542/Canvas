@@ -35,7 +35,7 @@ export class FakeCodex implements CodexRpc {
   mcpServerStatuses: unknown[] = [];
   omitEmptyThreadsFromList = false;
   readonly backgroundRequests: Array<{ method: string; params: unknown }> = [];
-  readonly outputGuideInjections: Array<{ threadId: string; items: unknown[] }> = [];
+  readonly rootPromptInjections: Array<{ threadId: string; items: unknown[] }> = [];
   readonly progressInjections: string[] = [];
   readonly folderPromptInjections: Array<{ threadId: string; items: unknown[] }> = [];
   readonly contextInjections: Array<{ threadId: string; items: unknown[] }> = [];
@@ -147,7 +147,7 @@ export class FakeCodex implements CodexRpc {
         ] });
         return {} as T;
       }
-      (contents.includes('Canvas output capabilities.') ? this.outputGuideInjections : contents.includes('Canvas folder start prompts (user-level instructions).') ? this.folderPromptInjections : this.contextInjections).push({ threadId: thread.id, items });
+      (contents.includes('Canvas root prompt.') ? this.rootPromptInjections : contents.includes('Canvas folder start prompts (user-level instructions).') ? this.folderPromptInjections : this.contextInjections).push({ threadId: thread.id, items });
       return {} as T;
     }
     this.requests.push({ method, params: copy(params) });

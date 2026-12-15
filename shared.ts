@@ -109,6 +109,10 @@ export type HistoryPage = HistoryPosition & Pick<Transcript, 'messages' | 'tools
 export type UsageRow = { label: '5 hr' | 'Week' | 'Reset'; value: string; resets: string };
 export type UsageReadout = { rows?: UsageRow[]; status?: string };
 export type PendingCommandWake = { sessionId: string; commands: { itemId: string; command?: string; exited: boolean }[] };
+export type SessionPreview = Pick<Snapshot, 'cwd' | 'transcript' | 'history'> & { path: string };
+export type WarmSessionPreview = { id: string; modified: string; preview: SessionPreview };
+export const browserPreviewLimit = 16;
+
 export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: UsageReadout; error?: string;
   runningSessions: string[]; wakePendingSessions?: PendingCommandWake[]; goal?: ThreadGoal | null;

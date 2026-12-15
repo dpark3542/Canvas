@@ -55,3 +55,36 @@ test('a new reply to steering stays below that message live and after reopening'
     await page.close(); await app.close(); await fixture.close();
   }
 });
+
+test('consecutive sent messages keep their order and a four-pixel gap', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex, dev: true });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    await send(page, 'thinking-live');
+    await expect(page.getByText('streaming', { exact: true })).toBeVisible();
+    const messages = page.getByRole('article', { name: 'You message', exact: true });
+    for (const text of ['First follow-up', 'Second follow-up', 'Third follow-up']) {
+      await send(page, text, 'Steer response');
+      await expect(messages.filter({ hasText: text })).toBeVisible();
+    }
+    const geometry = () => messages.evaluateAll(bubbles => bubbles.slice(-3).map(bubble => {
+      const { top, bottom, right, left } = bubble.getBoundingClientRect();
+      return { text: bubble.querySelector('.markdown')?.textContent, top, bottom, right, left,
+        editRight: bubble.querySelector('button[aria-label="Rewrite message"]')!.getBoundingClientRect().right };
+    }));
+    const stack = await geometry();
+    expect(stack.map(row => row.text)).toEqual(['First follow-up', 'Second follow-up', 'Third follow-up']);
+    for (let index = 0; index < stack.length - 1; index++) {
+      expect(stack[index + 1].top - stack[index].bottom).toBeCloseTo(4);
+      expect(stack[index + 1].right).toBeCloseTo(stack[index].right);
+      expect(stack[index].editRight).toBeLessThan(stack[index].left);
+    }
+    fixture.releaseThoughts();
+    await expect(page.getByText('streaming finished.', { exact: true })).toBeVisible();
+    await expect(messages.last()).toHaveCSS('margin-bottom', '42px');
+    await expect(messages.nth(1).getByRole('button', { name: 'Rewrite message' })).toBeEnabled();
+  } finally {
+    await page.close(); await app.close(); await fixture.close();
+  }
+});

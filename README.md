@@ -53,7 +53,7 @@ JavaScript scripts run with the same Node executable as Canvas. Shell scripts (`
 
 Canvas requires Codex’s native Auto Review. Codex decides whether to allow or deny requests under its configured sandbox. There is no manual approval mode, approval card, or browser endpoint for granting permissions.
 
-Canvas sends the [output guide](./canvas-agent-output.md) as hidden guidance on the first message you send in each session.
+Canvas silently injects the [root prompt](./root-prompt.md) first, then configured folder prompts from outermost to innermost, before a new session starts work. If Codex cannot confirm those prompts, Canvas holds the message or goal so you can retry.
 
 ## Images and videos in agent replies
 To show a screenshot or plot inline, reference it with Markdown, for example `![Build screenshot](./screenshots/build.png)`. PNG, JPEG, GIF, and WebP files up to 12 MiB are supported. Use the same syntax for a video, for example `![Demo](./recordings/demo.webm)`. Workspace MP4 and WebM videos play inline with playback controls and no autoplay. Files outside the workspace and remote embeds aren’t loaded.

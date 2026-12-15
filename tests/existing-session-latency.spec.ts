@@ -57,3 +57,63 @@ test('a cold existing chat paints before metadata-only resume and becomes usable
     await expect(page.getByRole('combobox', { name: 'Model' })).toContainText('Fixture');
   } finally { releaseResume(); releaseModels(); await app.close(); await fixture.close(); }
 });
+
+test('a browser-warmed chat paints its first page before the open request reaches Canvas', async ({ page }) => {
+  const fixture = await createFixture();
+  const old = fixture.codex.seedHistory(fixture.cwd, 1);
+  const target = fixture.codex.seedHistory(fixture.cwd, 66);
+  const request = fixture.codex.request.bind(fixture.codex);
+  let refresh: Promise<void> | undefined, releaseRefresh: (() => void) | undefined;
+  fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+    if (method === 'thread/turns/list' && (params as { threadId?: string }).threadId === target.id) await refresh;
+    return request<T>(method, params);
+  };
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  let release!: () => void;
+  let hold = new Promise<void>(resolve => { release = resolve; });
+  try {
+    await app.agent.open({ path: old.path });
+    await expect.poll(() => app.agent.browserPreviews().some(value => value.id === target.id)).toBe(true);
+    await page.addInitScript(() => {
+      const NativeEventSource = window.EventSource;
+      window.EventSource = class extends NativeEventSource {
+        constructor(url: string | URL, options?: EventSourceInit) {
+          super(url, options);
+          this.addEventListener('session-warm-cache', () => { document.documentElement.dataset.gotWarmChats = 'true'; });
+          this.addEventListener('session-previews-invalidated', event => {
+            document.documentElement.dataset.invalidatedChats = (event as MessageEvent).data;
+          });
+        }
+      };
+    });
+    await page.route('**/api/open', async route => { await hold; await route.continue(); });
+    await page.goto(`${app.url}/#${app.token}`);
+    await expect(page.locator('html')).toHaveAttribute('data-got-warm-chats', 'true');
+    await page.locator(`[data-session-path="${target.path}"]`).click();
+    await expect(page.getByText('History reply 65', { exact: true })).toBeInViewport();
+    await expect(page.getByText('History reply 0', { exact: true })).toHaveCount(0);
+    await expect(page.locator('main')).toHaveAttribute('aria-busy', 'true');
+    expect(app.agent.view.state?.sessionId).toBe(old.id);
+    expect(fixture.requests.some(call => call.method === 'thread/resume' &&
+      (call.params as { threadId: string }).threadId === target.id)).toBe(false);
+
+    release();
+    await expect(page.locator('main')).not.toHaveAttribute('aria-busy', 'true');
+    await expect(page.getByText('History reply 65', { exact: true })).toBeInViewport();
+    expect(app.agent.view.state?.sessionId).toBe(target.id);
+
+    await page.locator(`[data-session-path="${old.path}"]`).click();
+    await expect(page.getByText('History reply 0', { exact: true })).toBeInViewport();
+    await expect(page.locator('main')).not.toHaveAttribute('aria-busy', 'true');
+    refresh = new Promise<void>(resolve => { releaseRefresh = resolve; });
+    fixture.codex.compact(target.id);
+    await expect(page.locator('html')).toHaveAttribute('data-invalidated-chats', JSON.stringify([target.path]));
+    hold = new Promise<void>(resolve => { release = resolve; });
+    await page.locator(`[data-session-path="${target.path}"]`).click();
+    await expect(page.getByText('History reply 65', { exact: true })).toHaveCount(0);
+    await expect(page.getByText('History reply 0', { exact: true })).toBeInViewport();
+    releaseRefresh?.();
+    release();
+    await expect(page.getByText('History reply 65', { exact: true })).toBeInViewport();
+  } finally { releaseRefresh?.(); release(); await page.close(); await app.close(); await fixture.close(); }
+});

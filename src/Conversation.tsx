@@ -554,7 +554,7 @@ function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?:
 }
 
 export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
-  transcript: Transcript; sessionId?: string; followSent?: number; cwd: string; vscodeSSHHost?: string; history: HistoryPosition; onLoadEarlier: (before: string) => Promise<HistoryPage>;
+  transcript: Transcript; sessionId?: string; followSent?: number; cwd: string; vscodeSSHHost?: string; history: HistoryPosition; onLoadEarlier: (before: string, signal: AbortSignal) => Promise<HistoryPage>;
   searchFocus?: string; onSearchFocusDone?: (found: boolean) => void;
   annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
@@ -570,7 +570,8 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const anchor = useRef<{ node: HTMLElement; top: number } | undefined>(undefined);
   const prepended = useRef<{ height: number; top: number; offset: number } | undefined>(undefined);
   const requested = useRef<string | undefined>(undefined);
-  const earlierRequest = useRef<{ cursor: string; page: Promise<HistoryPage> } | undefined>(undefined);
+  const earlierPages = useRef(new Map<string, Promise<HistoryPage>>());
+  const earlierAbort = useRef<AbortController | undefined>(undefined);
   const earlierArmed = useRef(false);
   const followedSend = useRef<number | undefined>(undefined);
   const membership = useRef(new Map<string, string>());
@@ -653,17 +654,42 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     observer.observe(inner.current!); observer.observe(scroller.current!);
     return () => observer.disconnect();
   }, []);
+  useEffect(() => () => {
+    earlierAbort.current?.abort();
+    earlierAbort.current = undefined;
+    earlierPages.current.clear();
+  }, []);
   const requestEarlier = useCallback((cursor: string) => {
-    if (earlierRequest.current?.cursor === cursor) return earlierRequest.current.page;
-    const request = { cursor, page: onLoadEarlier(cursor) };
-    earlierRequest.current = request;
-    // A speculative failure is invisible. An actual read can try again, and
-    // only the visible read path should report a history error.
-    void request.page.catch(() => {
-      if (earlierRequest.current === request) earlierRequest.current = undefined;
+    const cached = earlierPages.current.get(cursor);
+    if (cached) return cached;
+    earlierAbort.current ??= new AbortController();
+    const page = onLoadEarlier(cursor, earlierAbort.current.signal);
+    earlierPages.current.set(cursor, page);
+    // Failed speculative reads may be retried when the user asks for them.
+    void page.catch(() => {
+      if (earlierPages.current.get(cursor) === page) earlierPages.current.delete(cursor);
     });
-    return request.page;
+    return page;
   }, [onLoadEarlier]);
+  useEffect(() => {
+    if (!sessionId || !before || error) return;
+    let stopped = false;
+    async function prefetch(cursor: string | undefined) {
+      const seen = new Set<string>();
+      while (!stopped && cursor && !seen.has(cursor)) {
+        seen.add(cursor);
+        try {
+          const page = await requestEarlier(cursor);
+          if (page.revision !== history.revision) return;
+          cursor = page.before;
+        } catch { return; } // Leave errors to the visible read path.
+      }
+    }
+    // Start after the first render. Cache the remaining pages without
+    // mounting their messages; scrolling consumes the same in-flight reads.
+    const timer = setTimeout(() => { void prefetch(before); }, 100);
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [sessionId, before, error, history.revision, requestEarlier]);
   const armEarlier = useCallback(() => {
     if (!before || loading || error || requested.current === before) return;
     const element = scroller.current;
@@ -681,12 +707,12 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       const page = await requestEarlier(before);
       if (!scroller.current) return;
       if (page.revision !== history.revision || page.offset + page.messages.length !== offset) throw new Error('The conversation changed. Reopen it to load earlier messages.');
-      if (earlierRequest.current?.cursor === before) earlierRequest.current = undefined;
+      earlierPages.current.delete(before);
       rememberAnchor();
       prepended.current = { height: inner.current!.offsetHeight, top: scroller.current.scrollTop, offset: page.offset };
       setPages(previous => [page, ...previous]);
     } catch (error) {
-      if (earlierRequest.current?.cursor === before) earlierRequest.current = undefined;
+      earlierPages.current.delete(before);
       requested.current = undefined;
       if (scroller.current) setError(error instanceof Error ? error.message : String(error));
     } finally {

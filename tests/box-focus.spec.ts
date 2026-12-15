@@ -20,6 +20,8 @@ const markdown = [
   '| Step | Result |\n| --- | --- |\n| Verify | Passed |',
   fence('python', 'from math import sqrt\nprint(sqrt(2))'),
   '![Example image](https://example.test/sample.png)',
+  '![Example video](https://example.test/sample.webm)',
+  '$$x^2+y^2=1$$',
 ].join('\n\n');
 
 async function open(page: Page, button: Locator, name: string) {
@@ -43,6 +45,9 @@ test('content boxes open in a translucent focus view and close by Escape, button
   const app = await createCanvasServer({port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex});
   try {
     await page.route('https://example.test/sample.png', route => route.fulfill({contentType:'image/png', body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3ioAAAAASUVORK5CYII=', 'base64')}));
+    // A short silent WebM. No external network or media dependency.
+    await page.route('https://example.test/sample.webm', route => route.fulfill({ contentType: 'video/webm',
+      body: Buffer.from('GkXfo59ChoEBQveBAULygQRC84EIQoKEd2VibUKHgQJChYECGFOAZwEAAAAAAAIVEU2bdLpNu4tTq4QVSalmU6yBoU27i1OrhBZUrmtTrIHWTbuMU6uEElTDZ1OsggEjTbuMU6uEHFO7a1OsggH/7AEAAAAAAABZAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAVSalmsCrXsYMPQkBNgIxMYXZmNjEuNy4xMDNXQYxMYXZmNjEuNy4xMDNEiYhAXgAAAAAAABZUrmvIrgEAAAAAAAA/14EBc8WIjz5rzo9h00CcgQAitZyDdW5kiIEAhoVWX1ZQOIOBASPjg4QCYloA4JCwgSC6gSCagQJVsIRVuYEBElTDZ/tzc59jwIBnyJlFo4dFTkNPREVSRIeMTGF2ZjYxLjcuMTAzc3PWY8CLY8WIjz5rzo9h00BnyKFFo4dFTkNPREVSRIeUTGF2YzYxLjE5LjEwMSBsaWJ2cHhnyKFFo4hEVVJBVElPTkSHkzAwOjAwOjAwLjEyMDAwMDAwMAAfQ7Z11+eBAKOkgQAAgDACAJ0BKiAAIAAARwiFhYiFhIgCAgAHkPPJwP7/q1CAo5WBACgAsQEABRCsABgAGFgv9AAIcACjlYEAUACxAQAFEKwAGAAYWC/0AAhwABxTu2uRu4+zgQC3iveBAfGCAaPwgQM=', 'base64') }));
     await app.agent.open({ cwd: fixture.cwd });
     await page.goto(`${app.url}/#${app.token}`);
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
@@ -82,8 +87,18 @@ test('content boxes open in a translucent focus view and close by Escape, button
     await expect(graphOverlay).toHaveCount(0);
     await expect(graph.locator('output')).toHaveText('2');
 
-    for (const kind of ['table', 'image', 'code block']) {
-      const item = await open(page, reply.getByRole('button', { name: `Expand ${kind}`, exact: true }), kind);
+    for (const kind of ['table', 'image', 'video', 'equation', 'code block']) {
+      const button = reply.getByRole('button', { name: `Expand ${kind}`, exact: true });
+      const box = button.locator('..');
+      const code = reply.locator('[data-streamdown="code-block"]');
+      for (const property of ['border-top-style', 'border-top-width', 'border-top-left-radius', 'background-color']) {
+        const style = await code.evaluate((el, property) => getComputedStyle(el).getPropertyValue(property), property);
+        await expect(box).toHaveCSS(property, style);
+      }
+      const item = await open(page, button, kind);
+      if (kind === 'table') await expect(item.getByRole('table').getByText('Passed')).toBeVisible();
+      if (kind === 'video') await expect(item.locator('video')).toBeVisible();
+      if (kind === 'equation') await expect(item.locator('.katex')).toBeVisible();
       await item.getByRole('button', { name: 'Close expanded view' }).click();
       await expect(item).toHaveCount(0);
     }
