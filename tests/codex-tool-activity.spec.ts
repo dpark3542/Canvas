@@ -6,7 +6,7 @@ import { createFixture } from './fixture.ts';
 
 async function withFixture(page: Page, action: (fixture: Awaited<ReturnType<typeof createFixture>>) => Promise<void>) {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     await page.goto(`${app.url}/#${app.token}`);
     await action(fixture);
@@ -48,11 +48,13 @@ test('groups exploration and MCP separately and expands shell output on demand',
     await expectUniformRows(exploration.locator('..').locator('.activity-children > .activity-item'), 2);
     await exploration.click();
     const shell = details.locator(':scope > .activity-item').filter({ hasText: 'npm test' });
+    await expect(shell.locator('summary [data-tool-duration]').first()).toHaveText(/s$/);
     await shell.locator('summary').first().click();
     await expect(shell.getByText('Fixture shell output', { exact: true })).toBeVisible();
     await details.locator('.tool-cluster > summary').filter({ hasText: 'Used OpenAI Developer Docs' }).click();
     const integration = details.locator('.tool-cluster').filter({ hasText: 'Used OpenAI Developer Docs' });
     await expect(integration.locator('.tool-block > summary')).toHaveCount(2);
+    await expect(integration.locator('.tool-block > summary [data-tool-duration]')).toHaveCount(2);
     await expect(integration.locator('.tool-block > summary').first()).toBeVisible();
   });
 });
@@ -129,5 +131,41 @@ test('each work list has an independent timer and retains its own duration on re
     await newUnsortedChat(page);
     await page.getByRole('button', { name: /^activity-clock-split Finished/ }).click();
     await expect(rows).toHaveText(['Worked for 8s', 'Worked for 1s']);
+  });
+});
+
+test('truncates long tool rows without losing the full call on expansion', async ({ page }) => {
+  await page.setViewportSize({ width: 420, height: 820 });
+  await withFixture(page, async () => {
+    await submit(page, 'long-tool-activity');
+    await page.getByTitle('Show activity').click();
+    const log = page.locator('.work-log');
+    const command = log.locator('.tool-block > summary').filter({ hasText: 'printf %s' });
+    const group = log.locator('.tool-cluster > summary');
+    const fits = async (locator: Locator) => locator.evaluate(element => {
+      const viewport = element.closest('.conversation')!.getBoundingClientRect();
+      const row = element.getBoundingClientRect();
+      return element.scrollWidth <= element.clientWidth + 1 && row.right <= viewport.right + 1;
+    });
+    await expect.poll(() => fits(log)).toBe(true);
+    for (const summary of [command, group]) {
+      await expect(summary).toBeVisible();
+      await expect.poll(() => fits(summary)).toBe(true);
+      const chevron = summary.locator('.disclosure-chevron');
+      const [row, icon] = await Promise.all([summary.boundingBox(), chevron.boundingBox()]);
+      expect(icon!.x + icon!.width).toBeLessThanOrEqual(row!.x + row!.width + 1);
+    }
+    for (const label of [command.locator('.tool-hint'), group.locator('.tool-cluster-label')]) {
+      await expect.poll(() => label.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true);
+    }
+    await command.click();
+    await expect(log.locator('.codex-shell-command pre')).toHaveText('printf %s ' + 'x'.repeat(1800) + '-command-end');
+    await group.click();
+    const operation = log.locator('.tool-cluster .tool-block > summary');
+    await expect(operation).toBeVisible();
+    await expect.poll(() => fits(operation)).toBe(true);
+    if (await operation.locator('..').getAttribute('open') === null) await operation.click();
+    await expect(log.locator('.codex-tool-heading')).toContainText('-tool-end');
+    await expect.poll(() => fits(log)).toBe(true);
   });
 });

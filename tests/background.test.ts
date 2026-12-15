@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { backgroundModel, CanvasBackground } from '../server/background.ts';
-import type { CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexRpc } from '../server/codex.ts';
+import { BackgroundFailure, backgroundModel, CanvasBackground } from '../server/background.ts';
+import { CodexRpcError, type CodexDisconnectListener, type CodexNotification, type CodexNotificationListener, type CodexRpc } from '../server/codex.ts';
 
 const model = (id: string, efforts: string[], more: object = {}) => ({ id, supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })), ...more });
 const catalog = [
@@ -104,4 +104,39 @@ test('cancelling a background job interrupts and releases only its ephemeral thr
   assert.equal(rpc.listeners.size, 0);
   assert.equal(rpc.disconnects.size, 0);
   worker.close();
+});
+
+test('classifies a native sign-in error on turn completion without exposing its details', async () => {
+  const rpc = new Backend();
+  rpc.held = true;
+  const worker = new CanvasBackground(rpc);
+  try {
+    const result = worker.run('private note', schema);
+    for (let retry = 0; retry < 100 && !rpc.calls.some(call => call.method === 'turn/start'); retry++) {
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    rpc.emit({ method: 'turn/completed', params: { threadId: 'background-1', turn: {
+      id: 'answer-background-1', status: 'failed', error: {
+        message: 'Provider rejected secret details',
+        codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } },
+      },
+    } } });
+    await assert.rejects(result, error => error instanceof BackgroundFailure && error.kind === 'codex-auth' && !/secret/.test(error.message));
+  } finally { worker.close(); }
+});
+
+test('model discovery timeout can be retried without restarting', async () => {
+  const rpc = new Backend();
+  const native = rpc.request.bind(rpc);
+  let attempts = 0;
+  rpc.request = <T>(method: string, params?: unknown) => {
+    if (method === 'model/list' && ++attempts === 1) return Promise.reject(new CodexRpcError('Codex did not answer in time.', -32001));
+    return native<T>(method, params);
+  };
+  const worker = new CanvasBackground(rpc);
+  try {
+    await assert.rejects(worker.run('private note', schema), error => error instanceof BackgroundFailure && error.kind === 'timed-out');
+    assert.deepEqual(await worker.run('private note', schema), { text: 'private note' });
+    assert.equal(attempts, 2);
+  } finally { worker.close(); }
 });

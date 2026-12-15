@@ -10,7 +10,7 @@ export type CodexExitToolHandler = (params: Record<string, unknown>) => Promise<
 /** The small JSON-RPC surface Canvas needs from a persistent Codex app-server. */
 export interface CodexRpc {
   start(): Promise<void>;
-  request<T = unknown>(method: string, params?: unknown): Promise<T>;
+  request<T = unknown>(method: string, params?: unknown, signal?: AbortSignal): Promise<T>;
   notify(method: string, params?: unknown): void;
   onNotification(listener: CodexNotificationListener): () => void;
   onNotice(listener: CodexNoticeListener): () => void;
@@ -27,6 +27,23 @@ export class CodexRpcError extends Error {
     this.name = 'CodexRpcError';
     this.code = code;
     this.data = data;
+  }
+}
+
+// Only use for calls that can safely be abandoned. Cancel our transport wait
+// and ignore a late reply; this is not a cancellation of work inside Codex.
+export async function boundedCodexRequest<T>(codex: CodexRpc, method: string, params: unknown, timeoutMs: number, signal?: AbortSignal): Promise<T> {
+  signal?.throwIfAborted();
+  const controller = new AbortController();
+  const abort = () => controller.abort(signal?.reason);
+  signal?.addEventListener('abort', abort, { once: true });
+  const timer = setTimeout(() => controller.abort(new CodexRpcError('Codex did not answer in time.', -32001)), timeoutMs);
+  const interrupted = new Promise<never>((_, reject) =>
+    controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true }));
+  try { return await Promise.race([interrupted, codex.request<T>(method, params, controller.signal)]); }
+  finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
   }
 }
 
@@ -150,11 +167,12 @@ export class CodexAppServer implements CodexRpc {
     }
   }
 
-  request<T = unknown>(method: string, params: unknown = {}): Promise<T> {
+  request<T = unknown>(method: string, params: unknown = {}, signal?: AbortSignal): Promise<T> {
     const input = automatedReviewMethods.has(method)
       ? { ...(params as Record<string, unknown>), approvalsReviewer: 'auto_review' }
       : params;
-    return this.start().then(() => this.rawRequest(method, input) as Promise<T>);
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    return this.start().then(() => this.rawRequest(method, input, signal) as Promise<T>);
   }
 
   notify(method: string, params: unknown = {}) {
@@ -162,13 +180,18 @@ export class CodexAppServer implements CodexRpc {
     this.send({ method, params });
   }
 
-  private rawRequest(method: string, params: unknown): Promise<unknown> {
+  private rawRequest(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
+    if (signal?.aborted) return Promise.reject(signal.reason);
     if (!this.child?.stdin.writable) return Promise.reject(new CodexRpcError('Codex app-server is not connected.'));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      this.pending.set(id, { resolve, reject });
+      const cleanup = () => signal?.removeEventListener('abort', abort);
+      const fail = (error: unknown) => { this.pending.delete(id); cleanup(); reject(error); };
+      const abort = () => fail(signal?.reason);
+      this.pending.set(id, { resolve: value => { cleanup(); resolve(value); }, reject: fail });
+      signal?.addEventListener('abort', abort, { once: true });
       try { this.send({ id, method, params }); }
-      catch (error) { this.pending.delete(id); reject(error); }
+      catch (error) { fail(error); }
     });
   }
 

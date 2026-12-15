@@ -1,4 +1,4 @@
-// Construct only VS Code file links. Raw URI schemes in model output are
+// Construct only VS Code workspace links. Raw URI schemes in model output are
 // never forwarded, and relative references cannot leave the chat directory.
 export function workspaceFileLink(destination: string, cwd: string, sshHost = ''): string | undefined {
   if (!destination || destination.length > 4096) return;
@@ -17,10 +17,11 @@ export function workspaceFileLink(destination: string, cwd: string, sshHost = ''
   const path = position ? destination.slice(0, -position[0].length) : destination;
   const drive = windows && /^[a-z]:\//i.test(path) ? path.slice(0, 2) : '';
   const pathBody = path.slice(drive.length);
-  if (!pathBody || pathBody.startsWith('//') || /[:#?]/.test(pathBody) || pathBody.endsWith('/')) return;
-  const parts = pathBody.split('/');
+  const folder = pathBody.endsWith('/');
+  if (!pathBody || pathBody.startsWith('//') || /[:#?]/.test(pathBody) || (folder && position)) return;
+  const parts = pathBody.replace(/\/+$/, '').split('/');
   const leaf = parts.at(-1);
-  if (!leaf || leaf === '.' || leaf === '..' || parts.includes('..')) return;
+  if ((!folder && (!leaf || leaf === '.')) || parts.includes('..')) return;
   if (windows && parts.some(part => part && part !== '.' &&
     (/[<>"|*]|[. ]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:[. ]|$)/i.test(part)))) return;
   const root = cwd.replace(/\/+$/, '');
@@ -28,19 +29,22 @@ export function workspaceFileLink(destination: string, cwd: string, sshHost = ''
   const absolute = pathBody.startsWith('/') ? drive + '/' + clean : root + '/' + clean;
   const fold = (value: string) => windows ? value.toLowerCase() : value;
   const canonicalRoot = fold(root);
-  const canonicalPath = fold(absolute);
-  if (!canonicalPath.startsWith(canonicalRoot + '/') || (windows && !/^[a-z]:\//i.test(absolute))) return;
+  const canonicalPath = fold(absolute.replace(/\/+$/, ''));
+  if ((!canonicalPath.startsWith(canonicalRoot + '/') && !(folder && canonicalPath === canonicalRoot)) ||
+      (windows && !/^[a-z]:\//i.test(absolute))) return;
   const line = position?.[1] ?? position?.[3];
   const column = position?.[2];
   if ([line, column].some(value => value !== undefined && +value > 2147483647)) return;
   const encoded = absolute.split('/').map((part, index) => windows && !index ? part : encodeURIComponent(part)).join('/');
+  const targetPath = folder && !encoded.endsWith('/') ? encoded + '/' : encoded;
+  const columnSuffix = column ? ':' + column : '';
   if (sshHost) {
     if (!validVSCodeSSHHost(sshHost)) return;
-    // VS Code treats unpositioned remote paths as folders. Default to line 1
-    // so a file reference without an explicit line still opens as a file.
-    return `vscode://vscode-remote/ssh-remote+${sshHost}${windows ? '/' : ''}${encoded}:${line ?? '1'}${column ? ':' + column : ''}`;
+    // Remote links without a line open as folders. Use line 1 for files.
+    const position = folder ? '' : ':' + (line ?? '1') + columnSuffix;
+    return `vscode://vscode-remote/ssh-remote+${sshHost}${windows ? '/' : ''}${targetPath}${position}`;
   }
-  return `vscode://file${windows ? '/' : ''}${encoded}${line ? ':' + line : ''}${column ? ':' + column : ''}`;
+  return `vscode://file${windows ? '/' : ''}${targetPath}${line ? ':' + line : ''}${columnSuffix}`;
 }
 
 export const vscodeSSHHostKey = 'canvas.vscode-ssh-host';

@@ -11,10 +11,16 @@ export function planStepForActivity(step: ActivityStep, group: ActivityGroup, me
   const owner = group.stepIntervals?.findLast(range => at >= range.startedAtMs &&
     (range.completedAtMs === undefined || at < range.completedAtMs));
   if (owner && group.checklist?.filter(step => step.step === owner.step).length === 1) return owner.step;
+  if (block?.type !== 'toolCall') return;
+  // Prefer an observed active step. Otherwise a bounded completion window
+  // owns the call once; pre-plan or untimed activity stays where it was.
+  const batch = group.completionBatches?.findLast(value => value.startedAtMs !== undefined &&
+    at >= value.startedAtMs && at < value.completedAtMs);
+  return batch?.steps[0];
 }
 type Working = { kind: 'working'; latest?: ActivityStep; note?: string };
 export type WorkState = { kind: 'worked' } | Working;
-export type ActivityGroup = { id: string; steps: ActivityStep[]; checklist?: ProgressStep[]; stepIntervals?: ProgressBlock['stepIntervals'] };
+export type ActivityGroup = { id: string; steps: ActivityStep[]; checklist?: ProgressStep[]; stepIntervals?: ProgressBlock['stepIntervals']; completionBatches?: ProgressBlock['completionBatches'] };
 export type ConversationWork = { kind: 'idle' } | { kind: 'inline' | 'footer'; group: ActivityGroup; state: Working };
 const worked: WorkState = { kind: 'worked' };
 export function workState(group: ActivityGroup, work: ConversationWork): WorkState {
@@ -23,7 +29,7 @@ export function workState(group: ActivityGroup, work: ConversationWork): WorkSta
 export type AssistantEntry =
   | { kind: 'work'; group: ActivityGroup }
   | { kind: 'prose'; block: number; text: string };
-export type Turn = { id: string; steps: ActivityStep[]; groups: ActivityGroup[]; checklist?: ProgressStep[]; stepIntervals?: ProgressBlock['stepIntervals'] };
+export type Turn = { id: string; steps: ActivityStep[]; groups: ActivityGroup[]; checklist?: ProgressStep[]; stepIntervals?: ProgressBlock['stepIntervals']; completionBatches?: ProgressBlock['completionBatches'] };
 type Tail = Extract<AssistantEntry, { kind: 'work' }>;
 
 export function assistantStatus(message: Extract<Message, { role: 'assistant' }>) {
@@ -75,7 +81,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
         continue;
       }
       if (value.type === 'thinking' && !value.thinking.trim()) continue;
-      if (value.type === 'progress') { turn.checklist = value.steps; turn.stepIntervals = value.stepIntervals; }
+      if (value.type === 'progress') { turn.checklist = value.steps; turn.stepIntervals = value.stepIntervals; turn.completionBatches = value.completionBatches; }
       const step = { key: `${key}|${block}`, message: index, block };
       const identity = `activity:${step.key}`;
       const known = previous.get(identity);
@@ -113,6 +119,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
     if (!group) continue;
     group.checklist = owner.checklist;
     group.stepIntervals = owner.stepIntervals;
+    group.completionBatches = owner.completionBatches;
     // Keep each timed action under its checklist step even if a prose update
     // split the original log. Don't move unclassified activities or prose.
     const moved = new Set(owner.steps.filter(step => planStepForActivity(step, group, messages, progress.tools)));

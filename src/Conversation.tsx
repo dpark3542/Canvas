@@ -1,3 +1,4 @@
+import { progressChecklistRows } from '../progress.ts';
 import { workspaceFileLink } from './workspaceFileLink';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Streamdown, defaultRehypePlugins, type Components } from 'streamdown';
@@ -7,7 +8,7 @@ import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
-import { ActivityStack, Disclosure, MotionExpand, ToolBlock, ToolOutput, ToolStatusSymbol } from './ToolActivity.tsx';
+import { ActivityStack, Disclosure, MotionExpand, ToolBlock, ToolCallDuration, ToolOutput, ToolStatusSymbol } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { Annotations } from './Annotations.tsx';
@@ -377,6 +378,7 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
       <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationFor({ ...block, id }, tools)} /><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
       {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{presentation.hint}</span>}
+      <ToolCallDuration execution={execution} state={state} />
     </div></div>;
   }
   const reasoning = block.source === 'reasoning';
@@ -426,7 +428,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
     return block?.type === 'toolCall' ? tools[block.id] : block?.type === 'thinking' || block?.type === 'progress' ? block : undefined;
   });
   // Use only the timestamps in this list, never the surrounding turn's clock.
-  const duration = checklist?.length ? '' : toolDuration(group.steps.length ? activityDuration(timings, live ? now : undefined) : Math.max(0, now - mountedAt));
+  const duration = toolDuration(activityDuration(timings, live ? now : undefined) ?? (live ? Math.max(0, now - mountedAt) : undefined));
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
   const activityRows = (rows: ActivityStep[]) => groupActivity(rows, messages, tools).map(cluster => {
@@ -437,24 +439,24 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
       const label = cluster.integration ? `${working ? 'Using' : 'Used'} ${integrationLabel(cluster.integration)}` : exploration!.label;
       const hint = cluster.integration ? `${cluster.calls.length} action${cluster.calls.length === 1 ? '' : 's'}` : undefined;
       return <Disclosure key={cluster.steps[0].key} className="activity-group tool-cluster" summaryClassName="activity-row" keepMounted autoOpen={cluster.steps.some(step => pins.has(step.key))}
-        summary={<>{cluster.integration ? <McpServerIcon server={cluster.integration} size={15} /> : <Icon name="search" size={15} />}<span>{label}</span>{hint && <span className="activity-count" title={hint}>{hint}</span>}{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
+        summary={<>{cluster.integration ? <McpServerIcon server={cluster.integration} size={15} /> : <Icon name="search" size={15} />}<span className="tool-cluster-label">{label}</span>{hint && <span className="activity-count" title={hint}>{hint}</span>}{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
         {() => <ActivityStack className="activity-children" inset>{cluster.steps.map(row)}</ActivityStack>}
       </Disclosure>;
   });
   const intervals = group.stepIntervals ?? [];
-  const attributed = new Map<string, ActivityStep[]>();
+  const orderedChecklist = progressChecklistRows(checklist ?? [], group.completionBatches ?? []);
+  const ownerRows = new Map(orderedChecklist.flatMap(item => item.names.map(name => [name, item.index] as const)));
+  const attributed = new Map<number, ActivityStep[]>();
   const unassigned: ActivityStep[] = [];
   if (checklist?.length) for (const step of steps) {
     const owner = planStepForActivity(step, group, messages, tools);
-    if (!owner) { unassigned.push(step); continue; }
-    const bucket = attributed.get(owner);
-    if (bucket) bucket.push(step); else attributed.set(owner, [step]);
+    const index = owner === undefined ? undefined : ownerRows.get(owner);
+    if (index === undefined) { unassigned.push(step); continue; }
+    const bucket = attributed.get(index);
+    if (bucket) bucket.push(step); else attributed.set(index, [step]);
   }
   const activeIndex = live && checklist?.filter(item => item.status === 'inProgress').length === 1
     ? checklist.findIndex(item => item.status === 'inProgress') : -1;
-  const progressOrder = { completed: 0, inProgress: 1, pending: 2 };
-  const orderedChecklist = checklist?.map((item, index) => ({ ...item, index })).sort((a, b) =>
-    progressOrder[a.status] - progressOrder[b.status]);
   const rootTools = new Set(steps.flatMap(step => {
     const block = activityBlock(step, messages);
     return block?.type === 'toolCall' ? [block.id] : [];
@@ -463,10 +465,13 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const workMotion = useLiveWorkMotion(live, [...rootTools, ...nestedTools].sort());
   const preview = !note && latest && !disclosed ? <LiveActivityPreview step={latest} messages={messages} tools={tools} /> : undefined;
   const checklistView = (live || disclosed) && <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
-    {orderedChecklist?.map(({ step, status, index }) => {
+    {orderedChecklist.map(({ names, status, index, batch }) => {
       const active = status === 'inProgress' && live;
-      const rows = attributed.get(step) ?? [];
-      const elapsed = checklist?.filter(item => item.step === step).length !== 1 ? [] :
+      const rows = attributed.get(index) ?? [];
+      const step = names[0];
+      const grouped = names.length > 1;
+      const elapsed = grouped ? (batch?.startedAtMs === undefined ? [] : [Math.max(0, batch.completedAtMs - batch.startedAtMs)]) :
+        checklist?.filter(item => item.step === step).length !== 1 ? [] :
         intervals.filter(interval => interval.step === step).flatMap(interval => {
           const end = interval.completedAtMs ?? (active ? Math.max(now, interval.startedAtMs) : undefined);
           return end === undefined ? [] : [Math.max(0, end - interval.startedAtMs)];
@@ -476,8 +481,8 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
       return <li key={index} data-step-status={status}>
         <div className="activity-row progress-step-row">
           <StatusBadge state={status === 'completed' ? 'read' : active ? 'working' : 'open'} />
-          <span><span className="sr-only">{status === 'completed' ? 'Completed: ' : active ? 'In progress: ' : 'Not completed: '}</span>{step}</span>
-          {duration && <span className="progress-step-duration" aria-label={`Time on step: ${duration}`}>{duration}</span>}
+          <span><span className="sr-only">{status === 'completed' ? 'Completed: ' : active ? 'In progress: ' : 'Not completed: '}</span>{names.join('; ')}</span>
+          {duration && <span className="progress-step-duration" aria-label={`${grouped ? 'Observed batch window' : 'Time on step'}: ${duration}`}>{duration}</span>}
         </div>
         {disclosed && rows.length ? <ActivityStack className="progress-step-activity">{live ? <MotionExpand>{activityRows(rows)}</MotionExpand> : activityRows(rows)}</ActivityStack> :
           nestedPreview ? <ActivityStack className="progress-step-activity">{nestedPreview}</ActivityStack> : null}

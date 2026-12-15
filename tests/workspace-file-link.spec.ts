@@ -46,10 +46,15 @@ test('the SSH alias is opt-in, updates existing links, and persists only in the 
     await prompt.fill('Where does parsing begin?');
     await prompt.press('Enter');
     await expect(page.getByRole('article', { name: 'Codex message' })).toContainText('Where does parsing begin?');
-    await prompt.fill('Parsing starts in [src/parser.ts](./src/parser.ts:42) at line 42.');
+    await prompt.fill('Parsing starts in [src/parser.ts](./src/parser.ts:42) at line 42. See [Source folder](./src/) and [Workspace](./).');
     await prompt.press('Enter');
     const link = page.getByRole('article', { name: 'Codex message' }).last().getByRole('link', { name: 'src/parser.ts' });
     await expect(link).toHaveAttribute('href', /^vscode:\/\/file\//);
+    const folder = page.getByRole('article', { name: 'Codex message' }).last().getByRole('link', { name: 'Source folder' });
+    const workspace = page.getByRole('article', { name: 'Codex message' }).last().getByRole('link', { name: 'Workspace' });
+    await expect(folder).toHaveAttribute('href', /^vscode:\/\/file\/.+\/src\/$/);
+    await expect(workspace).toHaveAttribute('href', /^vscode:\/\/file\/.+\/$/);
+
     const gear = page.getByRole('button', { name: 'Settings', exact: true });
     await gear.click();
     const panel = page.locator('.sidebar-settings-panel');
@@ -73,6 +78,9 @@ test('the SSH alias is opt-in, updates existing links, and persists only in the 
     await field.press('Enter');
     await expect(row).toBeFocused();
     await expect(row).toHaveText('VS Code SSH hostdevbox');
+    await expect(folder).toHaveAttribute('href', /^vscode:\/\/vscode-remote\/ssh-remote\+devbox\/.+\/src\/$/);
+    await expect(workspace).toHaveAttribute('href', /^vscode:\/\/vscode-remote\/ssh-remote\+devbox\/.+\/$/);
+
     await row.click();
     await expect(field).toBeFocused();
     await expect.poll(() => field.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, 6]);

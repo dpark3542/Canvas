@@ -1,4 +1,8 @@
 export const NOTE_LIMIT = 16_000;
+export type NotePolishFailure = 'canvas-auth' | 'codex-auth' | 'timed-out' | 'invalid-result' | 'unavailable';
+export function isNotePolishFailure(value: unknown): value is NotePolishFailure {
+  return value === 'canvas-auth' || value === 'codex-auth' || value === 'timed-out' || value === 'invalid-result' || value === 'unavailable';
+}
 
 const protectedSpans = (text: string) => text.match(/^\s{0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^\s{0,3}\1[ \t]*$|$(?![\s\S]))|(`+)[^\n]*?\2|\$\$[\s\S]*?\$\$|\$[^\n$]+\$|\\\([\s\S]*?\\\)|\\\[[\s\S]*?\\\]/gm) ?? [];
 const jsonFence = /^\s*(?:\x60{3}|~{3})json[ \t]*\r?\n([\s\S]*?)\r?\n(?:\x60{3}|~{3})\s*$/i;

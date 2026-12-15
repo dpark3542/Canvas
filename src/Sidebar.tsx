@@ -1,6 +1,6 @@
 import type { UsageReadout } from '../shared.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import type { Folder, Metadata, Preferences, SessionItem } from '../shared.ts';
+import type { Folder, Metadata, Preferences, SessionDiscoveryStatus, SessionItem } from '../shared.ts';
 import { UNSORTED, dropFolder, folderAncestors, folderChildren, orderedSessions, placeSession, relocateFolder, unsortedFolder } from '../folders.ts';
 import { HooksMenu } from './HooksMenu.tsx';
 import { UsagePanel } from './UsagePanel.tsx';
@@ -24,9 +24,9 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' };
 type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
-export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, shutdownDeadline, saveShutdownHook, sessions, active, sessionId, loadHooks, changeHook, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, shutdownDeadline, saveShutdownHook, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
-  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownDeadline?: number; saveShutdownHook?: (path: string) => Promise<void>; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
+  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownDeadline?: number; saveShutdownHook?: (path: string) => Promise<void>; sessionDiscovery: SessionDiscoveryStatus; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
   onNew: (folderId: string) => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
@@ -272,6 +272,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
       </div>
       <nav aria-label="Sessions" tabIndex={0} onContextMenu={event => openRowMenu(event, { kind: 'tree' })}
         onKeyDown={event => { if (event.target === event.currentTarget && isMenuKey(event)) openRowMenu(event, { kind: 'tree' }); }}>
+        {sessionDiscovery === 'unavailable' && <div className="session-discovery-status" role="status">Chat list unavailable. Retrying…</div>}
         {folderChildren(folders).map(folder => folderView(folder))}
       </nav>
       {menuVisible && <div className={`menu-panel sidebar-row-context${menuFolder ? ' folder-context' : ''}`} ref={rowPanel} popover="manual" role="group"

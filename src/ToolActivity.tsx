@@ -100,6 +100,12 @@ function ShellCard({ command, execution, state, busy, source }: {
   </div>;
 }
 
+export function ToolCallDuration({ execution, state }: { execution?: ToolExecution; state: ToolState }) {
+  if (state !== 'complete' && state !== 'error') return null;
+  const duration = toolDuration(executionDuration(execution));
+  return duration ? <span className="tool-meta" data-tool-duration>{duration}</span> : null;
+}
+
 export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], sourceKey, activeId, visible = true, showAll = false, onInspect }: {
   id: string; name: string; args: unknown; raw?: string; tools: Transcript['tools']; busy: boolean; ancestors?: string[];
   sourceKey?: string; activeId?: string; visible?: boolean; showAll?: boolean; onInspect?: () => void;
@@ -108,7 +114,6 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const actual = toolArguments(args, execution);
   const state = toolState(execution, busy);
   const presentation = toolPresentation(name, actual, state);
-  const duration = toolDuration(executionDuration(execution));
   const children = Object.entries(tools).filter(([childId, child]) => child.parentToolCallId === id && childId !== id && !ancestors.includes(childId));
   const autoOpen = activeId === id || !!activeId?.startsWith(id + '/');
   const compactLive = busy && autoOpen && !showAll && !ancestors.length;
@@ -124,13 +129,13 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const command = presentation.kind === 'command' ? presentation.target : '';
   const missingArguments = execution?.record && execution.record.arguments === undefined && actual === undefined;
   return <div className="tool-activity" hidden={!visible} data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolStatusSymbol key={liveId} kind={livePresentation.icon} state={liveState} server={liveExecution?.group?.integration ?? (liveId === id ? integrationName : undefined)} /><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}</div> : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolStatusSymbol key={liveId} kind={livePresentation.icon} state={liveState} server={liveExecution?.group?.integration ?? (liveId === id ? integrationName : undefined)} /><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.target}>{livePresentation.hint}</span>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" autoOpen={autoOpen} suspended={!visible} onInspect={onInspect}
       summary={<>
         <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationName} />
         <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
         {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{integrationName ? operation : presentation.hint}</span>}
         {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
-        {duration && <span className="tool-meta">{duration}</span>}
+        <ToolCallDuration execution={execution} state={state} />
         <span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
       </>}>
       {() => <>{command ? <ShellCard command={command} execution={execution} state={state} busy={busy} source={source} /> : <div className="tool-body codex-generic-tool-card">

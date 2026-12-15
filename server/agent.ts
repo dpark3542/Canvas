@@ -1,5 +1,5 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { observeProgressStep, parseProgress, progressDelayMs, progressInstruction, type ProgressStep, type ProgressStepInterval } from '../progress.ts';
+import { observeProgressCompletions, observeProgressStep, parseProgress, progressDelayMs, progressInstruction, type ProgressObservation, type ProgressStepInterval } from '../progress.ts';
 import { randomUUID } from 'node:crypto';
 import { extname, relative, resolve, sep } from 'node:path';
 import {
@@ -55,7 +55,7 @@ type Run = {
   effort: ThinkingLevel;
   name?: string;
   activeTurnId?: string;
-  progressTurn?: { id: string; started: number; requested?: boolean; plan?: ProgressStep[]; stepIntervals?: ProgressStepInterval[]; block?: { assistant: LocalAssistant; index: number } };
+  progressTurn?: { id: string; started: number; requested?: boolean; observation?: ProgressObservation; stepIntervals?: ProgressStepInterval[]; block?: { assistant: LocalAssistant; index: number } };
   activeTurns: Set<string>;
   assistants: Map<string, LocalAssistant[]>;
   assistantItems: Map<string, LocalAssistant>;
@@ -1621,15 +1621,21 @@ export class Agent {
 
   async rename(path: string, name: string) {
     if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
-    if (!name.trim()) throw new Error('Conversation name cannot be empty.');
-    const { id } = await this.sessions.requireKnown(path);
-    await this.codex.request('thread/name/set', { threadId: id, name: name.trim() });
+    name = name.trim();
+    if (!name) throw new Error('Conversation name cannot be empty.');
+    const item = await this.sessions.requireKnown(path);
+    const { id, firstMessage } = item;
+    await this.codex.request('thread/name/set', { threadId: id, name });
+    if (!firstMessage && !this.sessions.metadata.get().namedEmptySessions?.includes(path)) {
+      await this.sessions.metadata.update(value => ({ ...value, namedEmptySessions: [...(value.namedEmptySessions ?? []), path] }));
+    }
     const run = this.runs.get(id);
     if (run) {
-      run.name = name.trim();
+      run.name = name;
       this.dispatch(run, { type: 'session_info_changed', name: run.name });
       this.refreshState(run);
     }
+    this.sessions.renameCached(item, name);
     this.publish('sessions-changed', null);
   }
 
@@ -1691,6 +1697,7 @@ export class Agent {
       await this.sessions.metadata.update(value => ({
         ...value, outputGuideSessions: (value.outputGuideSessions ?? []).filter(thread => !versions.has(thread)),
         folderPromptSessions: (value.folderPromptSessions ?? []).filter(thread => !versions.has(thread)),
+        namedEmptySessions: (value.namedEmptySessions ?? []).filter(entry => entry !== path),
         ...(value.sessionOrder ? { sessionOrder: value.sessionOrder.filter(entry => entry !== path) } : {}),
       })).catch(() => { /* Native deletion has already succeeded. */ });
       this.nextTurnSettings.delete(path);
@@ -2007,8 +2014,9 @@ export class Agent {
     const turn = run.progressTurn;
     if (!turn || turn.id !== turnId || turn.requested || turn.block || run.preventQueueStart ||
         !run.activeTurns.has(turn.id) || Date.now() - turn.started < progressDelayMs) return;
-    if (turn.plan?.some(step => step.status !== 'completed')) {
-      this.progressUpdated(run, { turnId, plan: turn.plan });
+    const plan = turn.observation?.steps;
+    if (plan?.some(step => step.status !== 'completed')) {
+      this.progressUpdated(run, { turnId, plan });
       return;
     }
     turn.requested = true;
@@ -2029,7 +2037,7 @@ export class Agent {
     const steps = parseProgress(params.plan);
     if (!steps) return;
     const now = Date.now();
-    turn.plan = steps;
+    turn.observation = observeProgressCompletions(turn.observation, steps, now);
     turn.stepIntervals = observeProgressStep(turn.stepIntervals ?? [], steps, now);
     if (now - turn.started < progressDelayMs ||
         (!turn.block && !steps.some(step => step.status !== 'completed'))) return;
@@ -2039,7 +2047,7 @@ export class Agent {
     }
     const { assistant, index } = turn.block;
     const previous = assistant.message.content[index];
-    const progress = { type: 'progress' as const, steps, stepIntervals: turn.stepIntervals,
+    const progress = { type: 'progress' as const, steps, stepIntervals: turn.stepIntervals, completionBatches: turn.observation.batches,
       startedAtMs: previous?.type === 'progress' ? previous.startedAtMs : now };
     assistant.message.content[index] = progress;
     this.updateAssistant(run, assistant, { type: 'progress', contentIndex: index, progress });

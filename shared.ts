@@ -1,4 +1,4 @@
-import type { ProgressStep, ProgressStepInterval } from './progress.ts';
+import type { ProgressCompletionBatch, ProgressStep, ProgressStepInterval } from './progress.ts';
 import type { CapabilitySelection, CapabilityTag } from './capabilities.ts';
 import type { GoalAction, ThreadGoal } from './goals.ts';
 /** Browser-facing conversation types. They are intentionally Canvas-owned rather
@@ -13,7 +13,7 @@ export type ActivityTiming = { startedAtMs?: number; completedAtMs?: number; dur
 export type ThinkingSource = 'reasoning' | 'plan' | 'hookPrompt';
 export type ThinkingBlock = ActivityTiming & { type: 'thinking'; thinking: string; source?: ThinkingSource };
 export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; arguments: unknown };
-export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: ProgressStep[]; stepIntervals?: ProgressStepInterval[] };
+export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: ProgressStep[]; stepIntervals?: ProgressStepInterval[]; completionBatches?: ProgressCompletionBatch[] };
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock | ProgressBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
 
@@ -70,6 +70,7 @@ export type SessionState = {
   sessionFile?: string; sessionId: string; sessionName?: string; autoCompactionEnabled: boolean;
   messageCount: number; pendingMessageCount: number;
 };
+export type SessionDiscoveryStatus = 'loading' | 'ready' | 'unavailable';
 export type SessionItem = {
   path: string; id: string; cwd: string; name?: string; parentSessionPath?: string;
   created: string; modified: string; messageCount: number; firstMessage: string;
@@ -87,6 +88,7 @@ export type Metadata = Preferences & {
   sessionContexts: Record<string, ContextItem[]>; sessionBookmarks: Record<string, Bookmark[]>;
   sessionVersions?: Record<string, string[]>;
   archivedSessions?: string[];
+  namedEmptySessions?: string[];
   outputGuideSessions?: string[];
   folderPrompts?: Record<string, string>;
   folderPromptSessions?: string[];

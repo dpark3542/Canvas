@@ -1,7 +1,7 @@
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
+import { emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionItem, type SessionDiscoveryStatus, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -66,6 +66,7 @@ export function App() {
     setVSCodeSSHHost(value);
   }
   const [sessions, setSessions] = useState<SessionItem[]>([]);
+  const [sessionDiscovery, setSessionDiscovery] = useState<SessionDiscoveryStatus>('loading');
   const [view, setView] = useState<Snapshot>(blankView);
   const [sessionPreview, setSessionPreview] = useState<SessionPreview>();
   const openingSession = useRef<object & { path: string }>(undefined);
@@ -176,10 +177,17 @@ export function App() {
     let lastLivePacket = 0;
     let disposed = false;
     let refreshing = false;
+    let sessionListRevision = 0;
     async function refreshSessions() {
       if (refreshing || disposed) return;
       refreshing = true;
-      try { const value = await api<SessionItem[]>('/api/sessions'); if (!disposed) setSessions(value); }
+      const revision = sessionListRevision;
+      try {
+        const value = await api<SessionItem[]>('/api/sessions');
+        // A cold cache is not an authoritative empty list. SSE publishes that
+        // only after Codex has finished discovery.
+        if (!disposed && revision === sessionListRevision && value.length) setSessions(value);
+      }
       catch { /* Keep the existing list; SSE shows connection loss separately. */ }
       finally { refreshing = false; }
     }
@@ -235,7 +243,8 @@ export function App() {
           void api('/api/open', { path: resumeSession }).catch(() => { /* Canvas remains usable if the prior chat was removed. */ });
         }
       });
-      listen<SessionItem[]>('sessions', setSessions);
+      listen<SessionItem[]>('sessions', sessions => { sessionListRevision++; setSessions(sessions); });
+      listen<SessionDiscoveryStatus>('session-discovery', setSessionDiscovery);
       listen<{ threadId: string; goal: ThreadGoal | null }>('goal', ({ threadId, goal }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal } : v));
       listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
       listen<PendingCommandWake[]>('wake-pending', wakePendingSessions => setView(value => ({ ...value, wakePendingSessions })));
@@ -629,7 +638,7 @@ export function App() {
         const { shutdownHook } = await api<{ shutdownHook: string | null }>('/api/shutdown-hook', { path });
         setShutdownDeadline(undefined);
         setBoot(current => current && { ...current, shutdownHook: shutdownHook ?? undefined });
-      } : undefined} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      } : undefined} sessionDiscovery={sessionDiscovery} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={session => perform(async () => { await api('/api/delete-chat', { path: session.path }); removeNote(session.path); })} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>

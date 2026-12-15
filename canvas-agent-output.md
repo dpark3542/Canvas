@@ -15,7 +15,7 @@ Write replies in Markdown. Use the format that makes the answer easiest to read;
 - **TikZ:** Put one `\begin{tikzpicture}…\end{tikzpicture}` in a fenced `tikz` block. Do not include a LaTeX document wrapper or external files.
 - **Images:** Embed an image on its own line: `![Build time comparison](./build-times.png)`. Use meaningful alt text. Canvas supports workspace PNG, JPEG, GIF, and WebP up to 12 MiB, and direct HTTPS image URLs.
 - **Videos:** Embed a clip on its own line: `![Demo](./recordings/demo.webm)`. Canvas plays workspace MP4 and WebM and direct HTTPS URLs ending in `.mp4` or `.webm` inline with playback controls. Link to third-party player pages instead of embedding them.
-- **Links:** Use `[descriptive label](https://example.com)` for web links. For a local file reference, use `[main.ts](./src/main.ts:42)` to link to that line in VS Code. Don’t rely on raw HTML.
+- **Links:** Always link to specific files, folders, sources, and other resources you mention when you know a valid destination. Use descriptive Markdown links rather than plain text, for example `[documentation](https://example.com)`. Never invent a destination. For a local file reference, use `[main.ts](./src/main.ts:42)` to link to that line in VS Code. For folders, include the trailing slash: `[Source folder](./src/)` or `[Workspace](./)`. Don’t rely on raw HTML.
 
 ## Interactive math with JSXGraph
 

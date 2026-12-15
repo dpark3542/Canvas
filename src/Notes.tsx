@@ -1,7 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Markdown } from './Conversation.tsx';
 import { Icon } from './Icon.tsx';
-import { NOTE_LIMIT, normalizePolishedNote } from '../note-format.ts';
+import { isNotePolishFailure, NOTE_LIMIT, normalizePolishedNote, type NotePolishFailure } from '../note-format.ts';
 
 const legacyKey = (sessionId: string) => `canvas.notes.${sessionId}`;
 const notesKey = (sessionId: string) => `canvas.notes.list.${sessionId}`;
@@ -9,7 +9,16 @@ const draftPrefix = 'canvas.notes.draft.';
 const draftKey = (sessionId: string) => draftPrefix + sessionId;
 const editPrefix = 'canvas.notes.edit.';
 const editKey = (sessionId: string) => editPrefix + sessionId;
-type Note = { id: string; text: string; original?: string };
+type Note = { id: string; text: string; revision?: string; original?: string; polishFailure?: NotePolishFailure };
+const polishMessages: Record<NotePolishFailure, string> = {
+  'canvas-auth': 'Open the current Canvas launch URL, then retry.',
+  'codex-auth': 'Sign in to Codex on the Canvas host, then retry.',
+  'timed-out': 'Note polish timed out.',
+  'invalid-result': 'The formatter returned an unusable result.',
+  'unavailable': 'Note polish is temporarily unavailable.',
+};
+const sameRevision = (current: Note, note: Note) =>
+  current.id === note.id && current.revision === note.revision && current.text === note.text;
 type NoteEdit = { id: string; previous: string; text: string };
 type NoteState = { notes: Note[]; draft: string };
 
@@ -20,9 +29,11 @@ export function readStoredNotes(sessionId: string): Note[] | undefined {
       const stored: unknown = JSON.parse(raw);
       if (Array.isArray(stored)) return stored.filter((note): note is Note => note && typeof note.id === 'string' && typeof note.text === 'string'
         && (note.original === undefined || typeof note.original === 'string')).map(note => {
-          if (note.original === undefined) return note;
-          const text = normalizePolishedNote(note.text, note.original) ?? note.original;
-          return text === note.original ? { id: note.id, text } : { ...note, text };
+          const { id, original, revision, polishFailure } = note;
+          const text = original === undefined ? note.text : normalizePolishedNote(note.text, original) ?? original;
+          return { id, text, ...(typeof revision === 'string' ? { revision } : {}),
+            ...(original !== undefined && text !== original ? { original } : {}),
+            ...(isNotePolishFailure(polishFailure) ? { polishFailure } : {}) };
         });
     }
     const legacy = localStorage.getItem(legacyKey(sessionId));
@@ -83,7 +94,7 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
   const latest = useRef(state);
   const input = useRef<HTMLTextAreaElement>(null);
   const [saveFailed, setSaveFailed] = useState(false);
-  const [statuses, setStatuses] = useState<Record<string, 'working' | 'failed' | 'too-long'>>({});
+  const [statuses, setStatuses] = useState<Record<string, 'working' | 'too-long'>>({});
   const active = useRef(new Map<string, AbortController>());
 
   useLayoutEffect(() => {
@@ -131,6 +142,8 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
   }
 
   async function polish(note: Note) {
+    if (!autoPolish || active.current.has(note.id) ||
+        !(readStoredNotes(sessionId) ?? latest.current.notes).some(current => sameRevision(current, note))) return;
     if (note.text.length > NOTE_LIMIT) {
       setStatuses(previous => ({ ...previous, [note.id]: 'too-long' }));
       return;
@@ -138,6 +151,15 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
     const controller = new AbortController();
     active.current.set(note.id, controller);
     setStatuses(previous => ({ ...previous, [note.id]: 'working' }));
+    function updateResult(transform: (current: Note) => Note) {
+      if (active.current.get(note.id) !== controller) return;
+      saveNotes(previous => previous.some(current => sameRevision(current, note))
+        ? previous.map(current => sameRevision(current, note) ? transform(current) : current)
+        : undefined);
+    }
+    function failed(polishFailure: NotePolishFailure) {
+      updateResult(current => ({ ...current, polishFailure }));
+    }
     try {
       const response = await fetch('/api/notes/polish', {
         method: 'POST',
@@ -145,21 +167,31 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
         signal: controller.signal,
         body: JSON.stringify({ text: note.text }),
       });
-      if (!response.ok) throw new Error('Formatting failed.');
-      const result = normalizePolishedNote(await response.json(), note.text);
-      if (result === undefined) throw new Error('Invalid formatting result.');
-      if (active.current.get(note.id) !== controller) return;
-      if (result !== note.text) saveNotes(previous => previous.map(current =>
-        current.id === note.id && current.text === note.text ? { ...current, text: result, original: current.text } : current));
-      setStatuses(previous => {
-        const next = { ...previous };
-        delete next[note.id];
-        return next;
-      });
+      if (response.status === 401) { failed('canvas-auth'); return; }
+      const payload = await response.json().catch(() => undefined);
+      if (!response.ok) {
+        const code = payload?.code;
+        failed(isNotePolishFailure(code) && code !== 'canvas-auth' ? code :
+          response.status === 504 ? 'timed-out' : 'unavailable');
+        return;
+      }
+      const result = normalizePolishedNote(payload, note.text);
+      if (result === undefined) { failed('invalid-result'); return; }
+      if (result !== note.text || note.polishFailure) updateResult(current => ({
+        id: current.id, revision: crypto.randomUUID(), text: result,
+        ...(result !== note.text ? { original: current.text } : current.original !== undefined ? { original: current.original } : {}),
+      }));
     } catch {
-      if (active.current.get(note.id) === controller) setStatuses(previous => ({ ...previous, [note.id]: 'failed' }));
+      failed('unavailable');
     } finally {
-      if (active.current.get(note.id) === controller) active.current.delete(note.id);
+      if (active.current.get(note.id) === controller) {
+        active.current.delete(note.id);
+        setStatuses(previous => {
+          const next = { ...previous };
+          delete next[note.id];
+          return next;
+        });
+      }
     }
   }
 
@@ -195,7 +227,7 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
     let found = false;
     const saved = saveNotes(previous => {
       found = previous.some(note => note.id === edit.id && note.text === edit.previous);
-      if (found) return previous.map(note => note.id === edit.id ? { id: note.id, text: edit.text } : note);
+      if (found) return previous.map(note => note.id === edit.id ? { id: note.id, revision: crypto.randomUUID(), text: edit.text } : note);
     });
     if (!found) { setEditError('The note changed in another tab.'); return; }
     if (!saved) return;
@@ -213,7 +245,7 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
   function submit() {
     const text = latest.current.draft;
     if (!text.trim()) return;
-    const note: Note = { id: crypto.randomUUID(), text };
+    const note: Note = { id: crypto.randomUUID(), revision: crypto.randomUUID(), text };
     if (!saveNotes(previous => [...previous, note])) return;
     saveDraft('');
     if (autoPolish) void polish(note);
@@ -251,12 +283,13 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
         <button className="private-notes-delete" type="button" aria-label="Delete note" title="Delete note" onClick={() => deleteNote(note.id)}><Icon name="trash" size={14} /></button>
         {note.original !== undefined && <button className="private-notes-undo" type="button" onClick={() => {
           saveNotes(previous => previous.map(current =>
-            current.id === note.id && current.original !== undefined ? { id: current.id, text: current.original } : current));
+            current.id === note.id && current.original !== undefined ? { id: current.id, revision: crypto.randomUUID(), text: current.original } : current));
         }}>Undo polish</button>}
-        {statuses[note.id] && <p className="right-pane-status" role="status">
-          {statuses[note.id] === 'working' ? 'Polishing…' : statuses[note.id] === 'failed'
-            ? 'Couldn’t polish your note.' : 'Note too long to polish.'}
+        {(statuses[note.id] || (autoPolish && note.polishFailure)) && <p className="right-pane-status" role="status">
+          {statuses[note.id] === 'working' ? 'Polishing…' : statuses[note.id] === 'too-long'
+            ? 'Note too long to polish.' : polishMessages[note.polishFailure!]}
         </p>}
+        {autoPolish && note.polishFailure && !statuses[note.id] && <button className="private-notes-undo" type="button" onClick={() => void polish(note)}>Retry polish</button>}
         </>}
       </li>)}
     </ul>}

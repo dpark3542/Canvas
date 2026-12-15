@@ -139,3 +139,32 @@ test('folder autocomplete immediately saves a home-relative choice by click', as
     expect(app.metadata.get().groups.find(folder => folder.id === 'research')?.cwd?.split(sep).at(-1)).toBe('Trace');
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
+
+test('renaming an empty chat keeps it in the sidebar after creating another and restarting', async ({ page }) => {
+  const fixture = await createFixture();
+  fixture.codex.omitEmptyThreadsFromList = true;
+  const options = { port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex };
+  let app = await createCanvasServer(options);
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    await newUnsortedChat(page);
+    await page.getByRole('button', { name: /^Rename session:/ }).click();
+    const name = page.getByRole('textbox', { name: 'Session name' });
+    await name.fill('First chat');
+    await name.press('Enter');
+    await expect(name).toHaveCount(0);
+    const firstId = app.agent.view.state!.sessionId;
+    const first = page.locator(`[data-session-path="${firstId}"]`);
+    await newUnsortedChat(page);
+    await expect.poll(() => app.agent.view.state?.sessionId).not.toBe(firstId);
+    await expect(first).toHaveText(/First chat/);
+
+    await app.close();
+    app = await createCanvasServer(options);
+    await page.goto(`${app.url}/#${app.token}`);
+    await expect(first).toHaveText(/First chat/);
+    await first.click();
+    await expect.poll(() => app.agent.view.state?.sessionId).toBe(firstId);
+    expect(fixture.requests.filter(request => request.method === 'turn/start')).toHaveLength(0);
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});

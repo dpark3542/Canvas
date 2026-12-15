@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
+import { CodexRpcError } from '../server/codex.ts';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
@@ -117,9 +118,24 @@ test('note formatting is isolated, opt-in at the client, and validates code and 
   assert.deepEqual(await success.json(), { text: 'Check the $n^2$ formula and `std::vector`.' });
   fixture.codex.backgroundTransform = () => ({ text: 'Check the $n^3$ formula and `std::vector`.' });
   const rejection = await post('/api/notes/polish', { text: note }, headers);
-  assert.equal(rejection.status, 400);
+  assert.equal(rejection.status, 502);
+  assert.deepEqual(await rejection.json(), { code: 'invalid-result', error: 'The formatter returned an unusable result.' });
   assert(!JSON.stringify(fixture.requests).includes(note));
   assert(!JSON.stringify(app.metadata.get()).includes(note));
   assert.equal(fixture.codex.backgroundRequests.filter(x => x.method === 'thread/start').length, 2);
-  assert.equal((await post('/api/notes/polish', { text: note }, {})).status, 401);
+  const unauthenticated = await post('/api/notes/polish', { text: note }, {});
+  assert.equal(unauthenticated.status, 401);
+  assert.match((await unauthenticated.json()).error, /launch URL/);
+
+  fixture.codex.backgroundTransform = () => {
+    throw new CodexRpcError('Raw provider error: sensitive details', -32603, { codexErrorInfo: 'unauthorized' });
+  };
+  const signIn = await post('/api/notes/polish', { text: note }, headers);
+  assert.equal(signIn.status, 409);
+  assert.deepEqual(await signIn.json(), { code: 'codex-auth', error: 'Sign in to Codex, then retry.' });
+
+  fixture.codex.backgroundTransform = () => { throw new Error('Raw error: ' + note); };
+  const unavailable = await post('/api/notes/polish', { text: note }, headers);
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(await unavailable.json(), { code: 'unavailable', error: 'Note polish is temporarily unavailable.' });
 });

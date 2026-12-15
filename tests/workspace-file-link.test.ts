@@ -30,3 +30,15 @@ test('opens remote paths as files using only the configured SSH alias', () => {
   assert.equal(workspaceFileLink('../outside.ts', root, 'devbox'), undefined);
   assert.equal(workspaceFileLink('vscode://vscode-remote/ssh-remote+elsewhere/src/main.ts', root, 'devbox'), undefined);
 });
+
+test('opens explicit folder links locally or over SSH without a file position', () => {
+  assert.equal(workspaceFileLink('./src/', '/workspace'), 'vscode://file/workspace/src/');
+  assert.equal(workspaceFileLink('./', '/workspace'), 'vscode://file/workspace/');
+  assert.equal(workspaceFileLink('/workspace/', '/workspace'), 'vscode://file/workspace/');
+  assert.equal(workspaceFileLink('./My%20Folder/', '/workspace', 'devbox'), 'vscode://vscode-remote/ssh-remote+devbox/workspace/My%20Folder/');
+  assert.equal(workspaceFileLink('./', 'C:\\Project', 'devbox'), 'vscode://vscode-remote/ssh-remote+devbox/C:/Project/');
+  assert.equal(workspaceFileLink('C:\\Project\\src\\', 'C:\\Project'), 'vscode://file/C:/Project/src/');
+  for (const path of ['/other/', '../', './%2e%2e/', '//nas/share/', 'https://site/', './src/:42', './src/#L2', './src/?query']) {
+    assert.equal(workspaceFileLink(path, '/workspace', 'devbox'), undefined, path);
+  }
+});

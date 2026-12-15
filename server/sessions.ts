@@ -3,9 +3,9 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionItem } from '../shared.ts';
+import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem } from '../shared.ts';
 import { folderPromptLimit, UNSORTED, unsortedFolder } from '../folders.ts';
-import type { CodexRpc } from './codex.ts';
+import { boundedCodexRequest, type CodexRpc } from './codex.ts';
 
 function isHomeRelative(path: string) {
   return path.startsWith('~/') || (process.platform === 'win32' && path.startsWith('~\\'));
@@ -182,6 +182,7 @@ export class MetadataStore {
       const preferences = validatePreferences(stored);
       this.value = { ...preferences, version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
         sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
+        namedEmptySessions: validateSessionIds(stored.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(stored.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(stored.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(stored.folderPromptSessions, 'folder prompt delivery records'),
         ...(stored.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(stored.rightPaneWidth) }) };
@@ -197,6 +198,7 @@ export class MetadataStore {
       const preferences = validatePreferences(changed);
       const next = { ...changed, ...preferences,
         sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
+        namedEmptySessions: validateSessionIds(changed.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(changed.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(changed.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(changed.folderPromptSessions, 'folder prompt delivery records'),
         ...(changed.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(changed.rightPaneWidth) }) };
@@ -260,11 +262,18 @@ export class Sessions {
   private replacing = false;
   private abandoned = new Set<string>();
   private hasCompletedDiscovery = false;
+  private discoveryState: SessionDiscoveryStatus = 'loading';
+  private statusListeners = new Set<(status: SessionDiscoveryStatus) => void>();
+  private retry?: ReturnType<typeof setTimeout>;
+  private failures = 0;
+  private readonly lifetime = new AbortController();
+  private readonly discoveryTimeoutMs: number;
   private listeners = new Set<(items: SessionItem[]) => void>();
 
-  constructor(cwd: string, metadata: MetadataStore, codex?: CodexRpc, homeDirectory = homedir()) {
+  constructor(cwd: string, metadata: MetadataStore, codex?: CodexRpc, homeDirectory = homedir(), discoveryTimeoutMs = 8_000) {
     this.cwd = cwd;
     this.homeDirectory = homeDirectory;
+    this.discoveryTimeoutMs = discoveryTimeoutMs;
     this.metadata = metadata;
     this.codex = codex;
   }
@@ -302,6 +311,17 @@ export class Sessions {
     if (path === null || archived.has(path ?? item.path) || this.abandoned.has(item.id)) return;
     return path === undefined ? item : { ...item, path, parentSessionPath: undefined };
   }
+  renameCached(item: SessionItem, name: string) {
+    const metadata = this.metadata.get();
+    if (this.versions(item.path, metadata).at(-1) !== item.id ||
+        metadata.archivedSessions?.includes(item.path) || this.abandoned.has(item.id)) return;
+    const cached = this.items.find(session => session.path === item.path);
+    const renamed = { ...(cached?.id === item.id ? cached : item), name };
+    this.invalidate();
+    this.publish(cached
+      ? this.items.map(session => session.path === item.path ? renamed : session)
+      : [renamed, ...this.items]);
+  }
   forget(path: string) {
     this.invalidate();
     this.known.delete(path);
@@ -313,7 +333,33 @@ export class Sessions {
     listener(this.cached());
     return () => this.listeners.delete(listener);
   }
-  discoverInBackground(): void { void this.list().catch(() => { /* Later browser/API request retries. */ }); }
+  status(): SessionDiscoveryStatus { return this.discoveryState; }
+  watchStatus(listener: (status: SessionDiscoveryStatus) => void) {
+    this.statusListeners.add(listener);
+    listener(this.status());
+    return () => this.statusListeners.delete(listener);
+  }
+  close() {
+    clearTimeout(this.retry);
+    this.lifetime.abort();
+  }
+  private setStatus(status: SessionDiscoveryStatus) {
+    if (this.discoveryState === status || this.lifetime.signal.aborted) return;
+    this.discoveryState = status;
+    for (const listener of this.statusListeners) listener(status);
+  }
+  discoverInBackground(): void {
+    if (!this.retry && !this.lifetime.signal.aborted) void this.list().catch(() => {});
+  }
+  private retryDiscovery() {
+    if (this.retry || this.lifetime.signal.aborted) return;
+    const delay = Math.min(30_000, 1000 * 2 ** Math.min(this.failures - 1, 5));
+    this.retry = setTimeout(() => { this.retry = undefined; this.discoverInBackground(); }, delay);
+    this.retry.unref();
+  }
+  private lookup<T>(method: string, params: unknown) {
+    return boundedCodexRequest<T>(this.client(), method, params, this.discoveryTimeoutMs, this.lifetime.signal);
+  }
   private publish(items: SessionItem[], complete = false) {
     this.items = items;
     if (complete) { this.known = new Map(items.map(item => [item.path, item])); this.hasCompletedDiscovery = true; }
@@ -322,22 +368,56 @@ export class Sessions {
   }
 
   list(): Promise<SessionItem[]> {
-    if (this.replacing) return Promise.resolve(this.cached());
-    return this.listing ??= this.discoverLatest().finally(() => { this.listing = undefined; });
+    if (this.replacing || this.lifetime.signal.aborted) return Promise.resolve(this.cached());
+    if (this.listing) return this.listing;
+    clearTimeout(this.retry);
+    this.retry = undefined;
+    return this.listing = this.discoverLatest().catch(error => {
+      this.failures++;
+      this.setStatus('unavailable');
+      this.retryDiscovery();
+      throw error;
+    }).finally(() => { this.listing = undefined; });
   }
   private async discoverLatest(): Promise<SessionItem[]> {
-    let version: number, items: SessionItem[];
+    let version: number, items: SessionItem[], indexOnly: boolean;
+    // If the rollout scan failed, try Codex's native index on the next attempt.
+    // Alternate so an older server without indexed listing can still recover.
+    const indexed = this.failures % 2 === 1;
     do {
       version = this.discoveryVersion;
+      indexOnly = indexed;
       items = await this.discover(value => {
-        if (!this.replacing && version === this.discoveryVersion && !this.hasCompletedDiscovery) this.publish(value);
-      });
-      if (this.replacing) return this.cached();
+        if (!this.replacing && version === this.discoveryVersion && !this.hasCompletedDiscovery && value.length) {
+          const known = new Map(this.items.map(item => [item.path, item]));
+          for (const item of value) known.set(item.path, item);
+          this.publish([...known.values()]);
+        }
+      }, indexed);
+      // A cold scan can report no rows while the Codex index is already
+      // populated. Check both paths before accepting an unexpected empty list.
+      if (!indexed && !items.length && (this.items.length || this.metadata.get().lastSession) &&
+          !this.replacing && !this.lifetime.signal.aborted) {
+        const fromIndex = await this.discover(() => {}, true);
+        if (fromIndex.length) { items = fromIndex; indexOnly = true; }
+      }
+      if (this.replacing || this.lifetime.signal.aborted) return this.cached();
     } while (version !== this.discoveryVersion);
+    // An empty fallback index is not proof that previously listed chats vanished.
+    if (indexed && !items.length) throw new Error('Codex returned no indexed sessions.');
+    if (indexOnly) {
+      // The faster index may not know about every rollout yet. Only a normal,
+      // complete scan can remove old entries from the last good list.
+      const merged = new Map(this.items.map(item => [item.path, item]));
+      for (const item of items) merged.set(item.path, item);
+      items = [...merged.values()].sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified));
+    }
     this.publish(items, true);
+    this.failures = 0;
+    this.setStatus('ready');
     return items;
   }
-  private async discover(onPage: (items: SessionItem[]) => void): Promise<SessionItem[]> {
+  private async discover(onPage: (items: SessionItem[]) => void, indexed: boolean): Promise<SessionItem[]> {
     const unique = new Map<string, SessionItem>();
     const metadata = this.metadata.get();
     const keys = this.revisionKeys(metadata.sessionVersions ?? {});
@@ -352,8 +432,11 @@ export class Sessions {
     let cursor: string | null | undefined;
     let pages = 0;
     do {
-      const response = await this.client().request<ThreadListResponse>('thread/list', { limit: 100, cursor: cursor ?? null, sortDirection: 'desc' });
-      for (const raw of response.data ?? []) {
+      const response = await this.lookup<ThreadListResponse>('thread/list', {
+        limit: 100, cursor: cursor ?? null, sortDirection: 'desc', modelProviders: [], ...(indexed ? { useStateDbOnly: true } : {}),
+      });
+      if (!Array.isArray(response?.data)) throw new Error('Codex returned an invalid session list.');
+      for (const raw of response.data) {
         const native = sessionFromThread(raw);
         if (native && Object.hasOwn(metadata.sessionVersions ?? {}, native.id)) originals.set(native.id, native.created);
         const item = native && this.project(native, keys, archived);
@@ -363,6 +446,19 @@ export class Sessions {
       cursor = response.nextCursor;
       if (++pages > 10_000) throw new Error('Codex returned too many conversation pages.');
     } while (cursor);
+
+    // Codex persists the name for a thread with no turns, and lets us read it
+    // by ID, but omits it from the ordinary list until its first turn.
+    const missing = (metadata.namedEmptySessions ?? []).filter(path => !unique.has(path) && !archived.has(path));
+    for (let i = 0; i < missing.length; i += 8) {
+      await Promise.all(missing.slice(i, i + 8).map(async path => {
+        const id = this.versions(path, metadata).at(-1)!;
+        const response = await this.lookup<{ thread?: unknown }>('thread/read', { threadId: id, includeTurns: false }).catch(() => undefined);
+        const native = sessionFromThread(response?.thread);
+        const item = native && this.project(native, keys, archived);
+        if (item?.path === path && item.id === id && item.name && !item.firstMessage) unique.set(path, item);
+      }));
+    }
     return sorted();
   }
 
@@ -377,11 +473,11 @@ export class Sessions {
       const projected = this.project(item, keys, archived);
       if (projected?.path === path) return projected;
     }
-    item = (await this.list()).find(value => value.path === path && value.id === target);
+    item = (await this.list().catch(() => this.cached())).find(value => value.path === path && value.id === target);
     if (item) return item;
     // A thread can be created by another connected Codex client between scans.
     // Resolve by opaque thread id only; no arbitrary local paths are accepted.
-    const response = await this.client().request<{ thread?: unknown }>('thread/read', { threadId: target, includeTurns: false }).catch(() => undefined);
+    const response = await this.lookup<{ thread?: unknown }>('thread/read', { threadId: target, includeTurns: false }).catch(() => undefined);
     const native = sessionFromThread(response?.thread);
     const current = this.metadata.get();
     item = native && this.project(native, this.revisionKeys(current.sessionVersions ?? {}), new Set(current.archivedSessions));

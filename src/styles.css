@@ -43,6 +43,7 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .sidebar-version { color: var(--activity-text); font-size: 11px; white-space: nowrap; }
 .sidebar-header strong { font-size: 19px; letter-spacing: -.6px; font-weight: 600; }
 .sidebar nav { overflow-y: auto; flex: 1; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; padding-bottom: 12px; }
+.session-discovery-status { padding: 4px 8px 8px; color: var(--error); font-size: 12px; }
 .session-folder { margin-bottom: 12px; border-radius: 8px; min-height: 32px; }
 .session-folder.drop-target { outline: 1px dashed var(--muted); outline-offset: -1px; background: var(--hover); }
 .folder-header { display: flex; align-items: center; position: relative; }
@@ -224,7 +225,7 @@ main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; m
 .status-disclosure > .motion-expand > .motion-expand-inner > .activity-inset { padding-inline-start: 16px; }
 /* All work rows, including previews and nested disclosures, use the same
    stack. Details bodies use an inset gap after their native summary. */
-.activity-surface .activity-stack, .activity-surface.activity-stack { display: grid; gap: var(--activity-row-gap); min-width: 0; }
+.activity-surface .activity-stack, .activity-surface.activity-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--activity-row-gap); min-width: 0; }
 .activity-surface .activity-stack > *, .activity-surface.activity-stack > * { margin-block: 0; }
 .activity-surface .activity-row { min-height: var(--activity-row-height); padding-block: 0; }
 .activity-surface :is(.activity-item, .tool-cluster, .tool-activity) { margin: 0; }
@@ -336,8 +337,8 @@ summary:hover > .disclosure-chevron { opacity: 1; }
 .activity-surface .tool-block { font-size: inherit; line-height: inherit; }
 .tool-block > summary { line-height: 1.6; padding: 3px 0; }
 .tool-symbol { display: inline-flex; align-self: center; flex-shrink: 0; }
-.tool-label { flex-shrink: 0; }
-.tool-hint { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; color: var(--text); }
+.tool-label, .tool-hint, .tool-cluster-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.tool-hint { color: var(--text); }
 .command-hint { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }
 .activity-surface .tool-hint { color: inherit; }
 .tool-meta { font-size: inherit; opacity: .72; flex-shrink: 0; font-variant-numeric: tabular-nums; }
@@ -424,7 +425,7 @@ dialog textarea { resize: vertical; line-height: 1.6; }
 /* Animate state changes, not streamed tokens or history insertion. */
 .motion-expand { display: grid; grid-template-rows: minmax(0, 1fr); min-inline-size: 0; }
 .motion-expand-inner { display: flow-root; min-inline-size: 0; min-block-size: 0; }
-.activity-surface .progress-step-activity > .motion-expand > .motion-expand-inner { display: grid; gap: var(--activity-row-gap); }
+.activity-surface .progress-step-activity > .motion-expand > .motion-expand-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--activity-row-gap); }
 .motion-expand:not([data-native]), details[open] > .motion-expand {
   animation: activity-expand var(--motion-pane) var(--motion-ease);
 }

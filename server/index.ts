@@ -20,6 +20,7 @@ import { listHooks, setHookState } from './hooks.ts';
 import { searchAll, previewSearchMessage } from './search.ts';
 import { suggestDirectories } from './directory-suggestions.ts';
 import { NOTE_LIMIT } from '../note-format.ts';
+import { BackgroundFailure } from './background.ts';
 import { isTikzPicture, renderTikz, tikzSourceLimit } from './tikz.ts';
 // @ts-expect-error Shared with the unbundled JavaScript launcher.
 import { readShutdownHook, writeShutdownHook } from '../scripts/shutdown-hook.mjs';
@@ -150,6 +151,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   const agent = new Agent(sessions, codex, publish, { attachmentsDir: resolve(dataDir, 'attachments') });
   await codex.start();
   sessions.watch(items => publish('sessions', items));
+  sessions.watchStatus(status => publish('session-discovery', status));
   sessions.discoverInBackground();
   const token = supervisor?.launchToken ?? randomBytes(32).toString('hex');
   let writes = 0, draining = false, updateStopping = false;
@@ -335,7 +337,9 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         if (path === '/api/events' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
           res.write(`event: snapshot\ndata: ${JSON.stringify(agent.snapshot())}\n\n`);
-          res.write(`event: sessions\ndata: ${JSON.stringify(sessions.cached())}\n\n`);
+          const cached = sessions.cached();
+          if (cached.length || sessions.status() === 'ready') res.write(`event: sessions\ndata: ${JSON.stringify(cached)}\n\n`);
+          res.write(`event: session-discovery\ndata: ${JSON.stringify(sessions.status())}\n\n`);
           clients.add(res);
           res.write(`event: metadata\ndata: ${JSON.stringify(metadata.get())}\n\n`);
           const heartbeat = setInterval(() => {
@@ -499,6 +503,17 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
               if (res.destroyed) return;
               if (controller.signal.aborted) throw new Conflict('Auto-polish notes was stopped.');
               return json(res, 200, { text: polished });
+            } catch (error) {
+              if (res.destroyed) return;
+              if (controller.signal.aborted) throw new Conflict('Auto-polish notes was stopped.');
+              const code = error instanceof BackgroundFailure ? error.kind : 'unavailable';
+              const failures = {
+                'codex-auth': [409, 'Sign in to Codex, then retry.'],
+                'timed-out': [504, 'Note polish timed out.'],
+                'invalid-result': [502, 'The formatter returned an unusable result.'],
+                'unavailable': [503, 'Note polish is temporarily unavailable.'],
+              } as const;
+              return json(res, failures[code][0], { code, error: failures[code][1] });
             } finally { res.off('close', abort); noteRequests.delete(controller); }
           }
           case '/api/bookmarks': {
@@ -545,6 +560,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       // Browsers can leave an interrupted asset request or SSE socket open.
       // This process is shutting down; do not wait for the browser to close it.
       server.closeAllConnections();
+      sessions.close();
       await agent.stop();
       await codex.close();
       await metadata.flush();

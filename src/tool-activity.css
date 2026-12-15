@@ -1,5 +1,8 @@
 /* The transcript keeps tool summaries quiet; the expanded panel carries the output. */
 .tool-block.codex-tool-row > summary { gap: 6px; }
+/* Leave room for a completed call’s duration even on a long live preview. */
+.live-action.live-tool > span.tool-hint { flex-shrink: 1; }
+[data-tool-duration] { white-space: nowrap; }
 .codex-tool-row .tool-hint.command-hint { font: inherit; }
 .tool-body.codex-shell-card,
 .tool-body.codex-generic-tool-card {
@@ -17,6 +20,8 @@
   font-size: 12px;
 }
 .codex-tool-heading { margin-bottom: 8px; font-weight: 600; }
+.codex-tool-heading > span { min-width: 0; overflow-wrap: anywhere; }
+.codex-tool-heading > svg { flex-shrink: 0; }
 .codex-shell-command,
 .codex-shell-output-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
 .codex-shell-command {

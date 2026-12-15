@@ -33,6 +33,7 @@ export class FakeCodex implements CodexRpc {
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
   mcpServerStatuses: unknown[] = [];
+  omitEmptyThreadsFromList = false;
   readonly backgroundRequests: Array<{ method: string; params: unknown }> = [];
   readonly outputGuideInjections: Array<{ threadId: string; items: unknown[] }> = [];
   readonly progressInjections: string[] = [];
@@ -175,7 +176,7 @@ export class FakeCodex implements CodexRpc {
       case 'thread/list': {
         const cwd = params.cwd;
         const filter = Array.isArray(cwd) ? new Set(cwd.filter((value): value is string => typeof value === 'string')) : typeof cwd === 'string' ? new Set([cwd]) : undefined;
-        const data = [...this.threads.values()].filter(thread => !!thread.archived === (params.archived === true) && (!filter || filter.has(thread.cwd))).sort((a, b) => b.recencyAt - a.recencyAt).map(thread => this.publicThread(thread));
+        const data = [...this.threads.values()].filter(thread => !!thread.archived === (params.archived === true) && (!filter || filter.has(thread.cwd)) && (!this.omitEmptyThreadsFromList || thread.turns.length > 0)).sort((a, b) => b.recencyAt - a.recencyAt).map(thread => this.publicThread(thread));
         return { data, nextCursor: null, backwardsCursor: null } as T;
       }
       case 'skills/list': return { data: [{ cwd: (params.cwds as string[])[0], skills: [
@@ -405,6 +406,13 @@ export class FakeCodex implements CodexRpc {
       this.emitAgent(thread, turn, '');
       this.held.set(thread.id, { thread, turn });
       if (this.releaseRequested.delete(thread.id)) this.release();
+      return;
+    }
+    if (prompt === 'long-tool-activity') {
+      const command = 'printf %s ' + 'x'.repeat(1800) + '-command-end';
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [{ type: 'unknown' }], aggregatedOutput: 'Fixture output', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'mcpToolCall', server: 'server' + 'x'.repeat(420), tool: 'operation' + 'y'.repeat(900) + '-tool-end', arguments: { content: 'z'.repeat(1000) }, result: { content: [{ type: 'text', text: 'Fixture MCP output' }] }, error: null });
+      this.held.set(thread.id, { thread, turn });
       return;
     }
     if (prompt === 'codex-tool-activity' || prompt === 'codex-tool-activity-live') {

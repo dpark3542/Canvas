@@ -26,9 +26,9 @@ test('only a long run shows one progress checklist, with finished work collapsed
     await expect(checklist).toHaveCSS('animation-name', 'surface-reveal');
     expect(fixture.codex.progressInjections).toHaveLength(1);
     expect(fixture.requests.filter(({ method }) => method === 'turn/start')).toHaveLength(2);
-    await expect(live.getByRole('button', { name: 'Working…', exact: true })).toBeVisible();
+    await expect(live.getByRole('button', { name: /^Working for .+…$/ })).toBeVisible();
     await expect(checklist.locator('[data-step-status="inProgress"] .live-work-preview')).toHaveText('Checking the sidebar.');
-    await expect(checklist.getByRole('listitem')).toHaveCount(4);
+    await expect(checklist.getByRole('listitem')).toHaveCount(2);
     await expect(checklist.locator('[data-step-status="inProgress"]')).toContainText('Review the diff');
     fixture.codex.addProgressCommand('git diff --check');
     await expect(checklist.locator('[data-step-status="inProgress"] .live-work-preview')).toContainText('git diff --check');
@@ -44,14 +44,14 @@ test('only a long run shows one progress checklist, with finished work collapsed
     await expect(checklist.locator('[data-step-status="inProgress"]')).toContainText('Run browser tests');
     await expect(checklist.locator('[data-step-status="inProgress"] .live-work-preview')).toContainText('npm test');
     expect(await checklist.getByRole('listitem').evaluateAll(rows => rows.map(row => row.getAttribute('data-step-status'))))
-      .toEqual(['completed', 'completed', 'completed', 'inProgress', 'pending']);
-    await expect(checklist.locator('[data-step-status="completed"] .status-badge.indicator-read')).toHaveCount(3);
+      .toEqual(['completed', 'completed', 'inProgress', 'pending']);
+    await expect(checklist.locator('[data-step-status="completed"] .status-badge.indicator-read')).toHaveCount(2);
     await expect(checklist.locator('[data-step-status="inProgress"] .status-badge.indicator-working')).toHaveCount(1);
     await expect(checklist.locator('[data-step-status="pending"] .status-badge.indicator-open')).toHaveCount(1);
     await expect(checklist.locator('.progress-step-duration')).toHaveCount(2);
     await expect(checklist).toHaveCount(1);
     if (process.env.CANVAS_TEST_PROGRESS_COLLAPSED_SCREENSHOT) await live.screenshot({ path: process.env.CANVAS_TEST_PROGRESS_COLLAPSED_SCREENSHOT });
-    const disclosure = live.getByRole('button', { name: 'Working…', exact: true });
+    const disclosure = live.getByRole('button', { name: /^Working for .+…$/ });
     await disclosure.click();
     await expect(checklist.getByRole('listitem').filter({ hasText: 'Review the diff' }).locator('.progress-step-activity')).toContainText('git diff --check');
     await expect(checklist.locator('[data-step-status="inProgress"] .progress-step-activity')).toContainText('npm test');
@@ -67,8 +67,74 @@ test('only a long run shows one progress checklist, with finished work collapsed
     await expect(live).toHaveCount(0);
     await expect(checklist).toHaveCount(0);
     await page.getByRole('button', { name: /^Worked/ }).last().click();
-    await expect(checklist.getByRole('listitem')).toHaveCount(5);
+    await expect(page.getByRole('button', { name: /^Worked for / }).last()).toBeVisible();
+    await expect(checklist.getByRole('listitem')).toHaveCount(4);
     await expect(checklist.getByText('Not completed:', { exact: true })).toHaveCount(2);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('one checkmark owns each simultaneous completion, without dropping or duplicating tool calls', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('long-progress-checklist');
+    await prompt.press('Enter');
+    const working = page.locator('.work-log[data-work-state="working"]');
+    const checklist = page.getByRole('list', { name: 'Progress checklist' });
+    await expect(checklist.getByText('Review the diff')).toBeVisible();
+    fixture.codex.updateProgress([
+      { step: 'Gather evidence', status: 'pending' },
+      { step: 'Write tests', status: 'pending' },
+      { step: 'Verify output', status: 'pending' },
+    ]);
+    await expect(checklist.getByText('Gather evidence')).toBeVisible();
+    fixture.codex.addProgressCommand('inspect-batch');
+    await expect(working.locator('.live-work-preview')).toContainText('inspect-batch');
+    fixture.codex.addProgressCommand('exercise-batch');
+    await expect(working.locator('.live-work-preview')).toContainText('exercise-batch');
+    fixture.codex.updateProgress([
+      { step: 'Gather evidence', status: 'completed' },
+      { step: 'Write tests', status: 'completed' },
+      { step: 'Verify output', status: 'inProgress' },
+    ]);
+    const batch = checklist.getByRole('listitem').filter({ hasText: 'Gather evidence; Write tests' });
+    await expect(batch.locator('.indicator-read')).toHaveCount(1);
+    fixture.codex.addProgressCommand('verify-single');
+    await expect(working.locator('.live-work-preview')).toContainText('verify-single');
+    await working.getByTitle('Show activity').click();
+
+    const verify = async () => {
+      await expect(batch.locator('.tool-block')).toHaveCount(2);
+      await expect(batch.locator('.tool-block > summary').nth(0)).toContainText('inspect-batch');
+      await expect(batch.locator('.tool-block > summary').nth(1)).toContainText('exercise-batch');
+      const single = checklist.getByRole('listitem').filter({ hasText: 'Verify output' });
+      await expect(single.locator('.tool-block')).toHaveCount(1);
+      await expect(single.locator('.tool-block > summary')).toContainText('verify-single');
+      const log = page.locator('.work-log').filter({ has: checklist });
+      const unmatched = log.getByRole('group', { name: 'Unassigned activity' });
+      await expect(unmatched.locator('.tool-block')).toHaveCount(2);
+      await expect(unmatched).toContainText('check sidebar');
+      await expect(unmatched).toContainText('check browser');
+      const ids = await log.locator('.tool-block[data-tool-id]').evaluateAll(rows => rows.map(row => row.getAttribute('data-tool-id')));
+      expect(ids).toHaveLength(5);
+      expect(new Set(ids).size).toBe(ids.length);
+    };
+    await verify();
+    fixture.codex.updateProgress([
+      { step: 'Gather evidence', status: 'completed' },
+      { step: 'Write tests', status: 'completed' },
+      { step: 'Verify output', status: 'completed' },
+    ]);
+    fixture.releaseThoughts();
+    await expect(working).toHaveCount(0);
+    if (!(await checklist.isVisible())) await page.getByRole('button', { name: /^Worked/ }).last().click();
+    await expect(checklist.locator('.indicator-read')).toHaveCount(2);
+    await verify();
   } finally {
     await app.close();
     await fixture.close();

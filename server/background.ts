@@ -1,12 +1,41 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { CodexRpc } from './codex.ts';
+import type { NotePolishFailure } from '../note-format.ts';
+import { boundedCodexRequest, CodexRpcError, type CodexRpc } from './codex.ts';
+
+type BackgroundFailureCode = Exclude<NotePolishFailure, 'canvas-auth'>;
+export class BackgroundFailure extends Error {
+  readonly kind: BackgroundFailureCode;
+  constructor(kind: BackgroundFailureCode, message: string) { super(message); this.kind = kind; }
+}
+function needsCodexLogin(value: unknown) {
+  const fields = object(value);
+  const data = object(fields.data);
+  const info = fields.codexErrorInfo ?? data.codexErrorInfo;
+  const status = (record: Record<string, unknown>) =>
+    record.httpStatusCode === 401 || record.statusCode === 401 || record.status === 401;
+  const reportedStatus = Object.values(object(info)).some(detail => status(object(detail)));
+  if (info === 'unauthorized' || status(fields) || status(data) || reportedStatus ||
+      (value instanceof CodexRpcError && value.code === 401)) return true;
+  // Some app-server versions return authentication errors only in text.
+  return typeof fields.message === 'string' &&
+    /^(?:not logged in|not authenticated|authentication required)\b|\b(?:run|please use) [`'"]?codex login\b/i.test(fields.message);
+}
+function processingFailure(value: unknown, fallback: string) {
+  if (value instanceof CodexRpcError && value.code === -32001) {
+    return new BackgroundFailure('timed-out', 'Canvas background work timed out.');
+  }
+  return needsCodexLogin(value)
+    ? new BackgroundFailure('codex-auth', 'Codex sign-in is required.')
+    : new BackgroundFailure('unavailable', fallback);
+}
 
 const effortOrder = ['none', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const maxText = 64 * 1024;
 const jobLimit = 4;
 const deadlineMs = 30_000;
+const readTimeoutMs = 8_000;
 const modelTtlMs = 60_000;
 function object(value: unknown): Record<string, unknown> {
   return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
@@ -65,7 +94,7 @@ export class CanvasBackground {
 
   private selectModel() {
     if (this.model && this.model.expires > Date.now()) return Promise.resolve(this.model.selection);
-    this.selecting ??= this.codex.request('model/list', { includeHidden: false, limit: 100 }).then(value => {
+    this.selecting ??= boundedCodexRequest(this.codex, 'model/list', { includeHidden: false, limit: 100 }, readTimeoutMs).then(value => {
       const catalog = object(value);
       const selection = backgroundModel(Array.isArray(catalog.data) ? catalog.data : Array.isArray(catalog.models) ? catalog.models : []);
       this.model = { selection, expires: Date.now() + modelTtlMs };
@@ -80,7 +109,7 @@ export class CanvasBackground {
   }
 
   async run(prompt: string, schema: object, signal?: AbortSignal): Promise<unknown> {
-    if (this.closed || signal?.aborted || this.active.size >= jobLimit) throw new Error('Canvas background work is unavailable.');
+    if (this.closed || signal?.aborted || this.active.size >= jobLimit) throw new BackgroundFailure('unavailable', 'Canvas background work is unavailable.');
     if (typeof prompt !== 'string' || !prompt.trim() || Buffer.byteLength(prompt) > maxText) throw new Error('Canvas background input is too long or empty.');
     let threadId: string | undefined, turnId: string | undefined, cwd: string | undefined;
     let cancelled = false, finished = false;
@@ -89,7 +118,8 @@ export class CanvasBackground {
     const output = new Promise<unknown>((resolve, reject) => { complete = resolve; fail = reject; });
     // The result listener may settle before turn/start's RPC response.
     void output.catch(() => {});
-    const cancel = () => { cancelled = true; fail(new Error('Canvas background work was cancelled.')); };
+    const stop = (error: BackgroundFailure) => { cancelled = true; fail(error); };
+    const cancel = () => stop(new BackgroundFailure('unavailable', 'Canvas background work was cancelled.'));
     const job = { cancel };
     this.active.add(job);
     signal?.addEventListener('abort', cancel, { once: true });
@@ -100,14 +130,14 @@ export class CanvasBackground {
       if (finished || cancelled) return;
       finished = true;
       if (turn.status !== 'completed') {
-        fail(new Error('The Canvas background model did not finish.'));
+        fail(processingFailure(turn.error, 'The Canvas background model did not finish.'));
         return;
       }
       const items = Array.isArray(turn.items) ? turn.items.map(object) : [];
       const final = items.filter(item => item.type === 'agentMessage' && typeof item.text === 'string').at(-1)?.text
         ?? [...messages.values()].filter(item => item.turnId === turnId).at(-1)?.text;
-      if (typeof final !== 'string' || Buffer.byteLength(final) > maxText) { fail(new Error('The Canvas background model returned no usable result.')); return; }
-      try { complete(JSON.parse(final)); } catch { fail(new Error('The Canvas background model returned invalid JSON.')); }
+      if (typeof final !== 'string' || Buffer.byteLength(final) > maxText) { fail(new BackgroundFailure('invalid-result', 'The Canvas background model returned no usable result.')); return; }
+      try { complete(JSON.parse(final)); } catch { fail(new BackgroundFailure('invalid-result', 'The Canvas background model returned invalid JSON.')); }
     }
     const offNotification = this.codex.onNotification(({ method, params }) => {
       if (!threadId || params.threadId !== threadId || finished || cancelled) return;
@@ -124,7 +154,7 @@ export class CanvasBackground {
       }
     });
     const offDisconnect = this.codex.onDisconnect(() => { this.model = undefined; cancel(); });
-    const timer = setTimeout(cancel, deadlineMs);
+    const timer = setTimeout(() => stop(new BackgroundFailure('timed-out', 'Canvas background work timed out.')), deadlineMs);
     timer.unref();
     const command = async () => {
       const selection = await this.selectModel();
@@ -134,7 +164,7 @@ export class CanvasBackground {
       // Scope background work away from the conversation's workspace, plugins,
       // MCP servers and prompt hooks. In particular, a Notes paste must never
       // reach a user-installed prompt interceptor via this worker.
-      const preferences = object(object(await this.codex.request('config/read', { cwd, includeLayers: false })).config);
+      const preferences = object(object(await boundedCodexRequest(this.codex, 'config/read', { cwd, includeLayers: false }, readTimeoutMs)).config);
       if (cancelled) return;
       const disabled = (key: string) => Object.fromEntries(Object.keys(object(preferences[key])).map(name => [name, { enabled: false }]));
       const started = object(await this.codex.request('thread/start', {
@@ -171,8 +201,8 @@ export class CanvasBackground {
       }
       if (cwd) await rm(cwd, { recursive: true, force: true }).catch(() => {});
     };
-    const producer = command().catch(() => {
-      fail(new Error('Canvas background processing could not start.'));
+    const producer = command().catch(error => {
+      fail(processingFailure(error, 'Canvas background processing could not start.'));
     });
     try { return await output; }
     finally {

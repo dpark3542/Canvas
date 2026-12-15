@@ -107,7 +107,7 @@ test('a late polish preserves notes submitted in another tab or chat', async ({ 
       await second.getByRole('button', { name: 'Open conversation details' }).click();
       await note(second).fill('later note');
       await submit(second);
-      await expect(second.getByText('Couldn’t polish your note.', { exact: true })).toBeVisible();
+      await expect(second.getByText('Note polish is temporarily unavailable.', { exact: true })).toBeVisible();
       await expect(saved(page).getByRole('listitem').nth(1)).toContainText('later note');
       releases.get('earlier note')?.();
       await expect(saved(second).getByRole('listitem').first()).toContainText('Earlier note.');
@@ -176,5 +176,76 @@ test('reopens previously polished wrapper text without rewriting manually entere
     await expect(saved(page).locator('.private-note-text li')).toHaveText(['First.', 'Second.']);
     await expect(saved(page).locator('.private-note-text').nth(1)).toHaveText('my other note');
     await expect(saved(page).locator('.private-note-text').nth(2)).toContainText('{"notes":"Example payload"}');
+  });
+});
+
+test('shows specific failures and retries the same saved note only on request', async ({ page }) => {
+  await withNotes(page, async (app, _fixture, first) => {
+    const cases = [
+      [401, { error: 'Private browser auth detail' }, 'Open the current Canvas launch URL, then retry.'],
+      [409, { code: 'codex-auth', error: 'Private Codex auth detail' }, 'Sign in to Codex on the Canvas host, then retry.'],
+      [504, { code: 'timed-out' }, 'Note polish timed out.'],
+      [502, { code: 'invalid-result' }, 'The formatter returned an unusable result.'],
+    ] as const;
+    const requests: string[] = [];
+    await page.route('**/api/notes/polish', async route => {
+      const { text } = route.request().postDataJSON();
+      const failure = cases[requests.length];
+      requests.push(text);
+      await route.fulfill(failure ? { status: failure[0], json: failure[1] } : { json: { text: 'Saved original wording.' } });
+    });
+    await setPolish(page, true);
+    await expect.poll(() => app.metadata.get().notePolishEnabled).toBe(true);
+    await note(page).fill('saved original wording');
+    await submit(page);
+    const retry = () => saved(page).getByRole('button', { name: 'Retry polish' });
+    await expect(saved(page).getByText(cases[0][2], { exact: true })).toBeVisible();
+    await page.reload();
+    await page.getByRole('button', { name: 'Open conversation details' }).click();
+    await expect(retry()).toBeVisible();
+    expect(requests).toHaveLength(1); // Reload never silently retries.
+    for (const [i, [, , label]] of cases.entries()) {
+      await expect(saved(page).getByText(label, { exact: true })).toBeVisible();
+      await expect(saved(page).getByRole('listitem')).toHaveCount(1);
+      await expect(saved(page).locator('.private-note-text')).toHaveText('saved original wording');
+      await expect(saved(page)).not.toContainText('Private');
+      expect(requests).toHaveLength(i + 1);
+      await retry().click();
+    }
+    await expect(saved(page).locator('.private-note-text')).toHaveText('Saved original wording.');
+    await expect(undo(page)).toBeVisible();
+    await expect(retry()).toHaveCount(0);
+    expect(requests).toEqual(Array(cases.length + 1).fill('saved original wording'));
+    const stored = await page.evaluate(id => JSON.parse(localStorage.getItem('canvas.notes.list.' + id) ?? '[]'), first);
+    expect(stored).toHaveLength(1);
+    expect(stored[0]).not.toHaveProperty('polishFailure');
+  });
+});
+
+test('retry does not overwrite a manually edited note', async ({ page }) => {
+  await withNotes(page, async (app, _fixture, first) => {
+    let release: (() => void) | undefined;
+    let attempts = 0;
+    await page.route('**/api/notes/polish', async route => {
+      if (++attempts === 1) return route.fulfill({ status: 503, json: { code: 'unavailable' } });
+      await new Promise<void>(resolve => { release = resolve; });
+      await route.fulfill({ json: { text: 'Stale retry result.' } }).catch(() => {});
+    });
+    await setPolish(page, true);
+    await expect.poll(() => app.metadata.get().notePolishEnabled).toBe(true);
+    await note(page).fill('initial note');
+    await submit(page);
+    await saved(page).getByRole('button', { name: 'Retry polish' }).click();
+    await expect.poll(() => Boolean(release)).toBe(true);
+    try {
+      await saved(page).getByRole('button', { name: 'Edit note', exact: true }).click();
+      await saved(page).getByRole('textbox', { name: 'Edit note' }).fill('manual replacement');
+      await saved(page).getByRole('button', { name: 'Save', exact: true }).click();
+      await expect(saved(page).locator('.private-note-text')).toHaveText('manual replacement');
+      await expect(saved(page).getByRole('button', { name: 'Retry polish' })).toHaveCount(0);
+    } finally { release?.(); }
+    const stored = await page.evaluate(id => JSON.parse(localStorage.getItem('canvas.notes.list.' + id) ?? '[]'), first);
+    expect(stored[0]).toMatchObject({ text: 'manual replacement' });
+    expect(stored[0]).not.toHaveProperty('polishFailure');
   });
 });
