@@ -557,3 +557,6 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 .jsxgraph-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .jsxgraph-actions button { padding: 4px 10px; border: 1px solid var(--border); border-radius: 7px; color: var(--text); }
 .jsxgraph-actions button:disabled { opacity: 0.45; }
+
+.markdown-render-error > details { margin-bottom: 8px; font-size: 13px; }
+.markdown-render-source { white-space: pre-wrap; overflow-wrap: anywhere; }
