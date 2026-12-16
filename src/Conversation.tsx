@@ -8,7 +8,7 @@ import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
-import { ActivityStack, Disclosure, MotionExpand, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolStatusSymbol } from './ToolActivity.tsx';
+import { ActivityStack, Disclosure, MotionExpand, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, shellCommandLabel, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
@@ -292,6 +292,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
   return <div ref={root} data-bookmark-source={bookmark?.source}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} mermaid={diagrams ? mermaidOptions : undefined} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></div>;
 });
 export type RewriteRequest = { position: number; text: string };
+export type AnnotationEdit = { position: number; index: number };
 const noAnnotations: Annotation[] = [];
 const noBookmarks: Bookmark[] = [];
 const noEntries: AssistantEntry[] = [];
@@ -388,7 +389,7 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
     const state = toolState(execution, busy);
     const presentation = toolPresentation(execution?.toolName ?? block.name, toolArguments(block.arguments, execution), state);
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
-      <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationFor({ ...block, id }, tools)} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={presentation.hint} working={presentation.working} />
+      <ToolIcon kind={presentation.icon} server={integrationFor({ ...block, id }, tools)} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={presentation.hint} working={presentation.working} />
         : <><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
           {presentation.hint && <span className="tool-hint" title={presentation.hint}>{presentation.hint}</span>}</>}
       <ToolCallDuration execution={execution} state={state} />
@@ -445,12 +446,12 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
   const activityRows = (rows: ActivityStep[]) => groupActivity(rows, messages, tools).map(cluster => {
-      if (!cluster.integration && cluster.family !== 'exploration') return row(cluster.steps[0]);
+      if (cluster.calls.length < 2) return row(cluster.steps[0]);
       const exploration = cluster.family === 'exploration' ? explorationSummary(cluster.calls, tools, live) : undefined;
       const working = cluster.calls.some(call => ['running', 'pending'].includes(toolState(tools[call.id], live)));
       const failed = cluster.calls.filter(call => toolState(tools[call.id], live) === 'error').length;
       const label = cluster.integration ? `${working ? 'Using' : 'Used'} ${integrationLabel(cluster.integration)}` : exploration!.label;
-      const hint = cluster.integration ? `${cluster.calls.length} action${cluster.calls.length === 1 ? '' : 's'}` : undefined;
+      const hint = cluster.integration ? `${cluster.calls.length} actions` : undefined;
       return <Disclosure key={cluster.steps[0].key} className="activity-group tool-cluster" summaryClassName="activity-row" keepMounted autoOpen={cluster.steps.some(step => pins.has(step.key))}
         summary={<>{cluster.integration ? <McpServerIcon server={cluster.integration} size={15} /> : <Icon name="search" size={15} />}<span className="tool-cluster-label">{label}</span>{hint && <span className="activity-count" title={hint}>{hint}</span>}{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
         {() => <ActivityStack className="activity-children" inset>{cluster.steps.map(row)}</ActivityStack>}
@@ -519,10 +520,10 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation }: {
+const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
   sessionId?: string; cwd: string; vscodeSSHHost?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
   busy: boolean; now: number; canRewrite: boolean; bookmark?: BookmarkControl;
-  onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void;
+  onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit) => void;
 }) {
   const key = messageKey(message, position);
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Codex' : message.role;
@@ -544,6 +545,8 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
           <span className="sent-annotation-quote"><Icon name="comment" size={14} /><span><AnnotationMath text={note.quote} /></span></span>
           <span><AnnotationMath text={note.comment} /></span>
         </button>
+        {onEditAnnotation && <button type="button" className="sent-annotation-edit" aria-label={`Edit annotation ${index + 1}`} title="Edit annotation" disabled={!canRewrite}
+          onClick={() => onEditAnnotation(note, { position, index })}><Icon name="edit" size={15} /></button>}
       </li>)}
     </ul>}
     {message.role === 'assistant' ? <>
@@ -558,9 +561,9 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
       : message.role === 'branchSummary' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|summary`}><Disclosure className="activity-group status-disclosure" summaryClassName="activity-row" summary={<><span>Branch summary</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><Markdown text={message.summary} bookmark={bookmarkFor('summary')} /></ActivityStack>}</Disclosure></ActivityStack>
       : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
-    {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
+    {message.role === 'user' && (!sentNotes?.length || messageText(message).trim() || (Array.isArray(message.content) && message.content.some(block => block.type === 'image'))) && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
   </article>;
-}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
+}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark && previous.onEditAnnotation === next.onEditAnnotation);
 
 function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?: string; onDequeue: () => void }) {
   return <button type="button" className="message user queued-message" aria-label="Restore pending follow-up message" title={disabled ?? 'Return this follow-up to the composer'} disabled={!!disabled} onClick={onDequeue}>
@@ -568,10 +571,10 @@ function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?:
   </button>;
 }
 
-export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, mcpIconOverrides, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
+export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, mcpIconOverrides, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, onSaveAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
   transcript: Transcript; sessionId?: string; followSent?: number; cwd: string; vscodeSSHHost?: string; mcpIconOverrides?: Record<string, string>; history: HistoryPosition; onLoadEarlier: (before: string, signal: AbortSignal) => Promise<HistoryPage>;
   searchFocus?: string; onSearchFocusDone?: (found: boolean) => void;
-  annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
+  annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void; onSaveAnnotation?: (edit: AnnotationEdit, comment: string) => Promise<unknown>;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
   canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: (sent?: boolean) => void; onDequeue: (submissionId: string) => void; dequeueDisabled?: string;
 }) {
@@ -597,7 +600,8 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(new Set<string>());
   const [pins, setPins] = useState(new Set<string>());
-  const [sentJump, setSentJump] = useState<{ note: PromptAnnotation }>();
+  const [sentJump, setSentJump] = useState<{ note: PromptAnnotation; edit?: AnnotationEdit }>();
+  const editAnnotation = useCallback((note: PromptAnnotation, edit: AnnotationEdit) => setSentJump({ note, edit }), []);
   const jumpAnnotation = useCallback((note: PromptAnnotation) => setSentJump({ note }), []);
   const [now, setNow] = useState(() => Date.now());
   const before = pages.length ? pages[0].before : history.before;
@@ -881,12 +885,12 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         if (message.role === 'compactionSummary' && visible[index - 1]?.role === 'compactionSummary') return null;
         const turn = plan.byMessage.get(index)!;
         const isCurrent = turn === current;
-        return <MessageView key={messageKey(message, offset + index)} sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} />;
+        return <MessageView key={messageKey(message, offset + index)} sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} />;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
       {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
-    <Annotations root={scroller} annotations={annotations} focus={annotationFocus} sentJump={sentJump} historyStatus={`${before}:${loading}:${error}`} onPrepareSent={prepareSent} onAdd={onAddAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
+    <Annotations root={scroller} annotations={annotations} focus={annotationFocus} sentJump={sentJump} historyStatus={`${before}:${loading}:${error}`} onPrepareSent={prepareSent} onAdd={onAddAnnotation} onSave={onSaveAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
   </div></McpIconScope>;
 }

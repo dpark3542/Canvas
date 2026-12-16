@@ -1615,17 +1615,27 @@ export class Agent {
     }
   }
 
-  async rewrite(sessionId: string, revision: string, position: number, replacement: string) {
+  async rewrite(sessionId: string, revision: string, position: number, edit: string | { index: number; comment: string }) {
     const run = this.active;
     if (this.changing || run?.view.transcript.busy || (run && (this.submitting.has(run) || run.activeTurns.size))) throw new Conflict('Finish or interrupt the current response before editing a message.');
     if (!run || run.key !== sessionId || revision !== this.historyRevision) throw new Conflict('The conversation changed. Reopen it before editing.');
     if (run.queued.length || run.view.goal?.status === 'active') throw new Conflict('Clear queued prompts and pause any active goal before editing.');
-    if (!Number.isSafeInteger(position) || position < run.historyOrigin || typeof replacement !== 'string' || !replacement.trim() || replacement.length > 1024 * 1024) throw new Error('Invalid message replacement.');
+    if (!Number.isSafeInteger(position) || position < run.historyOrigin) throw new Error('Invalid message position.');
     const messages = visibleMessages(this.view.transcript.messages);
     const index = position - run.historyOrigin;
     const expected = messages[index];
     if (!expected) throw new Error('Message no longer exists.');
     if (expected.role !== 'user') throw new Error('Only your messages can be edited.');
+    const replacement = typeof edit === 'string' ? edit : messageText(expected);
+    let annotations = expected.annotations;
+    if (typeof edit !== 'string') {
+      const comment = typeof edit.comment === 'string' ? edit.comment.trim() : '';
+      if (!Number.isSafeInteger(edit.index) || edit.index < 0 || !annotations?.[edit.index] || !comment || comment.length > 8000) {
+        throw new Error('Invalid annotation edit.');
+      }
+      if (annotations[edit.index].comment === comment) throw new Error('The annotation has not changed.');
+      annotations = annotations.map((note, index) => index === edit.index ? { ...note, comment } : note);
+    } else if (!replacement.trim() || replacement.length > 1024 * 1024) throw new Error('Invalid message replacement.');
     const turnId = expected.entryId && run.itemTurns.get(expected.entryId);
     if (!turnId) throw new Conflict('This message is not saved yet. Reopen the conversation and try again.');
     // Native history can be cut only at a turn boundary. Do not remove an
@@ -1662,7 +1672,7 @@ export class Agent {
       candidate.name = name;
       this.refreshState(candidate, false);
       const images = typeof expected.content === 'string' ? [] : expected.content.filter((block): block is ImageBlock => block.type === 'image').map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data }));
-      await this.submit(candidate, { type: 'prompt', message: replacement, capabilities: moveCapabilities(expected.capabilities, messageText(expected), replacement), ...(expected.annotations?.length ? { annotations: expected.annotations } : {}), ...(images.length ? { images } : {}) }, false);
+      await this.submit(candidate, { type: 'prompt', message: replacement, capabilities: moveCapabilities(expected.capabilities, messageText(expected), replacement), ...(annotations?.length ? { annotations } : {}), ...(images.length ? { images } : {}) }, false);
       const next = await this.sessions.metadata.update(metadata => ({
         ...metadata, lastSession: key,
         sessionVersions: { ...metadata.sessionVersions, [key]: [...this.sessions.versions(key, metadata), fork.id] },

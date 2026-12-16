@@ -144,21 +144,19 @@ test('truncates long tool rows without losing the full call on expansion', async
     await page.getByTitle('Show activity').click();
     const log = page.locator('.work-log');
     const command = log.locator('.tool-block > summary').filter({ hasText: 'printf %s' });
-    const group = log.locator('.tool-cluster > summary');
+    const operation = log.locator('.tool-block > summary').filter({ hasText: 'operation' });
     const fits = async (locator: Locator) => locator.evaluate(element => {
       const viewport = element.closest('.conversation')!.getBoundingClientRect();
       const row = element.getBoundingClientRect();
       return element.scrollWidth <= element.clientWidth + 1 && row.right <= viewport.right + 1;
     });
     await expect.poll(() => fits(log)).toBe(true);
-    for (const summary of [command, group]) {
+    for (const summary of [command, operation]) {
       await expect(summary).toBeVisible();
       await expect.poll(() => fits(summary)).toBe(true);
     }
     await expect(command.locator('.disclosure-chevron, .canvas-box-expand')).toHaveCount(0);
-    const [row, icon] = await Promise.all([group.boundingBox(), group.locator('.disclosure-chevron').boundingBox()]);
-    expect(icon!.x + icon!.width).toBeLessThanOrEqual(row!.x + row!.width + 1);
-    for (const label of [command.locator('.tool-hint'), group.locator('.tool-cluster-label')]) {
+    for (const label of [command.locator('.tool-hint'), operation.locator('.tool-hint')]) {
       await expect.poll(() => label.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true);
     }
     const verbUnclipped = (row: Locator) => row.locator('.tool-label').evaluate(el => {
@@ -176,8 +174,6 @@ test('truncates long tool rows without losing the full call on expansion', async
     await expect(overlay.locator('.tool-arguments')).toHaveText('printf %s ' + 'x'.repeat(1800) + '-command-end');
     await overlay.getByRole('button', { name: 'Close expanded view' }).click();
     await expect(overlay).toHaveCount(0);
-    await group.click();
-    const operation = log.locator('.tool-cluster .tool-block > summary');
     await expect(operation).toBeVisible();
     await expect.poll(() => fits(operation)).toBe(true);
     await operation.click();

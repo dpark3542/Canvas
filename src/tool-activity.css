@@ -28,7 +28,6 @@
 .tool-block[data-box-expanded] .tool-detail-card { border-radius: 11px; padding: 0; }
 .tool-block[data-box-expanded] .tool-card-section { gap: 0; padding: 0; }
 .tool-block[data-box-expanded] :is(.tool-card-content, .tool-card-section > .tool-history-note, .tool-empty-output, .tool-file-diffs) { padding: 14px; }
-.tool-block[data-box-expanded] .tool-card-status { padding-inline: 14px; }
 .tool-detail-card pre[data-language] > code { font: inherit; }
 .tool-file-diff { min-width: 0; }
 .tool-file-diff + .tool-file-diff { margin-top: 8px; }
@@ -38,27 +37,10 @@
 .tool-diff-line[data-diff-line="added"] { color: #1b5332; background: #e4f6e9; }
 .tool-diff-line[data-diff-line="removed"] { color: #822c2c; background: #fce9e9; }
 .tool-diff-line[data-diff-line="meta"] { color: #485c73; background: #edf2f7; }
-.tool-card-status {
-  display: flex; align-items: center; justify-content: flex-end; gap: 5px;
-  padding: 6px 0; color: var(--activity-text); font-size: 12px;
-}
-.tool-card-status[data-status=error] { color: var(--error); }
 .tool-name-full { display: none; }
 .tool-block[data-box-expanded] .tool-name-compact { display: none; }
 .tool-block[data-box-expanded] .tool-name-full { display: inline; }
 .tool-copy { padding: 3px; border-radius: 4px; color: var(--activity-text); background: transparent; line-height: 0; border: 0; cursor: pointer; }
 .tool-copy:hover, .tool-copy:focus-visible { background: var(--hover); color: var(--text); }
-
-.tool-symbol.tool-status-symbol { display: grid; width: 16px; height: 16px; place-items: center; }
-.tool-status-symbol > span { grid-area: 1 / 1; display: flex; opacity: 0; transition: opacity var(--motion-fast) var(--motion-ease); }
-.tool-status-symbol:is([data-symbol-state="pending"], [data-symbol-state="running"]) > [data-symbol="working"],
-.tool-status-symbol[data-symbol-state="complete"] > [data-symbol="complete"],
-.tool-status-symbol[data-symbol-state="error"] > [data-symbol="error"],
-.tool-status-symbol[data-symbol-state="incomplete"] > [data-symbol="incomplete"] { opacity: 1; }
-.tool-status-symbol [data-symbol="complete"] { color: var(--sidebar-read); }
-.tool-status-symbol [data-symbol="error"] { color: var(--error); }
-@media (prefers-reduced-motion: no-preference) {
-  .tool-status-symbol:is([data-symbol-state="pending"], [data-symbol-state="running"]) [data-symbol="working"] svg { animation: status-spin 1s linear infinite; }
-}
 
 .mcp-server-icon { display: block; object-fit: contain; flex-shrink: 0; }

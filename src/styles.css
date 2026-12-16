@@ -248,7 +248,7 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .activity-surface .progress-step-activity { margin-block: var(--activity-row-gap) 0; padding-inline-start: 30px; }
 .live-work-preview { display: flex; align-items: center; min-width: 0; }
 .live-action { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--activity-text); }
-.live-action > :not(.tool-symbol):not(.reasoning-icon) { flex-shrink: 0; }
+.live-action > :not(:where(.tool-symbol, .reasoning-icon, .tool-hint, .shell-headline)) { flex-shrink: 0; }
 .live-action .tool-hint { flex: 1 1 auto; }
 .live-work-preview.reasoning-preview { display: grid; }
 .reasoning-item { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; margin: 0; color: var(--activity-text); font-size: inherit; line-height: inherit; }
@@ -573,3 +573,18 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 .mcp-icon-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
 .mcp-icon-picker:focus-within { outline: 2px solid currentColor; outline-offset: 1px; }
 .mcp-server-row > button:hover, .mcp-icon-picker:hover { background: var(--hover); }
+
+.sent-annotations > li { position: relative; }
+.sent-annotation-edit {
+  position: absolute; inset-block-start: 4px; inset-inline-end: 4px;
+  display: grid; place-items: center; width: 22px; height: 20px; padding: 2px;
+  border: 1px solid var(--border); border-radius: 6px; color: var(--muted);
+  background: var(--surface); opacity: 0; pointer-events: none;
+}
+.sent-annotations > li:has(.sent-annotation-edit:not(:disabled)) > .sent-annotation > .sent-annotation-quote { padding-inline-end: 18px; }
+.sent-annotations > li:hover > .sent-annotation-edit:not(:disabled),
+.sent-annotations > li:focus-within > .sent-annotation-edit:not(:disabled) { opacity: 1; pointer-events: auto; }
+.message.user.has-annotations:has(> .sent-annotations:hover) > .message-actions:not(:focus-within) { opacity: 0; pointer-events: none; }
+@media (hover: none) {
+  .sent-annotations > li > .sent-annotation-edit:not(:disabled) { opacity: 1; pointer-events: auto; }
+}

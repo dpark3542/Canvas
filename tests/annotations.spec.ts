@@ -7,7 +7,7 @@ import { splitAnnotatedPrompt } from '../server/input.ts';
 
 test('sent annotations sit above unchanged message text and survive reopening', async ({ page }) => {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     await page.goto(`${app.url}/#${app.token}`);
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
@@ -105,7 +105,7 @@ test('sent annotations sit above unchanged message text and survive reopening', 
 
 test('sent annotations from older chats load earlier history and scroll smoothly to the quote', async ({ page }) => {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     const chat = fixture.codex.seedHistory(fixture.cwd, 80);
     await app.agent.open({ path: chat.path });
@@ -142,7 +142,7 @@ test('sent annotations from older chats load earlier history and scroll smoothly
 
 test('sent cards share rows and each row aligns with the message’s right edge', async ({ page }) => {
   const fixture = await createFixture();
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     await page.setViewportSize({ width: 1050, height: 850 });
     const opened = await app.agent.open({ cwd: fixture.cwd });
@@ -172,4 +172,62 @@ test('sent cards share rows and each row aligns with the message’s right edge'
     const mobile = await measure();
     for (const row of mobile.rows) expect(row.right).toBeCloseTo(mobile.right, 0);
   } finally { await app.close(); await fixture.close(); }
+});
+
+test('edit a sent annotation at its original highlight and resend the annotation-only turn', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.setViewportSize({ width: 1250, height: 850 });
+    const chat = fixture.codex.seedHistory(fixture.cwd, 80);
+    await app.agent.open({ path: chat.path });
+    const notes = [
+      { quote: 'History reply 0', comment: 'Original annotation.', source: 'Codex message · 1' },
+      { quote: 'History reply 1', comment: 'Keep this one.', source: 'Codex message · 3' },
+    ];
+    await app.agent.command(chat.id, { type: 'prompt', message: '', annotations: notes });
+    await page.goto(`${app.url}/#${app.token}`);
+    const list = page.getByRole('list', { name: 'Sent annotations' });
+    const card = list.getByRole('listitem').first();
+    await expect(card).toContainText(notes[0].comment);
+    const edit = card.getByRole('button', { name: 'Edit annotation 1', exact: true });
+    await card.hover();
+    const [target, pencil] = await Promise.all([card.boundingBox(), edit.boundingBox()]);
+    expect(pencil!.x).toBeGreaterThanOrEqual(target!.x);
+    expect(pencil!.x + pencil!.width).toBeLessThanOrEqual(target!.x + target!.width);
+    expect(await list.locator('..').getByRole('button', { name: 'Rewrite message' }).count()).toBe(0);
+
+    await edit.click();
+    const editor = page.getByRole('dialog', { name: 'Edit annotation', exact: true });
+    const field = editor.getByRole('textbox', { name: 'Comment', exact: true });
+    await expect(field).toHaveValue(notes[0].comment);
+    await expect(field).toBeFocused();
+    await expect(editor.locator('blockquote')).toHaveText(notes[0].quote);
+    await expect.poll(() => page.evaluate(() => {
+      const range = [...(CSS.highlights.get('canvas-annotation-selection') ?? [])][0] as Range | undefined;
+      const excerpt = range?.getBoundingClientRect(), pane = document.querySelector('.conversation')!.getBoundingClientRect();
+      return excerpt && excerpt.top >= pane.top && excerpt.bottom <= pane.bottom ? range?.toString() : undefined;
+    })).toBe(notes[0].quote);
+    await field.fill('A cancelled edit');
+    await field.press('Escape');
+    await expect(editor).toHaveCount(0);
+    await expect(card).toContainText(notes[0].comment);
+    expect(fixture.requests.filter(request => request.method === 'thread/fork')).toHaveLength(0);
+    await card.hover();
+    await edit.click();
+    await field.fill('Revised annotation.');
+    await field.press('End');
+    await field.press('Shift+Enter');
+    await field.press('End');
+    await field.press('Enter');
+    await expect(editor).toHaveCount(0);
+    await expect(list.getByRole('listitem').first()).toContainText('Revised annotation.');
+    await expect(list.getByRole('listitem').nth(1)).toContainText(notes[1].comment);
+    const envelope = fixture.requests.filter(request => request.method === 'turn/start').at(-1)?.params as { input: { text: string }[] };
+    expect(splitAnnotatedPrompt(envelope.input[0].text)).toMatchObject({
+      message: '', annotations: [{ ...notes[0], comment: 'Revised annotation.' }, notes[1]],
+    });
+    await page.reload();
+    await expect(page.getByRole('list', { name: 'Sent annotations' }).getByRole('listitem').first()).toContainText('Revised annotation.');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
 });

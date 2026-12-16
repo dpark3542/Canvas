@@ -423,7 +423,14 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/history': return json(res, 200, await agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
           case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id'), text(input.submissionId, 'submission id')));
-          case '/api/rewrite': return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, text(input.text, 'replacement')));
+          case '/api/rewrite': {
+            const annotation = input.annotation;
+            if (annotation !== undefined && (!annotation || typeof annotation !== 'object' || Array.isArray(annotation) || input.text !== undefined)) {
+              throw new Error('Invalid annotation edit.');
+            }
+            const edit = annotation === undefined ? text(input.text, 'replacement') : annotation as { index: number; comment: string };
+            return json(res, 200, await agent.rewrite(text(input.sessionId, 'session id'), text(input.revision, 'history revision'), input.position as number, edit));
+          }
           case '/api/read': return json(res, 200, await agent.markRead(text(input.path, 'conversation id'), input.completed as number));
           case '/api/hooks': {
             const key = text(input.key, 'hook key'), hash = text(input.hash, 'hook version');

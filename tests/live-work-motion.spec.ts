@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
-test('live tool starts and results animate once and respect reduced motion', async ({ page }) => {
+test('live tools keep their icon through completion while arrivals respect reduced motion', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
@@ -38,13 +38,17 @@ test('live tool starts and results animate once and respect reduced motion', asy
     const countBefore = (await motions()).filter(motion => motion === 'arrival').length;
     fixture.codex.startTerminal(thread, '8101', 'npm test');
     const preview = live.locator('.live-work-preview').filter({ hasText: 'npm test' });
-    await expect(preview.locator('[data-symbol-state]')).toHaveAttribute('data-symbol-state', 'running');
+    await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'running');
+    const icon = preview.locator('.tool-symbol svg path');
+    await expect(icon).toHaveCount(1);
+    const terminal = await icon.getAttribute('d');
+    expect(terminal).toMatch(/^M3 4h18v16/);
     await expect(preview.locator('[data-tool-duration]')).toHaveCount(0);
     await expect.poll(async () => (await motions()).filter(motion => motion === 'arrival').length).toBe(countBefore + 1);
     fixture.codex.finishTerminal('8101');
-    await expect(preview.locator('[data-symbol-state]')).toHaveAttribute('data-symbol-state', 'complete');
+    await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'complete');
     await expect(preview.locator('[data-tool-duration]')).toHaveText(/s$/);
-    await expect(preview.locator('[data-symbol="complete"]')).toHaveCSS('opacity', '1');
+    await expect(icon).toHaveAttribute('d', terminal!);
     expect((await motions()).filter(motion => motion === 'arrival')).toHaveLength(countBefore + 1);
 
     const seen = (await motions()).length;
@@ -52,9 +56,10 @@ test('live tool starts and results animate once and respect reduced motion', asy
     await page.emulateMedia({ reducedMotion: 'reduce' });
     fixture.codex.startTerminal(thread, '8102', 'npm run build ' + 'x'.repeat(1500));
     await expect(live.locator('.live-work-preview')).toContainText('npm run build');
-    await expect(live.locator('[data-symbol="working"] svg')).toHaveCSS('animation-name', 'none');
+    await expect(live.locator('.live-work-preview .tool-symbol svg')).toHaveCSS('animation-name', 'none');
     fixture.codex.finishTerminal('8102', false, 1);
-    await expect(live.locator('[data-symbol="error"]')).toHaveCSS('opacity', '1');
+    await expect(live.locator('.live-work-preview .live-tool')).toHaveAttribute('data-tool-state', 'error');
+    await expect(live.locator('.live-work-preview .tool-symbol svg path')).toHaveAttribute('d', terminal!);
     const failedPreview = live.locator('.live-work-preview .live-action');
     const failedDuration = failedPreview.locator('[data-tool-duration]');
     await expect(failedDuration).toHaveText(/s$/);

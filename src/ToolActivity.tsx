@@ -1,5 +1,5 @@
 import { code, type HighlightResult } from '@streamdown/code';
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
 import type { ToolExecution, Transcript } from '../shared.ts';
 import { executionDuration, shellCommandLabel, toolArguments, toolDuration, toolPresentation, toolState, type ToolState } from './activity.ts';
 import { Icon } from './Icon.tsx';
@@ -52,20 +52,8 @@ export function Disclosure({ summary, summaryClassName, children, initialOpen = 
   }}><summary className={summaryClassName}>{summary}</summary>{(open || keepMounted) && <MotionExpand native>{children()}</MotionExpand>}</details>;
 }
 
-// Keep the historical tool glyph. Only a call seen working in this view
-// swaps the spinner for a result, using the same fixed-size slot.
-export function ToolStatusSymbol({ kind, state, server }: { kind: Parameters<typeof Icon>[0]['name']; state: ToolState; server?: string }) {
-  const running = state === 'running' || state === 'pending';
-  const [seenRunning, setSeenRunning] = useState(running);
-  useLayoutEffect(() => { if (running) setSeenRunning(true); }, [running]);
-  const glyph = server ? <McpServerIcon server={server} /> : <Icon name={kind} size={16} />;
-  if (!running && !seenRunning) return <span className="tool-symbol">{glyph}</span>;
-  return <span className="tool-symbol tool-status-symbol" data-symbol-state={state} aria-hidden="true">
-    <span data-symbol="working"><Icon name="spinner" size={16} /></span>
-    <span data-symbol="complete"><Icon name="check" size={16} /></span>
-    <span data-symbol="error"><Icon name="close" size={16} /></span>
-    <span data-symbol="incomplete">{glyph}</span>
-  </span>;
+export function ToolIcon({ kind, server }: { kind: Parameters<typeof Icon>[0]['name']; server?: string }) {
+  return <span className="tool-symbol" aria-hidden="true">{server ? <McpServerIcon server={server} /> : <Icon name={kind} size={16} />}</span>;
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {
@@ -151,9 +139,6 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
   const hasOutput = !!renderedOutput?.length || !!contents?.some(block => block.type === 'image' || !!block.text);
   const copyable = command ? contents?.filter(block => block.type === 'text').map(block => block.text).join('\n') : undefined;
   const missingArguments = execution?.record && execution.record.arguments === undefined && args === undefined;
-  const exitCode = command && detail && typeof detail === 'object' && 'exitCode' in detail && typeof detail.exitCode === 'number' ? detail.exitCode : undefined;
-  const status = state === 'complete' ? 'Success' : state === 'error' ? (exitCode === undefined ? 'Failed' : `Exit code ${exitCode}`)
-    : state === 'running' ? 'Running' : state === 'pending' ? 'Starting…' : 'Not completed';
   const script = command && inlinePython(command);
   const streamingArgs = raw !== undefined && !execution;
   const argsText = showDiff ? undefined : command ? shellCommandLabel(command) : streamingArgs ? raw || 'Preparing arguments…' : JSON.stringify(args, null, 2);
@@ -181,9 +166,6 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
       </div>}
     </div>
     </>}
-    <div className="tool-card-status" data-status={state}>
-      {state === 'complete' && <Icon name="check" size={13} />}{status}
-    </div>
   </div>;
 }
 
@@ -217,7 +199,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const qualifiedName = integrationName ? `${integrationName} · ${operation}` : presentation.hint;
   const shownHint = integrationName ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{qualifiedName}</span></> : presentation.hint;
   const summary = <>
-    <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationName} />
+    <ToolIcon kind={presentation.icon} server={integrationName} />
     {presentation.kind === 'command'
       ? <ShellHeadline label={presentation.label} command={shownHint} working={presentation.working} title={qualifiedName} />
       : <><span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
@@ -230,7 +212,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
     {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} embedded />)}</ActivityStack>}
   </>;
   return <div className="tool-activity" data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolStatusSymbol key={liveId} kind={livePresentation.icon} state={liveState} server={liveExecution?.group?.integration ?? (liveId === id ? integrationName : undefined)} />{livePresentation.kind === 'command' ? <ShellHeadline label={livePresentation.label} command={livePresentation.hint} working={livePresentation.working} /> : <><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className="tool-hint" title={livePresentation.hint}>{livePresentation.hint}</span>}</>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveExecution?.group?.integration ?? (liveId === id ? integrationName : undefined)} />{livePresentation.kind === 'command' ? <ShellHeadline label={livePresentation.label} command={livePresentation.hint} working={livePresentation.working} /> : <><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className="tool-hint" title={livePresentation.hint}>{livePresentation.hint}</span>}</>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
       ? <div className="codex-nested-tool" data-tool-id={id} data-tool-state={state}><div className="activity-row">{summary}</div>{body()}</div>
       : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" onInspect={onInspect} summary={summary}>{body}</Disclosure>}
   </div>;

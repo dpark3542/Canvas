@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { PromptAnnotation } from '../shared.ts';
+import type { AnnotationEdit } from './Conversation.tsx';
 import { matches } from './shortcuts.ts';
 import { AnnotationMath } from './AnnotationMath.tsx';
 import { Icon } from './Icon.tsx';
@@ -10,15 +11,18 @@ type SelectionNote = NonNullable<ReturnType<typeof selectedAnnotation>>;
 const expandedBox = (range?: Range) => range?.startContainer.parentElement?.closest<HTMLElement>('[data-box-expanded]:popover-open');
 type SentTarget = { source?: string; anchored?: string; ready: boolean };
 
-export function Annotations({ root, annotations, focus, sentJump, historyStatus, onAdd, onInspect, onPrepare, onPrepareSent, onUnavailable }: {
+export function Annotations({ root, annotations, focus, sentJump, historyStatus, onAdd, onInspect, onPrepare, onPrepareSent, onSave, onUnavailable }: {
   root: RefObject<HTMLDivElement | null>; annotations: Annotation[]; focus?: { id: string; request: number };
-  sentJump?: { note: PromptAnnotation };
+  sentJump?: { note: PromptAnnotation; edit?: AnnotationEdit };
   historyStatus?: string;
-  onAdd: (annotation: Annotation) => void; onInspect: (sourceKey: string) => void;
+  onAdd: (annotation: Annotation) => void; onSave?: (edit: AnnotationEdit, comment: string) => Promise<unknown>; onInspect: (sourceKey: string) => void;
   onPrepare: (sourceKey: string) => boolean; onPrepareSent: (note: PromptAnnotation) => SentTarget; onUnavailable: (sent?: boolean) => void;
 }) {
   const [selected, setSelected] = useState<SelectionNote>();
-  const [draft, setDraft] = useState<SelectionNote>();
+  const [draft, setDraft] = useState<SelectionNote & { edit?: AnnotationEdit; original?: string }>();
+  const [saveError, setSaveError] = useState('');
+  const saving = useRef(false);
+  const [busy, setBusy] = useState(false);
   const editor = useRef<HTMLFormElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [comment, setComment] = useState('');
@@ -132,7 +136,16 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
           .map(element => annotationRange(element, { quote: note.quote, start: 0, end: note.quote.length, prefix: '', suffix: '' }))
           .find(Boolean);
       if (range) {
-        finished = true; observer.disconnect(); clearTimeout(unavailable); reveal(range);
+        finished = true; observer.disconnect(); clearTimeout(unavailable);
+        if (sentJump?.edit) {
+          scrollToAnnotation(container!, range, reduce ? 'instant' : 'smooth');
+          setSelected(undefined); setHover(undefined); setSaveError('');
+          setComment(note.comment);
+          setDraft({
+            anchor: { sourceKey: anchored ?? source ?? '', start: 0, end: note.quote.length, prefix: '', suffix: '', ...note.anchor, quote: note.quote, source: note.source },
+            rect: range.getBoundingClientRect(), range, edit: sentJump.edit, original: note.comment,
+          });
+        } else reveal(range);
       } else if (ready && !unavailable) {
         unavailable = setTimeout(() => { finished = true; observer.disconnect(); callbacks.current.onUnavailable(true); }, 1500);
       } else if (!ready) {
@@ -158,7 +171,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     function key(event: KeyboardEvent) {
       if ((event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && event.key.toLowerCase() === 'm') {
         const current = selectedAnnotation(container);
-        if (current) { event.preventDefault(); setDraft(current); setComment(''); }
+        if (current) { event.preventDefault(); setDraft(current); setComment(''); setSaveError(''); }
       }
     }
     let hideTimer: ReturnType<typeof setTimeout> | undefined;
@@ -235,10 +248,18 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     };
   }, [draft, root]);
   function closeEditor() {
-    setDraft(undefined); setSelected(undefined); window.getSelection()?.removeAllRanges();
+    setDraft(undefined); setSelected(undefined); setSaveError(''); window.getSelection()?.removeAllRanges();
   }
-  function addAnnotation() {
-    if (!draft || !comment.trim()) return;
+  async function submitAnnotation() {
+    if (!draft || !comment.trim() || saving.current) return;
+    if (draft.edit) {
+      if (!onSave || comment.trim() === draft.original) return;
+      saving.current = true; setBusy(true); setSaveError('');
+      try { await onSave(draft.edit, comment.trim()); closeEditor(); }
+      catch (error) { setSaveError(error instanceof Error ? error.message : 'Couldn’t save annotation.'); }
+      finally { saving.current = false; setBusy(false); }
+      return;
+    }
     onAdd({ ...draft.anchor, id: crypto.randomUUID(), comment: comment.trim() });
     closeEditor();
   }
@@ -246,23 +267,24 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
   const bounds = (box ?? root.current)?.getBoundingClientRect();
   const selectionTop = selected && bounds ? (selected.rect.top - 40 >= bounds.top ? selected.rect.top - 40 : selected.rect.bottom + 6) : 8;
   const controls = <>
-    {selected && !draft && annotations.length < 32 && <button type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" style={{ left: Math.max((bounds?.left ?? 0) + 4, Math.min(selected.rect.right - 105, (bounds?.right ?? innerWidth) - 115, innerWidth - 150)), top: Math.max(8, Math.min(selectionTop, (bounds?.bottom ?? innerHeight) - 36)) }} onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); }}><Icon name="comment" size={15} />Comment</button>}
+    {selected && !draft && annotations.length < 32 && <button type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" style={{ left: Math.max((bounds?.left ?? 0) + 4, Math.min(selected.rect.right - 105, (bounds?.right ?? innerWidth) - 115, innerWidth - 150)), top: Math.max(8, Math.min(selectionTop, (bounds?.bottom ?? innerHeight) - 36)) }} onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); setSaveError(''); }}><Icon name="comment" size={15} />Comment</button>}
     {hover && !draft && <div className="annotation-tooltip" role="tooltip" style={{ left: hover.x, top: hover.y, maxHeight: Math.min(300, innerHeight * .45, Math.max(60, (bounds?.height ?? innerHeight) - 16)) }}><AnnotationMath text={hover.note.comment} /></div>}
-    {draft && <form ref={editor} className="annotation-editor" role="dialog" aria-label="Add annotation" onSubmit={event => { event.preventDefault(); addAnnotation(); }} onKeyDown={event => {
+    {draft && <form ref={editor} className="annotation-editor" role="dialog" aria-label={draft.edit ? "Edit annotation" : "Add annotation"} onSubmit={event => { event.preventDefault(); void submitAnnotation(); }} onKeyDown={event => {
       if (event.key !== 'Escape') return;
-      event.preventDefault(); event.stopPropagation(); closeEditor(); root.current?.focus({ preventScroll: true });
+      event.preventDefault(); event.stopPropagation(); if (!saving.current) { closeEditor(); root.current?.focus({ preventScroll: true }); }
     }}>
       <blockquote className="annotation-quote" title={draft.anchor.quote}><AnnotationMath text={draft.anchor.quote} /></blockquote>
-      <textarea ref={textarea} aria-label="Comment" aria-description="Enter adds the annotation. Shift+Enter inserts a new line." placeholder="Write a comment…" rows={2} maxLength={8000} value={comment} onChange={event => setComment(event.target.value)} onKeyDown={event => {
+      <textarea ref={textarea} aria-label="Comment" aria-description={draft.edit ? "Enter resends this turn with the edited annotation and replaces later replies. Shift+Enter inserts a new line." : "Enter adds the annotation. Shift+Enter inserts a new line."} readOnly={busy} placeholder="Write a comment…" rows={2} maxLength={8000} value={comment} onChange={event => { setComment(event.target.value); setSaveError(''); }} onKeyDown={event => {
         if (event.key === 'Escape') return; // Handled by the editor form.
         event.stopPropagation();
         if (matches(event.nativeEvent, 'send')) {
-          event.preventDefault(); if (!event.repeat) addAnnotation();
+          event.preventDefault(); if (!event.repeat) void submitAnnotation();
         }
       }} />
+      {saveError && <div role="alert">{saveError}</div>}
       <div className="annotation-editor-actions">
-        <button type="button" onClick={() => { closeEditor(); root.current?.focus({ preventScroll: true }); }}>Cancel</button>
-        <button className="primary" disabled={!comment.trim()}>Add annotation</button>
+        <button type="button" disabled={busy} onClick={() => { closeEditor(); root.current?.focus({ preventScroll: true }); }}>Cancel</button>
+        <button className="primary" disabled={busy || !comment.trim() || comment.trim() === draft.original} title={draft.edit ? "Replace later replies and resend this turn" : undefined}>{draft.edit ? (busy ? "Resending…" : "Save and resend") : "Add annotation"}</button>
       </div>
     </form>}
   </>;

@@ -126,7 +126,7 @@ test('a collapsed tool can open directly in focus view and return to its prior s
     await expect(tool).not.toHaveAttribute('open', '');
     const overlay = await open(page, row, 'tool call');
     await expect(overlay.getByText('Fixture shell output')).toBeVisible();
-    await expect(overlay.getByText('Success')).toBeInViewport();
+    await expect(overlay.getByText('Success', { exact: true })).toHaveCount(0);
     if (process.env.CANVAS_BOX_SCREENSHOTS) {
       await page.mouse.move(5, 5);
       await page.screenshot({ path: join(process.env.CANVAS_BOX_SCREENSHOTS, 'canvas-expanded-tool.png') });
@@ -182,7 +182,13 @@ test('Windows tool rows open directly at the top with one scrollbar', async ({ p
     }
     expect(await output.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && getComputedStyle(el).overflowY === 'visible')).toBe(true);
     await overlay.evaluate(el => { el.scrollTop = el.scrollHeight; });
-    await expect(overlay.getByText('Success')).toBeInViewport();
+    expect(await output.locator('pre').evaluate(element => {
+      const node = element.firstChild!;
+      const start = node.textContent!.indexOf('Output line 140');
+      const tail = document.createRange();
+      tail.setStart(node, start); tail.setEnd(node, start + 'Output line 140'.length);
+      return tail.getBoundingClientRect().bottom <= element.closest('[role="dialog"]')!.getBoundingClientRect().bottom;
+    })).toBe(true);
     await page.keyboard.press('Escape');
     await expect(overlay).toHaveCount(0);
     await expect(row).toBeFocused();
