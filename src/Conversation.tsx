@@ -8,7 +8,7 @@ import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
-import { ActivityStack, Disclosure, MotionExpand, ToolBlock, ToolCallDuration, ToolOutput, ToolStatusSymbol } from './ToolActivity.tsx';
+import { ActivityStack, Disclosure, MotionExpand, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolStatusSymbol } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, shellCommandLabel, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
@@ -388,8 +388,9 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
     const state = toolState(execution, busy);
     const presentation = toolPresentation(execution?.toolName ?? block.name, toolArguments(block.arguments, execution), state);
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
-      <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationFor({ ...block, id }, tools)} /><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
-      {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.hint}>{presentation.hint}</span>}
+      <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationFor({ ...block, id }, tools)} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={presentation.hint} working={presentation.working} />
+        : <><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
+          {presentation.hint && <span className="tool-hint" title={presentation.hint}>{presentation.hint}</span>}</>}
       <ToolCallDuration execution={execution} state={state} />
     </div></div>;
   }
@@ -552,7 +553,7 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
           {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
         </div>)}
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}
-    </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{shellCommandLabel(message.command)}</span></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
+    </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><ShellHeadline label={message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'} command={shellCommandLabel(message.command)} /></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
       : message.role === 'compactionSummary' ? <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">Context compacted</div></ActivityStack>
       : message.role === 'branchSummary' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|summary`}><Disclosure className="activity-group status-disclosure" summaryClassName="activity-row" summary={<><span>Branch summary</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><Markdown text={message.summary} bookmark={bookmarkFor('summary')} /></ActivityStack>}</Disclosure></ActivityStack>
       : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>

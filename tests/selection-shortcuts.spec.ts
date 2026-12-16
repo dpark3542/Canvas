@@ -88,6 +88,8 @@ const textPoint = (text: Locator, index: number) => text.evaluate((node, at) => 
 }, index);
 
 test('plain clicks place a caret first, then expand and share the keyboard undo stack', async ({ page }) => {
+  // Measure text coordinates only after panes have taken their final positions.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
@@ -214,6 +216,61 @@ test('user and agent messages paint a caret before expanding without becoming ed
     await prompt.click();
     await expect(page.locator('.message-caret')).toHaveCount(0);
   } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('click and shortcut expand through a call and rendered equation before surrounding prose', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.agent.open({ cwd: fixture.cwd });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Use `f(x+y)` here.\n\n$$f(x+y)=z$$');
+    await prompt.press('Enter');
+    const reply = page.getByRole('article', { name: 'Codex message', exact: true }).last();
+    const plain = reply.locator('code').filter({ hasText: 'f(x+y)' });
+    const selection = () => page.evaluate(() => getSelection()?.toString().replace(/\u200b/g, ''));
+    const placeAtX = async (locator: Locator) => {
+      await locator.scrollIntoViewIfNeeded();
+      return locator.evaluate(element => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        let node: Node | null;
+        while ((node = walker.nextNode())) {
+          const i = node.textContent!.indexOf('x');
+          if (i < 0) continue;
+          const range = document.createRange();
+          range.setStart(node, i); range.setEnd(node, i + 1);
+          const r = range.getBoundingClientRect();
+          return { x: r.left + r.width * .45, y: r.top + r.height / 2 };
+        }
+        throw new Error('Missing x');
+      });
+    };
+    const p = await placeAtX(plain);
+    await page.mouse.click(p.x, p.y);
+    await expect.poll(selection).toBe('');
+    for (const expected of ['x', 'x+y', '(x+y)', 'f(x+y)']) {
+      await page.mouse.click(p.x, p.y);
+      await expect.poll(selection).toBe(expected);
+    }
+    await page.keyboard.press('Control+Shift+Period');
+    await expect.poll(selection).toBe('(x+y)');
+
+    const equation = reply.locator('.katex-display .katex-html');
+    const q = await placeAtX(equation);
+    await page.mouse.click(q.x, q.y);
+    await expect.poll(selection).toBe('');
+    for (const expected of ['x', 'x+y', '(x+y)', 'f(x+y)', 'f(x+y)=z']) {
+      await page.keyboard.press('Control+Period');
+      await expect.poll(selection).toBe(expected);
+    }
+    await page.keyboard.press('Control+Shift+Period');
+    await expect.poll(selection).toBe('f(x+y)');
+  } finally {
+    await page.close();
     await app.close();
     await fixture.close();
   }

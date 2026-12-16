@@ -19,6 +19,7 @@ export function toolArguments(args: unknown, execution?: ToolExecution) {
 // Strip only known shell launcher envelopes for display; keep the native
 // command unchanged in history and when copying it.
 export function shellCommandLabel(command: string) {
+  command = command.trim();
   const match = /^\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|(\S+))\s+([\s\S]+)$/.exec(command);
   if (!match) return command;
   const shell = (match[1] ?? match[2] ?? match[3]).split(/[\\/]/).at(-1)?.toLowerCase();

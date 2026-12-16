@@ -94,6 +94,7 @@ test('activity duration uses the native wall-clock span instead of the longest i
 });
 
 test('shows the inner command for familiar shell launchers without changing quoted command arguments', () => {
+  assert.equal(shellCommandLabel('  git status --short  '), 'git status --short');
   assert.equal(shellCommandLabel(String.raw`"C:\WINDOWS\system32\cmd.exe" /c ' git status --short --branch'`), 'git status --short --branch');
   assert.equal(shellCommandLabel(String.raw`"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'git ls-tree -r --full-tree HEAD'`), 'git ls-tree -r --full-tree HEAD');
   assert.equal(shellCommandLabel(String.raw`"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command 'Write-Output "hello world"'`), 'Write-Output "hello world"');

@@ -1,9 +1,11 @@
+import { code, type HighlightResult } from '@streamdown/code';
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
 import type { ToolExecution, Transcript } from '../shared.ts';
 import { executionDuration, shellCommandLabel, toolArguments, toolDuration, toolPresentation, toolState, type ToolState } from './activity.ts';
 import { Icon } from './Icon.tsx';
 import { McpServerIcon } from './McpServerIcon.tsx';
 import { copyText } from './CopyButton.tsx';
+import { inlinePython } from './python-command.ts';
 import './tool-activity.css';
 
 export function ToolOutput({ content }: { content: unknown }) {
@@ -13,6 +15,13 @@ export function ToolOutput({ content }: { content: unknown }) {
     if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <span key={index} className="embedded-image-block"><img className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" loading="lazy" decoding="async" /></span>;
     return null;
   });
+}
+
+export function ShellHeadline({ label, command, working, title }: { label: string; command: ReactNode; working?: boolean; title?: string }) {
+  return <span className="shell-headline">
+    <span className={`tool-label${working ? ' activity-shimmer' : ''}`}>{label}{command && ' '}</span>
+    {command && <span className="tool-hint command-hint" title={title ?? (typeof command === 'string' ? command : undefined)}>{command}</span>}
+  </span>;
 }
 
 // The work log and all its sublists share one vertical rhythm.
@@ -97,6 +106,23 @@ function ToolFileDiff({ patches, source }: { patches: FilePatch[]; source?: stri
   </div>;
 }
 
+function ToolPython({ script, ...props }: { script: string } & ComponentPropsWithoutRef<'pre'>) {
+  const [highlight, setHighlight] = useState<{ script: string; tokens: HighlightResult['tokens'] }>();
+  useEffect(() => {
+    if (script.length > 32_000) return; // Keep very large command bodies responsive.
+    let active = true;
+    const ready = ({ tokens }: HighlightResult) => {
+      if (active && tokens.map(line => line.map(token => token.content).join('')).join('\n') === script) setHighlight({ script, tokens });
+    };
+    const result = code.highlight({ code: script, language: 'python', themes: code.getThemes() }, ready);
+    if (result) ready(result);
+    return () => { active = false; };
+  }, [script]);
+  return <pre {...props} data-language="python"><code>{highlight?.script === script ? highlight.tokens.map((line, row) => (
+    <span key={row}>{row > 0 && '\n'}{line.map((token, index) => <span key={index} style={{ color: typeof token.htmlStyle === 'object' ? token.htmlStyle.color : token.color }}>{token.content}</span>)}</span>
+  )) : script}</code></pre>;
+}
+
 function ToolDetailCard({ command, args, raw, execution, state, busy, source, edit, onInspect }: {
   command?: string; args: unknown; raw?: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string; edit?: boolean; onInspect?: () => void;
 }) {
@@ -112,14 +138,16 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
   const exitCode = command && detail && typeof detail === 'object' && 'exitCode' in detail && typeof detail.exitCode === 'number' ? detail.exitCode : undefined;
   const status = state === 'complete' ? 'Success' : state === 'error' ? (exitCode === undefined ? 'Failed' : `Exit code ${exitCode}`)
     : state === 'running' ? 'Running' : state === 'pending' ? 'Starting…' : 'Not completed';
+  const script = command && inlinePython(command);
   const argsText = showDiff ? undefined : command ? shellCommandLabel(command) : raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(args, null, 2);
   return <div className="tool-body tool-detail-card">
     {showDiff ? <ToolFileDiff patches={patches} source={source} /> : <>
     <div className="tool-card-section">
-      <div className="tool-section-label">{command ? 'Command' : 'Arguments'}</div>
+      <div className="tool-section-label">{script ? 'Python' : command ? 'Command' : 'Arguments'}</div>
       {missingArguments ? <p className="tool-history-note">Arguments not retained by Codex{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p>
         : <div className="tool-card-content">
-          <pre className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} title={command}>{argsText}</pre>
+          {script ? <ToolPython className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} title={command} script={script} />
+            : <pre className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} title={command}>{argsText}</pre>}
           {command && <ToolCopy text={command} label="Copy command" />}
         </div>}
     </div>
@@ -169,10 +197,13 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const operation = integrationName ? nativeDetail?.tool ?? (name.startsWith(integrationName + '.') ? name.slice(integrationName.length + 1) : name) : name;
   const command = presentation.kind === 'command' ? presentation.target || undefined : undefined;
   const qualifiedName = integrationName ? `${integrationName} · ${operation}` : presentation.hint;
+  const shownHint = integrationName ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{qualifiedName}</span></> : presentation.hint;
   const summary = <>
     <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationName} />
-    <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
-    {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={qualifiedName}>{integrationName ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{qualifiedName}</span></> : presentation.hint}</span>}
+    {presentation.kind === 'command'
+      ? <ShellHeadline label={presentation.label} command={shownHint} working={presentation.working} title={qualifiedName} />
+      : <><span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
+        {presentation.hint && <span className="tool-hint" title={qualifiedName}>{shownHint}</span>}</>}
     {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
     <ToolCallDuration execution={execution} state={state} />
   </>;
@@ -181,7 +212,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
     {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} embedded />)}</ActivityStack>}
   </>;
   return <div className="tool-activity" data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolStatusSymbol key={liveId} kind={livePresentation.icon} state={liveState} server={liveExecution?.group?.integration ?? (liveId === id ? integrationName : undefined)} /><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className={`tool-hint ${livePresentation.kind === 'command' ? 'command-hint' : ''}`} title={livePresentation.hint}>{livePresentation.hint}</span>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolStatusSymbol key={liveId} kind={livePresentation.icon} state={liveState} server={liveExecution?.group?.integration ?? (liveId === id ? integrationName : undefined)} />{livePresentation.kind === 'command' ? <ShellHeadline label={livePresentation.label} command={livePresentation.hint} working={livePresentation.working} /> : <><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className="tool-hint" title={livePresentation.hint}>{livePresentation.hint}</span>}</>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
       ? <div className="codex-nested-tool" data-tool-id={id} data-tool-state={state}><div className="activity-row">{summary}</div>{body()}</div>
       : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" onInspect={onInspect} summary={summary}>{body}</Disclosure>}
   </div>;

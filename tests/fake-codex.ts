@@ -424,6 +424,12 @@ export class FakeCodex implements CodexRpc {
       this.answer(thread, turn, 'All fixture tools completed.');
       return;
     }
+    if (prompt === 'python-tool-overlay') {
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: "python3 - <<'PY'\ndef f(x):\n    return x + 1\n\nprint(f(4))\nPY", commandActions: [], aggregatedOutput: '5', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'python demo.py', commandActions: [], aggregatedOutput: 'Fixture Python file output', exitCode: 0 });
+      this.answer(thread, turn, 'The Python commands finished.\n\n```python\nprint(5)\n```');
+      return;
+    }
     if (prompt === 'windows-tool-overlay') {
       const cmd = String.raw`"C:\WINDOWS\system32\cmd.exe" /c ' git status --short --branch'`;
       const powershell = String.raw`"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'git ls-tree -r --full-tree HEAD'`;

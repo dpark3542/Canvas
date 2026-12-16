@@ -1,0 +1,33 @@
+import { shellCommandLabel } from './activity.ts';
+
+const executable = String.raw`python(?:3(?:\.\d+)?)?(?:\.exe)?`;
+const launcher = String.raw`(?:&[ \t]+)?(?:"(?:[^"\n]+[\\/])?${executable}"|(?:[^\s"'|;&<>]+[\\/])?${executable}|py(?:\.exe)?(?:[ \t]+-3(?:\.\d+)?)?)(?:[ \t]+-(?:u|B|I|E|S|s))*`;
+const runStdin = new RegExp(String.raw`^${launcher}[ \t]+-[ \t]*$`, 'i');
+const runInline = new RegExp(String.raw`^${launcher}[ \t]+-c[ \t]+([\s\S]+)$`, 'i');
+const heredoc = new RegExp(String.raw`^${launcher}(?:[ \t]+-)?[ \t]*<<[ \t]*(['"])([A-Za-z_][\w]*)\1[ \t]*\n([\s\S]*)$`, 'i');
+
+// Read only literal source present in a command. Do not guess at expansions,
+// command chains, arbitrary shell syntax, or the contents of a script path.
+export function inlinePython(command: string): string | undefined {
+  const shell = shellCommandLabel(command).replace(/\r\n/g, '\n');
+  const here = heredoc.exec(shell);
+  if (here) {
+    const lines = here[3].split('\n');
+    const firstTerminator = lines.indexOf(here[2]);
+    if (firstTerminator === lines.length - 1 && firstTerminator > 0) return lines.slice(0, -1).join('\n') || undefined;
+    return;
+  }
+  const pipe = /^@'\n([\s\S]*?)\n'@[ \t]*\|[ \t]*(.+)$/.exec(shell);
+  if (pipe && runStdin.test(pipe[2]) && !/^'@/m.test(pipe[1])) return pipe[1] || undefined;
+  const argument = runInline.exec(shell)?.[1];
+  if (!argument) return;
+  const psHere = /^@'\n([\s\S]*?)\n'@$/.exec(argument);
+  if (psHere && !/^'@/m.test(psHere[1])) return psHere[1] || undefined;
+  const singleQuoted = /^'([^']*)'$/.exec(argument);
+  if (singleQuoted) return singleQuoted[1] || undefined;
+  // Decode only known literal escapes. Interpolation is left as a shell command.
+  const doubleQuoted = /^"((?:[^"\\$`]|\\["\\$`\n])*)"$/.exec(argument);
+  const powershell = /^\s*["']?(?:[^"'\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?["']?\s/i.test(command);
+  if (doubleQuoted && !powershell) return doubleQuoted[1].replace(/\\(["\\$`\n])/g, (_, char) => char === '\n' ? '' : char) || undefined;
+  if (doubleQuoted && !doubleQuoted[1].includes('\\')) return doubleQuoted[1] || undefined;
+}

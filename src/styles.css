@@ -309,8 +309,11 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"]), :is(.embedded-image-block, .embedded-video-block) { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); color: var(--text); }
 .block-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
 .block-bookmark:hover { background: var(--surface); color: var(--text); }
-.markdown :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > div:first-of-type) { min-height: 39px; display: flex; align-items: center; padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }
-.markdown [data-streamdown="code-block-body"] { margin: 0; padding: 14px; overflow-x: auto; background: transparent; font-size: 14px; line-height: 1.7; white-space: pre; tab-size: 2; }
+.markdown :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > div:first-of-type),
+.tool-block[data-box-expanded] .tool-card-section > .tool-section-label { min-height: 39px; display: flex; align-items: center; padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }
+.markdown [data-streamdown="code-block-body"],
+.tool-block[data-box-expanded] pre { font-size: 14px; line-height: 1.7; tab-size: 2; }
+.markdown [data-streamdown="code-block-body"] { margin: 0; padding: 14px; overflow-x: auto; background: transparent; white-space: pre; }
 .markdown [data-streamdown="code-block-body"] pre { margin: 0; font-size: inherit; color: var(--sdm-fg, inherit); }
 .markdown [data-streamdown="code-block-body"] span[style] { color: var(--sdm-c, inherit); }
 .markdown [data-streamdown="code-block-body"] code { display: block; font-size: inherit; }

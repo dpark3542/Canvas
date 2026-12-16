@@ -149,6 +149,14 @@ test('Windows tool rows open directly at the top with one scrollbar', async ({ p
     await page.getByTitle('Show activity').click();
     const row = page.locator('.tool-block > summary').filter({ hasText: 'git status --short --branch' });
     await expect(row).not.toContainText('cmd.exe');
+    const headline = row.locator('.shell-headline');
+    await expect(headline).toHaveJSProperty('textContent', 'Ran git status --short --branch');
+    // The sole separator is a literal space, not an extra flex gap.
+    expect(await headline.evaluate(element => {
+      const label = element.querySelector('.tool-label')!;
+      const command = element.querySelector('.command-hint')!;
+      return Math.abs(command.getBoundingClientRect().left - label.getBoundingClientRect().right);
+    })).toBeLessThan(0.5);
     const powershell = page.locator('.tool-block > summary').filter({ hasText: 'git ls-tree -r --full-tree HEAD' });
     await expect(powershell).not.toContainText('powershell.exe');
     await expect(row.locator('.disclosure-chevron')).toHaveCount(0);
@@ -227,5 +235,50 @@ test('sent code fences preserve all opening text without treating it as a langua
     await blocks.first().getByRole('button', { name: 'Expand code block' }).click();
     const overlay = page.getByRole('dialog', { name: 'Expanded code block' });
     await expect(overlay.locator('pre')).toHaveCSS('color', 'rgb(38, 38, 38)');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('expanded Python matches regular code blocks and copies the original shell command', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText(value: string) { document.documentElement.dataset.clipboard = value; return Promise.resolve(); },
+      } });
+    });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('python-tool-overlay');
+    await prompt.press('Enter');
+    await page.getByTitle('Show activity').click();
+    await page.locator('.tool-block > summary').filter({ hasText: 'python3 -' }).click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    const python = overlay.locator('pre[data-language="python"]');
+    const source = 'def f(x):\n    return x + 1\n\nprint(f(4))';
+    await expect(python).toHaveJSProperty('textContent', source);
+    await expect(python.locator('span[style*="color"]').first()).toBeVisible();
+    const output = overlay.getByRole('region', { name: 'Command output' });
+    await expect(output).toHaveText('5');
+    const regular = page.locator('[data-streamdown="code-block"]');
+    const expectSameStyle = async (actual: Locator, reference: Locator, props: string[]) => {
+      for (const property of props) {
+        const value = await reference.evaluate((node, name) => getComputedStyle(node).getPropertyValue(name), property);
+        await expect(actual).toHaveCSS(property, value);
+      }
+    };
+    const typography = ['font-family', 'font-size', 'line-height', 'tab-size'];
+    const regularCode = regular.locator('pre');
+    await expectSameStyle(python, regularCode, typography);
+    await expectSameStyle(output.locator('pre'), regularCode, typography);
+    await expectSameStyle(overlay.locator('.tool-detail-card'), regular, ['background-color', 'border-top-color', 'border-top-left-radius']);
+    await expectSameStyle(overlay.getByText('Python', { exact: true }), regular.locator('[data-streamdown="code-block-header"]'), ['color', 'font-size', 'min-height', 'padding-inline-start', 'border-bottom-width']);
+    await expect(output.locator('pre')).toHaveCSS('white-space', 'pre-wrap');
+    await overlay.getByRole('button', { name: 'Copy command', exact: true }).click();
+    await expect(page.locator('html')).toHaveAttribute('data-clipboard', "python3 - <<'PY'\n" + source + '\nPY');
+    await page.keyboard.press('Escape');
+    await page.locator('.tool-block > summary').filter({ hasText: 'python demo.py' }).click();
+    await expect(overlay.locator('pre.tool-arguments')).toHaveText('python demo.py');
+    await expect(python).toHaveCount(0);
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });

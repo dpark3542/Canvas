@@ -36,6 +36,16 @@ test('DOM-provided Markdown boundaries come between paragraph and message', () =
   const result = expansions(text, 2, { blocks: [{ start: 0, end }] });
   assert.deepEqual(result, ['One', 'One sentence.', text.slice(0, end), text]);
 });
+test('balanced expressions expand through arguments, delimiters, calls, and prose', () => {
+  assert.deepEqual(expansions('Use f(x+y) here.', 6), ['x', 'x+y', '(x+y)', 'f(x+y)', 'Use f(x+y) here.']);
+  const nested = 'Use f(a, g(x+y)) here.';
+  assert.deepEqual(expansions(nested, nested.indexOf('x')), ['x', 'x+y', '(x+y)', 'g(x+y)', 'a, g(x+y)', '(a, g(x+y))', 'f(a, g(x+y))', nested]);
+  const indexed = 'Take v[i+1] now.';
+  assert.deepEqual(expansions(indexed, indexed.indexOf('i')), ['i', 'i+1', '[i+1]', 'v[i+1]', indexed]);
+  const quoted = 'Use f(")", x+y) here.';
+  assert.deepEqual(expansions(quoted, quoted.indexOf('x')), ['x', 'x+y', '")", x+y', '(")", x+y)', 'f(")", x+y)', quoted]);
+  assert.deepEqual(expansions('Use f(x+y here.', 6), ['x', 'Use f(x+y here.']);
+});
 test('Unicode and combining marks never get split by expansion', () => {
   for (const text of ['café noir.', 'cafe\u0301 noir.', '你好世界。下一个句子。', 'Hello 🚀 world.']) {
     const ranges = expansions(text, text.includes('🚀') ? 7 : 1);

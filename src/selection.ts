@@ -1,6 +1,6 @@
 export type TextRange = { start: number; end: number };
 type DirectedRange = TextRange & { backward: boolean };
-export type SemanticContext = { paragraphs?: TextRange[]; blocks?: TextRange[] };
+export type SemanticContext = { paragraphs?: TextRange[]; blocks?: TextRange[]; structures?: TextRange[] };
 const contains = (outer: TextRange, inner: TextRange) => outer.start <= inner.start && outer.end >= inner.end;
 const equal = (a: TextRange, b: TextRange) => a.start === b.start && a.end === b.end;
 function trimRange(text: string, range: TextRange): TextRange {
@@ -20,6 +20,38 @@ export function paragraphRanges(text: string): TextRange[] {
   return ranges.filter(r => r.end > r.start);
 }
 
+// Balanced groups supplement prose segmentation; this is not a source parser.
+function expressionRanges(text: string, base: number): TextRange[] {
+  const result: TextRange[] = [];
+  const delimiters: Record<string, string> = { '(': ')', '[': ']', '{': '}', '⟨': '⟩', '⌊': '⌋', '⌈': '⌉' };
+  const stack: { at: number; end: string; head?: number; commas: number[] }[] = [];
+  const add = (start: number, end: number) => {
+    const range = trimRange(text, { start, end });
+    if (range.end > range.start) result.push({ start: base + range.start, end: base + range.end });
+  };
+  let previous: { start: number; end: number; callable: boolean } | undefined;
+  for (const match of text.matchAll(/"(?:[^"\\\n]|\\.)*"|(?<![\p{L}\p{N}])'(?:[^'\\\n]|\\.)*'|[$_\p{L}][$_\p{L}\p{N}\p{M}]*|[()[\]{},⟨⟩⌊⌋⌈⌉]/gu)) {
+    const token = match[0], at = match.index;
+    if (delimiters[token]) {
+      const head = (token === '(' || token === '[') && previous?.callable && previous.end === at ? previous.start : undefined;
+      stack.push({ at, end: delimiters[token], head, commas: [] });
+    } else if (token === ',' && stack.length) {
+      stack.at(-1)!.commas.push(at);
+    } else if (Object.values(delimiters).includes(token)) {
+      const group = stack.pop();
+      if (group?.end === token) {
+        let part = group.at + 1;
+        for (const end of [...group.commas, at]) { add(part, end); part = end + 1; }
+        add(group.at + 1, at);
+        add(group.at, at + token.length);
+        if (group.head !== undefined) add(group.head, at + token.length);
+      } else stack.length = 0;
+    }
+    previous = { start: at, end: at + token.length, callable: /^[$_\p{L}]/u.test(token) };
+  }
+  return result;
+}
+
 // Offsets are UTF-16, matching DOM Range and textarea APIs. Intl handles words and
 // sentences across scripts, surrogate pairs and combining marks without a regex tokenizer.
 export function expandOffsets(text: string, current: TextRange, context: SemanticContext = {}): TextRange | undefined {
@@ -28,14 +60,19 @@ export function expandOffsets(text: string, current: TextRange, context: Semanti
   const paragraph = [...paragraphs].filter(r => contains(r, current)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0] ?? { start: 0, end: text.length };
   const source = text.slice(paragraph.start, paragraph.end);
   const candidates: TextRange[] = [];
-  for (const part of new Intl.Segmenter(undefined, { granularity: 'word' }).segment(source)) {
-    if (!part.isWordLike && !/\S/u.test(part.segment)) continue;
-    candidates.push({ start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length });
+  const segments = [...new Intl.Segmenter(undefined, { granularity: 'word' }).segment(source)];
+  const segmentRange = (part: (typeof segments)[number]) => ({
+    start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length,
+  });
+  const atWord = current.start === current.end && segments.some(part => part.isWordLike && contains(segmentRange(part), current));
+  for (const part of segments) {
+    if (!part.isWordLike && (atWord || !/\S/u.test(part.segment))) continue;
+    candidates.push(segmentRange(part));
   }
   for (const part of new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(source)) {
     candidates.push(trimRange(text, { start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length }));
   }
-  candidates.push(...paragraphs, ...context.blocks ?? [], { start: 0, end: text.length });
+  candidates.push(...expressionRanges(source, paragraph.start), ...context.structures ?? [], ...paragraphs, ...context.blocks ?? [], { start: 0, end: text.length });
   return candidates.filter(r => contains(r, current) && !equal(r, current)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
 }
 
@@ -43,11 +80,11 @@ const paragraphSelector = 'p,pre,li,td,th,h1,h2,h3,h4,h5,h6';
 const blockSelector = '[data-markdown-block],ul,ol,blockquote,table,pre';
 const proseSelector = paragraphSelector + ',blockquote,summary,label';
 const ignoredSelector = 'button,input,textarea,select,script,style,svg,math,[hidden],[aria-hidden="true"],[data-selection-ignore],.katex-mathml,[data-streamdown="code-block-header"]';
-type Span = { node: Text; start: number; end: number; math?: never; displayGlyph?: true } |
-  { node: Element; start: number; end: number; math: true; displayGlyph?: never };
-type DomText = { text: string; spans: Span[]; paragraphs: TextRange[]; blocks: TextRange[] };
+type Span = { node: Text; start: number; end: number; math?: never; mathGlyph?: true } |
+  { node: Element; start: number; end: number; math: true; mathGlyph?: never };
+type DomText = { text: string; spans: Span[]; paragraphs: TextRange[]; blocks: TextRange[]; structures?: TextRange[] };
 
-export function domText(root: HTMLElement, includeMath: boolean | 'display-glyphs' = false): DomText {
+export function domText(root: HTMLElement, includeMath: boolean | 'display-glyphs' | 'math-glyphs' = false): DomText {
   const document = root.ownerDocument;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | (includeMath ? NodeFilter.SHOW_ELEMENT : 0));
   const spans: Span[] = [];
@@ -56,7 +93,8 @@ export function domText(root: HTMLElement, includeMath: boolean | 'display-glyph
     const node = walker.currentNode;
     const element = node instanceof Element ? node : node.parentElement;
     if (!element) continue;
-    const rendered = includeMath === 'display-glyphs' && element.closest('.katex-display .katex-html');
+    const rendered = includeMath === 'math-glyphs' ? element.closest('.katex-html')
+      : includeMath === 'display-glyphs' && element.closest('.katex-display .katex-html');
     // KaTeX marks its visual copy aria-hidden because it also exposes MathML.
     // Let annotations address these visible glyphs, not the hidden MathML.
     const ignored = element.closest(ignoredSelector);
@@ -69,7 +107,7 @@ export function domText(root: HTMLElement, includeMath: boolean | 'display-glyph
       const visual = node.querySelector('.katex-html');
       if (!tex || !visual?.getClientRects().length) continue;
       const display = node.closest('.katex-display');
-      if (display && includeMath === 'display-glyphs') continue;
+      if (includeMath === 'math-glyphs' || (display && includeMath === 'display-glyphs')) continue;
       const block = display ?? node.closest(paragraphSelector);
       if (spans.length && block !== previousBlock && (block || previousBlock)) text += '\n\n';
       const start = text.length;
@@ -86,7 +124,7 @@ export function domText(root: HTMLElement, includeMath: boolean | 'display-glyph
     if (spans.length && block !== previousBlock && (block || previousBlock)) text += '\n\n';
     const start = text.length;
     text += node.data;
-    spans.push({ node, start, end: text.length, ...(rendered ? { displayGlyph: true } : {}) });
+    spans.push({ node, start, end: text.length, ...(rendered ? { mathGlyph: true } : {}) });
     previousBlock = block;
   }
   function ranges(selector: string): TextRange[] {
@@ -95,7 +133,24 @@ export function domText(root: HTMLElement, includeMath: boolean | 'display-glyph
       return inside.length ? [{ start: inside[0].start, end: inside.at(-1)!.end }] : [];
     });
   }
-  return { text, spans, paragraphs: ranges(paragraphSelector), blocks: ranges(blockSelector) };
+  const glyphs = includeMath === 'math-glyphs';
+  const structures = glyphs ? ranges('code:not(pre code)') : undefined;
+  if (structures) {
+    const math = new Map<Element, TextRange>();
+    for (const { node, start, end, mathGlyph } of spans) {
+      if (!mathGlyph) continue;
+      structures.push({ start, end });
+      for (let element = node.parentElement; element && element !== root; element = element.parentElement) {
+        if (element.matches('.mord,.mfrac,.sqrt,.mop,.mtext,.katex-html')) {
+          const range = math.get(element);
+          if (range) range.end = end; else math.set(element, { start, end });
+        }
+        if (element.matches('.katex-html')) break;
+      }
+    }
+    for (const range of math.values()) structures.push(range);
+  }
+  return { text, spans, paragraphs: ranges(glyphs ? paragraphSelector + ',.katex-display' : paragraphSelector), blocks: ranges(blockSelector), structures };
 }
 export function offsetAt(spans: Span[], node: Node, offset: number, end = false): number {
   for (const span of spans) {
@@ -115,7 +170,7 @@ export function pointAt(spans: Span[], offset: number, end: boolean): [Node, num
   const boundary = (span: Span, end: boolean): [Node, number] => [span.node, end ? (span.math ? span.node.childNodes.length : span.node.length) : 0];
   for (let i = 0; i < spans.length; i++) {
     const span = spans[i];
-    if (!end && offset === span.end && spans[i + 1]?.start === offset && (span.math || span.displayGlyph || spans[i + 1]?.math || spans[i + 1]?.displayGlyph)) continue;
+    if (!end && offset === span.end && spans[i + 1]?.start === offset && (span.math || span.mathGlyph || spans[i + 1]?.math || spans[i + 1]?.mathGlyph)) continue;
     if (offset < span.start) {
       const previous = spans[Math.max(0, i - 1)];
       return end ? boundary(previous, true) : boundary(span, false);
@@ -147,7 +202,9 @@ function capture(document: Document): SelectionContext | undefined {
   const nativeRange = selection.getRangeAt(0);
   const ancestor = nativeRange.commonAncestorContainer;
   const element = ancestor instanceof HTMLElement ? ancestor : ancestor.parentElement;
-  if (!element?.closest('.app') || element.closest(ignoredSelector)) return;
+  if (!element?.closest('.app')) return;
+  const ignored = element.closest(ignoredSelector);
+  if (ignored && !ignored.matches('.katex-html')) return;
   const editing = active instanceof HTMLElement && active.isContentEditable
     ? active.closest<HTMLElement>('[contenteditable]:not([contenteditable="false"])') ?? active : undefined;
   const message = element.closest<HTMLElement>('[data-message]');
@@ -156,7 +213,7 @@ function capture(document: Document): SelectionContext | undefined {
   // Keep expansion local to the text being read, not the entire application.
   if (root.matches('.app,main,aside,nav,header,footer') ||
       !root.contains(nativeRange.startContainer) || !root.contains(nativeRange.endContainer)) return;
-  const content = domText(root);
+  const content = domText(root, 'math-glyphs');
   if (!content.spans.length) return;
   const range = {
     start: offsetAt(content.spans, nativeRange.startContainer, nativeRange.startOffset),
