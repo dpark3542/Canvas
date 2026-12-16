@@ -451,7 +451,7 @@ export class FakeCodex implements CodexRpc {
       }
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'npm test', commandActions: [{ type: 'unknown' }], aggregatedOutput: 'Fixture shell output', exitCode: 0 });
       for (const tool of ['search', 'fetch']) {
-        this.fixtureTool(thread, turn, { type: 'mcpToolCall', server: 'openai_developer_docs', tool, arguments: { query: 'sandbox' }, result: { content: [{ type: 'text', text: 'Fixture documentation' }] }, error: null });
+        this.fixtureTool(thread, turn, { type: 'mcpToolCall', server: 'openai_developer_docs', tool, arguments: { query: 'sandbox' }, result: { content: [{ type: 'text', text: 'Fixture documentation' }, { type: 'text', text: '{"large":9007199254740993}' }], structuredContent: { matches: [{ id: 7, ready: true }] } }, error: null });
       }
       if (prompt === 'codex-tool-activity') this.answer(thread, turn, 'All fixture tools completed.');
       return;

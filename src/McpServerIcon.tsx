@@ -1,36 +1,46 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Icon } from './Icon.tsx';
 
-type Sources = { sessionId: string; requests: Map<string, Promise<string | null>> };
+type Sources = { sessionId?: string; overrides?: Record<string, string>; requests: Map<string, Promise<string | null>> };
 const McpIcons = createContext<Sources | undefined>(undefined);
 
-export function McpIconScope({ sessionId, children }: { sessionId?: string; children: ReactNode }) {
-  const scope = useMemo<Sources | undefined>(() => sessionId ? { sessionId, requests: new Map() } : undefined, [sessionId]);
+export function McpIconScope({ sessionId, overrides, children }: { sessionId?: string; overrides?: Record<string, string>; children: ReactNode }) {
+  const requests = useMemo(() => new Map<string, Promise<string | null>>(), [sessionId]);
+  const scope = useMemo<Sources>(() => ({ sessionId, requests, overrides }), [sessionId, requests, overrides]);
   return <McpIcons.Provider value={scope}>{children}</McpIcons.Provider>;
 }
 
 export function McpServerIcon({ server, size = 16 }: { server: string; size?: number }) {
   const scope = useContext(McpIcons);
-  const [asset, setAsset] = useState<{ scope: Sources; server: string; src: string }>();
-  const [failed, setFailed] = useState<string>();
+  const [asset, setAsset] = useState<{ sessionId: string; server: string; src: string }>();
+  const { sessionId, requests } = scope ?? {};
   useEffect(() => {
-    if (!scope) return;
+    if (!sessionId || !requests) return;
     let ignore = false;
-    let request = scope.requests.get(server);
+    let request = requests.get(server);
     if (!request) {
-      request = fetch('/api/mcp-icon?' + new URLSearchParams({ session: scope.sessionId, server }))
+      request = fetch('/api/mcp-icon?' + new URLSearchParams({ session: sessionId, server }))
         .then(async response => {
-          if (!response.ok) { scope.requests.delete(server); return null; }
+          if (!response.ok) { requests.delete(server); return null; }
           const { src } = await response.json();
           return typeof src === 'string' ? src : null;
-        }).catch(() => { scope.requests.delete(server); return null; });
-      scope.requests.set(server, request);
+        }).catch(() => { requests.delete(server); return null; });
+      requests.set(server, request);
     }
-    void request.then(src => { if (!ignore && src) setAsset({ scope, server, src }); });
+    void request.then(src => { if (!ignore && src) setAsset({ sessionId, server, src }); });
     return () => { ignore = true; };
-  }, [scope, server]);
-  const src = asset?.scope === scope && asset?.server === server ? asset.src : undefined;
-  return src && failed !== src
-    ? <img className="mcp-server-icon" src={src} width={size} height={size} alt="" decoding="async" referrerPolicy="no-referrer" onError={() => setFailed(src)} />
+  }, [sessionId, requests, server]);
+  const src = asset?.sessionId === sessionId && asset?.server === server ? asset.src : undefined;
+  const custom = scope?.overrides && Object.hasOwn(scope.overrides, server) ? scope.overrides[server] : undefined;
+  return <McpIconImage custom={custom} src={src} size={size} />;
+}
+
+export function McpIconImage({ custom, src, size = 16 }: { custom?: string; src?: string | null; size?: number }) {
+  const [failed, setFailed] = useState<string>();
+  const [advertisedFailed, setAdvertisedFailed] = useState<string>();
+  const fromOverride = !!custom && failed !== custom;
+  const selected = fromOverride ? custom : src && src !== advertisedFailed ? src : undefined;
+  return selected
+    ? <img className="mcp-server-icon" src={selected} width={size} height={size} alt="" decoding="async" referrerPolicy="no-referrer" onError={() => (fromOverride ? setFailed : setAdvertisedFailed)(selected)} />
     : <Icon name="tool" size={size} />;
 }

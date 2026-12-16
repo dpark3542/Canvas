@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { selectMcpServerIcon } from '../server/mcp-icons.ts';
+import { customMcpIcon, mcpServerRows, selectMcpServerIcon, validateMcpIconOverrides } from '../server/mcp-icons.ts';
 
 const host = 'https://mcp.example.invalid';
 const name = 'docs';
@@ -25,4 +25,14 @@ test('MCP icon falls back for missing, ambiguous, or unsuitable metadata', () =>
     { src: 'data:image/svg+xml;base64,PHN2Zy8+' },
     { src: 'https://%fail' },
   ]), name), null);
+});
+
+test('custom icons accept bounded raster data and keep exact MCP aliases', () => {
+  const png = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=';
+  assert.equal(customMcpIcon(png), png);
+  assert.equal(Object.getOwnPropertyDescriptor(validateMcpIconOverrides({ ['__proto__']: png }), '__proto__')?.value, png);
+  for (const src of ['https://example.org/icon.png', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/png;base64,PHN2Zz4=']) {
+    assert.throws(() => customMcpIcon(src), /Choose a PNG/);
+  }
+  assert.deepEqual(mcpServerRows({ data: [{ name: 'one', tools: { x: {} } }, { name: 'other' }, null, { name: '' }] }), ['one', 'other']);
 });

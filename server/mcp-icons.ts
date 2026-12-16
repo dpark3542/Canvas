@@ -31,3 +31,41 @@ export function selectMcpServerIcon(inventory: unknown, server: string): string 
   }
   return null;
 }
+
+export function validMcpServerName(value: unknown): value is string {
+  return typeof value === 'string' && !!value.trim() && value.length <= 200 && !/[\u0000-\u001f]/.test(value);
+}
+
+export const maxMcpIconBytes = 24 * 1024;
+
+export function customMcpIcon(value: unknown): string {
+  const match = typeof value === 'string' && value.length <= Math.ceil(maxMcpIconBytes / 3) * 4 + 32
+    ? /^data:image\/(png|jpeg|webp);base64,([a-z\d+/]+={0,2})$/i.exec(value) : null;
+  if (match) {
+    const bytes = Buffer.from(match[2], 'base64');
+    if (bytes.length <= maxMcpIconBytes && bytes.toString('base64') === match[2]) {
+      const kind = match[1].toLowerCase();
+      if ((kind === 'png' && bytes.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex')))
+        || (kind === 'jpeg' && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
+        || (kind === 'webp' && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP')) return value as string;
+    }
+  }
+  throw new Error('Choose a PNG, JPEG, or WebP icon (up to 24 KiB).');
+}
+
+export function validateMcpIconOverrides(value: unknown): Record<string, string> {
+  const rows = Object.entries(object(value) ?? {});
+  if (rows.length > 32) throw new Error('At most 32 custom MCP icons can be saved.');
+  return Object.fromEntries(rows.map(([name, src]) => {
+    if (!validMcpServerName(name)) throw new Error('Invalid MCP server name.');
+    return [name, customMcpIcon(src)];
+  }));
+}
+
+export function mcpServerRows(inventory: unknown) {
+  const rows = object(inventory)?.data;
+  return Array.isArray(rows) ? rows.flatMap(row => {
+    const name = object(row)?.name;
+    return validMcpServerName(name) ? [name] : [];
+  }) : [];
+}

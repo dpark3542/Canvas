@@ -93,6 +93,7 @@ export type Metadata = Preferences & {
   folderPrompts?: Record<string, string>;
   folderPromptSessions?: string[];
   rightPaneWidth?: number;
+  mcpIconOverrides?: Record<string, string>;
 };
 export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };

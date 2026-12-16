@@ -568,8 +568,8 @@ function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?:
   </button>;
 }
 
-export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
-  transcript: Transcript; sessionId?: string; followSent?: number; cwd: string; vscodeSSHHost?: string; history: HistoryPosition; onLoadEarlier: (before: string, signal: AbortSignal) => Promise<HistoryPage>;
+export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, mcpIconOverrides, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
+  transcript: Transcript; sessionId?: string; followSent?: number; cwd: string; vscodeSSHHost?: string; mcpIconOverrides?: Record<string, string>; history: HistoryPosition; onLoadEarlier: (before: string, signal: AbortSignal) => Promise<HistoryPage>;
   searchFocus?: string; onSearchFocusDone?: (found: boolean) => void;
   annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
@@ -858,7 +858,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       return next;
     });
   }
-  return <McpIconScope sessionId={sessionId}><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
+  return <McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
     // A delayed scroll event from our prepend/resize correction must not replace
     // the retained anchor after an intervening intrinsic-size change.

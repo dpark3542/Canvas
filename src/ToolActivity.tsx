@@ -6,14 +6,20 @@ import { Icon } from './Icon.tsx';
 import { McpServerIcon } from './McpServerIcon.tsx';
 import { copyText } from './CopyButton.tsx';
 import { inlinePython } from './python-command.ts';
+import { prettyToolJson } from './tool-json.ts';
 import './tool-activity.css';
 
-export function ToolOutput({ content }: { content: unknown }) {
+export function ToolOutput({ content, mcp }: { content: unknown; mcp?: boolean }) {
   if (!Array.isArray(content)) return null;
   return content.map((block, index) => {
-    if (block?.type === 'text') return <pre className="tool-output" key={index}>{block.text}</pre>;
+    if (block?.type === 'text' && typeof block.text === 'string') {
+      const json = mcp ? prettyToolJson(block.text) : undefined;
+      return json !== undefined || (mcp && block.json)
+        ? <ToolCode className="tool-output" key={index} source={json ?? block.text} language="json" />
+        : <pre className="tool-output" key={index}>{block.text}</pre>;
+    }
     if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <span key={index} className="embedded-image-block"><img className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" loading="lazy" decoding="async" /></span>;
-    return null;
+    return mcp ? <ToolCode className="tool-output" key={index} source={JSON.stringify(block, null, 2)} language="json" /> : null;
   });
 }
 
@@ -106,47 +112,60 @@ function ToolFileDiff({ patches, source }: { patches: FilePatch[]; source?: stri
   </div>;
 }
 
-function ToolPython({ script, ...props }: { script: string } & ComponentPropsWithoutRef<'pre'>) {
-  const [highlight, setHighlight] = useState<{ script: string; tokens: HighlightResult['tokens'] }>();
+function ToolCode({ source, language, ...props }: { source: string; language: 'python' | 'json' } & ComponentPropsWithoutRef<'pre'>) {
+  const [highlight, setHighlight] = useState<{ source: string; language: string; tokens: HighlightResult['tokens'] }>();
   useEffect(() => {
-    if (script.length > 32_000) return; // Keep very large command bodies responsive.
+    if (source.length > 32_000) return;
     let active = true;
     const ready = ({ tokens }: HighlightResult) => {
-      if (active && tokens.map(line => line.map(token => token.content).join('')).join('\n') === script) setHighlight({ script, tokens });
+      if (active && tokens.map(line => line.map(token => token.content).join('')).join('\n') === source) setHighlight({ source, language, tokens });
     };
-    const result = code.highlight({ code: script, language: 'python', themes: code.getThemes() }, ready);
+    const result = code.highlight({ code: source, language, themes: code.getThemes() }, ready);
     if (result) ready(result);
     return () => { active = false; };
-  }, [script]);
-  return <pre {...props} data-language="python"><code>{highlight?.script === script ? highlight.tokens.map((line, row) => (
+  }, [source, language]);
+  return <pre {...props} data-language={language}><code>{highlight?.source === source && highlight.language === language ? highlight.tokens.map((line, row) => (
     <span key={row}>{row > 0 && '\n'}{line.map((token, index) => <span key={index} style={{ color: typeof token.htmlStyle === 'object' ? token.htmlStyle.color : token.color }}>{token.content}</span>)}</span>
-  )) : script}</code></pre>;
+  )) : source}</code></pre>;
 }
 
-function ToolDetailCard({ command, args, raw, execution, state, busy, source, edit, onInspect }: {
-  command?: string; args: unknown; raw?: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string; edit?: boolean; onInspect?: () => void;
+function mcpOutput(details: unknown) {
+  const native = (details as { type?: string; result?: { content?: unknown[]; structuredContent?: unknown }; error?: unknown } | undefined);
+  if (native?.type !== 'mcpToolCall') return;
+  const payload = native.result;
+  if (!payload) return;
+  const blocks = Array.isArray(payload.content) ? payload.content : [];
+  if (payload.structuredContent === undefined) return blocks.length ? blocks : undefined;
+  return [{ type: 'text', text: JSON.stringify(payload.structuredContent, null, 2), json: true }, ...blocks];
+}
+
+function ToolDetailCard({ command, args, raw, execution, state, busy, source, edit, mcp }: {
+  command?: string; args: unknown; raw?: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string; edit?: boolean; mcp?: boolean;
 }) {
   const result = execution?.result;
   const contents = result?.content;
   const detail = result?.details;
   const patches = edit ? filePatches(args) : [];
   const showDiff = patches.some(patch => !!patch.diff);
-  const rawDetails = showDiff ? { arguments: args, output: contents, details: detail } : detail;
-  const hasOutput = !!contents?.some(block => block.type === 'image' || !!block.text);
+  const renderedOutput = mcp ? mcpOutput(detail) : undefined;
+  const hasOutput = !!renderedOutput?.length || !!contents?.some(block => block.type === 'image' || !!block.text);
   const copyable = command ? contents?.filter(block => block.type === 'text').map(block => block.text).join('\n') : undefined;
   const missingArguments = execution?.record && execution.record.arguments === undefined && args === undefined;
   const exitCode = command && detail && typeof detail === 'object' && 'exitCode' in detail && typeof detail.exitCode === 'number' ? detail.exitCode : undefined;
   const status = state === 'complete' ? 'Success' : state === 'error' ? (exitCode === undefined ? 'Failed' : `Exit code ${exitCode}`)
     : state === 'running' ? 'Running' : state === 'pending' ? 'Starting…' : 'Not completed';
   const script = command && inlinePython(command);
-  const argsText = showDiff ? undefined : command ? shellCommandLabel(command) : raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(args, null, 2);
+  const streamingArgs = raw !== undefined && !execution;
+  const argsText = showDiff ? undefined : command ? shellCommandLabel(command) : streamingArgs ? raw || 'Preparing arguments…' : JSON.stringify(args, null, 2);
+  const jsonArgs = !mcp || argsText === undefined ? undefined : streamingArgs ? prettyToolJson(argsText) : argsText;
   return <div className="tool-body tool-detail-card">
     {showDiff ? <ToolFileDiff patches={patches} source={source} /> : <>
     <div className="tool-card-section">
       <div className="tool-section-label">{script ? 'Python' : command ? 'Command' : 'Arguments'}</div>
       {missingArguments ? <p className="tool-history-note">Arguments not retained by Codex{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p>
         : <div className="tool-card-content">
-          {script ? <ToolPython className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} title={command} script={script} />
+          {script ? <ToolCode className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} title={command} source={script} language="python" />
+            : jsonArgs !== undefined ? <ToolCode className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} source={jsonArgs} language="json" />
             : <pre className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} title={command}>{argsText}</pre>}
           {command && <ToolCopy text={command} label="Copy command" />}
         </div>}
@@ -154,7 +173,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
     <div className="tool-card-section">
       <div className="tool-section-label">{result?.edited ? 'Edited output' : execution?.running && busy && hasOutput ? 'Live output' : 'Output'}</div>
       {hasOutput ? <div className="tool-card-content">
-        <div className="tool-card-output" role="region" aria-label={command ? 'Command output' : 'Tool output'} data-annotation-source={source ? `${source}|output` : undefined}><ToolOutput content={contents} /></div>
+        <div className="tool-card-output" role="region" aria-label={command ? 'Command output' : 'Tool output'} data-annotation-source={source ? `${source}|output` : undefined}><ToolOutput content={renderedOutput ?? contents} mcp={mcp} /></div>
         {copyable && <ToolCopy text={copyable} label="Copy command output" />}
       </div> : <div className="tool-empty-output">
         {busy && (state === 'running' || state === 'pending') ? 'Waiting for output…' : execution?.record && !result ? 'Output not retained by Codex.' : 'No output'}
@@ -162,7 +181,6 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
       </div>}
     </div>
     </>}
-    {!command && rawDetails !== undefined && <Disclosure className="tool-details" summary={<><span>Result details</span><span className="disclosure-chevron"><Icon name="chevron" size={11} /></span></>} onInspect={onInspect}>{() => <pre>{JSON.stringify(rawDetails, null, 2)}</pre>}</Disclosure>}
     <div className="tool-card-status" data-status={state}>
       {state === 'complete' && <Icon name="check" size={13} />}{status}
     </div>
@@ -208,7 +226,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
     <ToolCallDuration execution={execution} state={state} />
   </>;
   const body = () => <>
-    <ToolDetailCard edit={presentation.kind === 'edit'} command={command} args={actual} raw={raw} execution={execution} state={state} busy={busy} source={source} onInspect={onInspect} />
+    <ToolDetailCard mcp={!!integrationName || nativeDetail?.type === 'mcpToolCall'} edit={presentation.kind === 'edit'} command={command} args={actual} raw={raw} execution={execution} state={state} busy={busy} source={source} />
     {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} embedded />)}</ActivityStack>}
   </>;
   return <div className="tool-activity" data-annotation-source={source}>

@@ -8,12 +8,12 @@ import type { CanvasCommand, NewChatSettings } from '../shared.ts';
 import { UNSORTED } from '../folders.ts';
 import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict } from './agent.ts';
-import { CodexAppServer, type CodexRpc } from './codex.ts';
+import { boundedCodexRequest, CodexAppServer, type CodexRpc } from './codex.ts';
 import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts, workingDirectory } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
 import { workspaceImage } from './images.ts';
 import { openWorkspaceVideo, videoRange } from './videos.ts';
-import { selectMcpServerIcon } from './mcp-icons.ts';
+import { customMcpIcon, mcpServerRows, selectMcpServerIcon, validMcpServerName } from './mcp-icons.ts';
 import { pipeline } from 'node:stream/promises';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 import { listHooks, setHookState } from './hooks.ts';
@@ -286,6 +286,27 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             return;
           } finally { await video.handle.close().catch(() => {}); }
         }
+        if (path === '/api/mcp-servers' && req.method === 'GET') {
+          const session = agent.view.state?.sessionFile;
+          const threadId = agent.activeNativeThreadId(session);
+          const names = new Set<string>();
+          const inventories: unknown[] = [];
+          let cursor: string | undefined;
+          const seen = new Set<string>();
+          do {
+            const inventory = await boundedCodexRequest<{ nextCursor?: string | null; data: unknown[] }>(codex, 'mcpServerStatus/list',
+              { ...(threadId ? { threadId } : {}), cursor, limit: 100, detail: 'toolsAndAuthOnly' }, 4000).catch(() => null);
+            if (!inventory || !Array.isArray(inventory.data)) return json(res, 503, { error: 'Couldn’t load MCP servers.' });
+            inventories.push(...inventory.data);
+            for (const name of mcpServerRows(inventory)) names.add(name);
+            cursor = typeof inventory.nextCursor === 'string' ? inventory.nextCursor : undefined;
+            if (cursor && (seen.has(cursor) || seen.size >= 20)) return json(res, 503, { error: 'Couldn’t load the complete MCP server list.' });
+            if (cursor) seen.add(cursor);
+          } while (cursor);
+          if (session !== agent.view.state?.sessionFile) return json(res, 409, { error: 'The active session changed. Reopen MCP to retry.' });
+          return json(res, 200, { servers: [...names].sort((a, b) => a.localeCompare(b)).map(name =>
+            ({ name, src: selectMcpServerIcon({ data: inventories }, name) })) });
+        }
         if (path === '/api/mcp-icon' && req.method === 'GET') {
           const session = url.searchParams.get('session') ?? undefined;
           const server = url.searchParams.get('server');
@@ -450,6 +471,18 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             const current = metadata.get();
             if (id === UNSORTED || !current.groups.some(folder => folder.id === id)) throw new Conflict('This folder’s working directory cannot be changed.');
             const next = await agent.savePreferences({ ...current, groups: current.groups.map(folder => folder.id === id ? { ...folder, cwd } : folder) });
+            publish('metadata', next);
+            return json(res, 200, next);
+          }
+          case '/api/mcp-icon': {
+            const { server, src } = input;
+            if (!validMcpServerName(server)) throw new Error('Invalid MCP server name.');
+            const icon = src === null ? null : customMcpIcon(src);
+            const next = await metadata.update(current => {
+              const overrides = icon === null ? { ...current.mcpIconOverrides } : { ...current.mcpIconOverrides, [server]: icon };
+              if (icon === null) delete overrides[server];
+              return { ...current, mcpIconOverrides: overrides };
+            });
             publish('metadata', next);
             return json(res, 200, next);
           }

@@ -27,9 +27,9 @@
 .tool-card-section :is(.tool-empty-output, .tool-history-note) { color: var(--activity-text); }
 .tool-block[data-box-expanded] .tool-detail-card { border-radius: 11px; padding: 0; }
 .tool-block[data-box-expanded] .tool-card-section { gap: 0; padding: 0; }
-.tool-block[data-box-expanded] :is(.tool-card-content, .tool-card-section > .tool-history-note, .tool-empty-output, .tool-file-diffs, .tool-details) { padding: 14px; }
+.tool-block[data-box-expanded] :is(.tool-card-content, .tool-card-section > .tool-history-note, .tool-empty-output, .tool-file-diffs) { padding: 14px; }
 .tool-block[data-box-expanded] .tool-card-status { padding-inline: 14px; }
-.tool-arguments[data-language="python"] code { font: inherit; }
+.tool-detail-card pre[data-language] > code { font: inherit; }
 .tool-file-diff { min-width: 0; }
 .tool-file-diff + .tool-file-diff { margin-top: 8px; }
 .tool-file-path { font-weight: 600; overflow-wrap: anywhere; padding-block: 4px; }

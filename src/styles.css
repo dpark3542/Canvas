@@ -338,9 +338,9 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown .katex-display { display: block; overflow-x: auto; padding-block: 2px; }
 .markdown .katex-display > .katex { display: inline-block; min-width: 100%; }
 .thinking, .activity-group { margin: 14px 0 18px; color: var(--activity-text); font-size: inherit; line-height: inherit; }
-:is(.thinking, .activity-group, .tool-block, .tool-details) > summary { display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none; width: fit-content; max-width: 100%; min-height: 28px; }
-:is(.thinking, .activity-group, .tool-block, .tool-details) > summary::-webkit-details-marker { display: none; }
-:is(.thinking, .activity-group, .tool-block, .tool-details) > summary:hover { color: var(--text); }
+:is(.thinking, .activity-group, .tool-block) > summary { display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none; width: fit-content; max-width: 100%; min-height: 28px; }
+:is(.thinking, .activity-group, .tool-block) > summary::-webkit-details-marker { display: none; }
+:is(.thinking, .activity-group, .tool-block) > summary:hover { color: var(--text); }
 .disclosure-chevron { display: inline-flex; flex-shrink: 0; opacity: .65; transition: transform var(--motion-pane) var(--motion-ease), opacity var(--motion-fast); }
 details[open] > summary > .disclosure-chevron { transform: rotate(90deg); }
 summary:hover > .disclosure-chevron { opacity: 1; }
@@ -366,7 +366,6 @@ summary:hover > .disclosure-chevron { opacity: 1; }
 .tool-arguments { color: var(--activity-text); }
 .tool-output { color: var(--text); }
 .tool-empty-output { margin: 5px 0 12px; font-size: 12px; }
-.tool-details > summary { font-size: 11px; min-height: 24px; }
 .tool-error > summary > :is(.tool-symbol, .tool-label) { color: var(--error); }
 .tool-preview { border-left: 1px solid var(--border); padding-left: 11px; margin: 2px 0 10px 7px; max-height: 5em; overflow: hidden; white-space: pre; color: var(--activity-text); font-size: 11px; line-height: 1.6; }
 .tool-block[open] + .tool-preview { display: none; }
@@ -454,7 +453,7 @@ dialog textarea { resize: vertical; line-height: 1.6; }
   to { grid-template-rows: minmax(0, 1fr); opacity: 1; overflow: clip; }
 }
 .activity-shimmer { color: transparent; background: linear-gradient(100deg, var(--activity-text) 25%, var(--text) 45%, var(--activity-text) 65%); background-size: 250% 100%; background-clip: text; -webkit-background-clip: text; animation: activity-shimmer 2s linear infinite; }
-:is(.thinking, .activity-group, .tool-block, .tool-details)[open] > :not(summary, .motion-expand), dialog[open] { animation: surface-reveal var(--motion-pane) var(--motion-ease); }
+:is(.thinking, .activity-group, .tool-block)[open] > :not(summary, .motion-expand), dialog[open] { animation: surface-reveal var(--motion-pane) var(--motion-ease); }
 dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdrop-reveal var(--motion-pane) var(--motion-ease); }
 @keyframes activity-shimmer { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @keyframes surface-reveal { from { opacity: 0; } to { opacity: 1; } }
@@ -566,3 +565,11 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 
 .markdown-render-error > details { margin-bottom: 8px; font-size: 13px; }
 .markdown-render-source { white-space: pre-wrap; overflow-wrap: anywhere; }
+
+.mcp-server-row { display: flex; align-items: center; gap: 8px; min-width: 0; padding: 3px 6px; }
+.mcp-server-row > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mcp-server-row > button, .mcp-icon-picker { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border-radius: 6px; }
+.mcp-icon-picker { position: relative; }
+.mcp-icon-picker input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.mcp-icon-picker:focus-within { outline: 2px solid currentColor; outline-offset: 1px; }
+.mcp-server-row > button:hover, .mcp-icon-picker:hover { background: var(--hover); }

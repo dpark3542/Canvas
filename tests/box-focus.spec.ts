@@ -139,6 +139,7 @@ test('a collapsed tool can open directly in focus view and return to its prior s
 });
 
 test('Windows tool rows open directly at the top with one scrollbar', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 880 });
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
@@ -169,6 +170,16 @@ test('Windows tool rows open directly at the top with one scrollbar', async ({ p
     await expect(output).toContainText('Output line 140');
     expect(await overlay.evaluate(el => el.scrollTop)).toBe(0);
     expect(await overlay.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    await expect.poll(async () => Math.round((await overlay.boundingBox())?.width ?? 0)).toBe(1318);
+    await expect.poll(async () => Math.round((await overlay.boundingBox())?.height ?? 0)).toBe(832);
+    await page.setViewportSize({ width: 390, height: 740 });
+    await expect.poll(async () => Math.round((await overlay.boundingBox())?.width ?? 0)).toBe(366);
+    await expect.poll(async () => Math.round((await overlay.boundingBox())?.height ?? 0)).toBe(716);
+    await page.setViewportSize({ width: 1366, height: 880 });
+    if (process.env.CANVAS_BOX_SCREENSHOTS) {
+      await page.mouse.move(4, 4);
+      await page.screenshot({ path: join(process.env.CANVAS_BOX_SCREENSHOTS, 'canvas-larger-fullscreen.png') });
+    }
     expect(await output.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && getComputedStyle(el).overflowY === 'visible')).toBe(true);
     await overlay.evaluate(el => { el.scrollTop = el.scrollHeight; });
     await expect(overlay.getByText('Success')).toBeInViewport();

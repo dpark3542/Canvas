@@ -92,6 +92,7 @@ test('shell, search, and MCP share one tool detail layout without losing payload
       const card = overlay.locator('.tool-detail-card');
       await expect(card.locator('.tool-section-label')).toHaveText([input, 'Output']);
       await expect(card.getByRole('region')).toContainText(expectedOutput);
+      await expect(card.getByText('Result details', { exact: true })).toHaveCount(0);
       await expect(card.locator('.tool-card-status')).toHaveText('Success');
       await expect(overlay.locator(':scope > summary > .tool-symbol')).toHaveCount(1);
       await overlay.getByRole('button', { name: 'Close expanded view' }).click();
@@ -100,7 +101,7 @@ test('shell, search, and MCP share one tool detail layout without losing payload
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
 
-test('native file edits show a unified diff per file and keep native JSON in details', async ({ page }) => {
+test('native file edits show a unified diff per file without duplicating the raw record', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'file-diff'), dev: true, codex: fixture.codex });
   try {
@@ -119,7 +120,6 @@ test('native file edits show a unified diff per file and keep native JSON in det
     await expect(diff.locator('[data-diff-line="meta"]')).toHaveText('@@ -1,2 +1,2 @@');
     await expect(diff.locator('pre').first()).toHaveCSS('overflow-y', 'visible');
     await expect(overlay.getByText('Arguments', { exact: true })).toHaveCount(0);
-    await overlay.getByText('Result details', { exact: true }).click();
-    await expect(overlay.locator('details.tool-details pre')).toContainText('"type": "fileChange"');
+    await expect(overlay.getByText('Result details', { exact: true })).toHaveCount(0);
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
