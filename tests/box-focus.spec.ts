@@ -87,7 +87,7 @@ test('content boxes open in a translucent focus view and close by Escape, button
     await expect(graphOverlay).toHaveCount(0);
     await expect(graph.locator('output')).toHaveText('2');
 
-    for (const kind of ['table', 'image', 'video', 'equation', 'code block']) {
+    for (const kind of ['table', 'image', 'video', 'code block']) {
       const button = reply.getByRole('button', { name: `Expand ${kind}`, exact: true });
       const box = button.locator('..');
       const code = reply.locator('[data-streamdown="code-block"]');
@@ -98,7 +98,6 @@ test('content boxes open in a translucent focus view and close by Escape, button
       const item = await open(page, button, kind);
       if (kind === 'table') await expect(item.getByRole('table').getByText('Passed')).toBeVisible();
       if (kind === 'video') await expect(item.locator('video')).toBeVisible();
-      if (kind === 'equation') await expect(item.locator('.katex')).toBeVisible();
       await item.getByRole('button', { name: 'Close expanded view' }).click();
       await expect(item).toHaveCount(0);
     }

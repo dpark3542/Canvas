@@ -4,7 +4,6 @@ const boxes = [
   ['[data-streamdown="code-block"]', 'code block'],
   ['[data-streamdown="mermaid-block"]', 'Mermaid diagram'],
   ['[data-streamdown="table-wrapper"]', 'table'],
-  ['.markdown .katex-display', 'equation'],
   ['.tikz-diagram', 'TikZ diagram'],
   ['.jsxgraph-diagram', 'JSXGraph diagram'],
   ['.embedded-image-block:has(img)', 'image'],

@@ -531,6 +531,7 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
   const streaming = busy && assistant?.stopReason === 'pending';
   const status = assistant ? assistantStatus(assistant) : undefined;
   const finalText = assistant ? entries.flatMap(entry => entry.kind === 'prose' ? [entry.text] : []).join('\n\n') : '';
+  const lastAnswer = entries.findLast(entry => entry.kind === 'prose');
   const activityOnly = (assistant && !finalText) || ['branchSummary', 'compactionSummary', 'bashExecution'].includes(message.role);
   const bookmarkSource = `message:${message.role}:${message.timestamp}`;
   function bookmarkFor(source: string): BookmarkControl | undefined { return bookmark ? { ...bookmark, source: `${bookmarkSource}|${source}` } : undefined; }
@@ -547,7 +548,9 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
     {message.role === 'assistant' ? <>
       {entries.map(entry => entry.kind === 'work'
         ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
-        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`)} /></div>)}
+        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`)} />
+          {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
+        </div>)}
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}
     </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{shellCommandLabel(message.command)}</span></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
       : message.role === 'compactionSummary' ? <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">Context compacted</div></ActivityStack>
@@ -555,7 +558,6 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
       : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
     {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
-    {finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
   </article>;
 }, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark);
 

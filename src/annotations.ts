@@ -24,19 +24,30 @@ export function selectedAnnotation(container: HTMLElement): { anchor: Annotation
   const source = startElement?.closest<HTMLElement>('[data-annotation-source]');
   if (!source || !container.contains(source) || !source.contains(range.endContainer)) return;
   if (startElement?.closest('summary,button,input,textarea,select,[data-selection-ignore]')) return;
-  const content = domText(source);
+  const content = domText(source, true);
   const start = offsetAt(content.spans, range.startContainer, range.startOffset);
-  const end = offsetAt(content.spans, range.endContainer, range.endOffset);
+  const end = offsetAt(content.spans, range.endContainer, range.endOffset, true);
   const quote = content.text.slice(start, end);
   if (!quote.trim() || quote.length > 16_000) return;
-  const rect = range.getBoundingClientRect(), bounds = container.getBoundingClientRect();
+  const hasMath = content.spans.some(span => span.math && span.end > start && span.start < end);
+  const target = hasMath ? document.createRange() : range.cloneRange();
+  if (hasMath) {
+    target.setStart(...pointAt(content.spans, start, false));
+    target.setEnd(...pointAt(content.spans, end, true));
+  }
+  const rect = target.getBoundingClientRect(), bounds = container.getBoundingClientRect();
   if (!rect.height || rect.bottom < bounds.top || rect.top > bounds.bottom) return;
   const article = source.closest<HTMLElement>('[data-message]');
-  return { anchor: { sourceKey: source.dataset.annotationSource!, source: `${article?.getAttribute('aria-label') ?? 'Conversation'} · ${article?.dataset.position ?? ''}`, start, end, quote, prefix: content.text.slice(Math.max(0, start - 48), start), suffix: content.text.slice(end, end + 48) }, rect, range: range.cloneRange() };
+  return { anchor: { sourceKey: source.dataset.annotationSource!, source: `${article?.getAttribute('aria-label') ?? 'Conversation'} · ${article?.dataset.position ?? ''}`, start, end, quote, prefix: content.text.slice(Math.max(0, start - 48), start), suffix: content.text.slice(end, end + 48) }, rect, range: target };
 }
 export function annotationRange(root: HTMLElement, annotation: Pick<Annotation, 'start' | 'end' | 'quote' | 'prefix' | 'suffix'>): Range | undefined {
-  const content = domText(root);
-  const location = locateQuote(content.text, annotation);
+  let content = domText(root, true);
+  let location = locateQuote(content.text, annotation);
+  if (!location) {
+    // Existing annotations used visible text offsets without a TeX projection.
+    content = domText(root);
+    location = locateQuote(content.text, annotation);
+  }
   if (!location || !content.spans.length) return;
   const range = document.createRange();
   const [startNode, start] = pointAt(content.spans, location.start, false);

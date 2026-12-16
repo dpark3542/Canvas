@@ -43,21 +43,39 @@ const paragraphSelector = 'p,pre,li,td,th,h1,h2,h3,h4,h5,h6';
 const blockSelector = '[data-markdown-block],ul,ol,blockquote,table,pre';
 const proseSelector = paragraphSelector + ',blockquote,summary,label';
 const ignoredSelector = 'button,input,textarea,select,script,style,svg,math,[hidden],[aria-hidden="true"],[data-selection-ignore],.katex-mathml,[data-streamdown="code-block-header"]';
-type Span = { node: Text; start: number; end: number };
+type Span = { node: Text; start: number; end: number; math?: never } |
+  { node: Element; start: number; end: number; math: true };
 type DomText = { text: string; spans: Span[]; paragraphs: TextRange[]; blocks: TextRange[] };
 
-export function domText(root: HTMLElement): DomText {
+export function domText(root: HTMLElement, includeMath = false): DomText {
   const document = root.ownerDocument;
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | (includeMath ? NodeFilter.SHOW_ELEMENT : 0));
   const spans: Span[] = [];
   let text = '', previousBlock: Element | null = null;
   while (walker.nextNode()) {
-    const node = walker.currentNode as Text;
-    const parent = node.parentElement;
-    if (!node.length || !parent || parent.closest(ignoredSelector)) continue;
+    const node = walker.currentNode;
+    const element = node instanceof Element ? node : node.parentElement;
+    if (!element || element.closest(ignoredSelector)) continue;
+    if (node instanceof Element) {
+      // The visual glyph order loses structure (fractions, subscripts, etc.).
+      // Project a formula as one TeX token but keep its visible DOM for ranges.
+      if (!node.matches('.katex')) continue;
+      const tex = node.querySelector('annotation[encoding="application/x-tex"]')?.textContent;
+      const visual = node.querySelector('.katex-html');
+      if (!tex || !visual?.getClientRects().length) continue;
+      const display = node.closest('.katex-display');
+      const block = display ?? node.closest(paragraphSelector);
+      if (spans.length && block !== previousBlock && (block || previousBlock)) text += '\n\n';
+      const start = text.length;
+      text += display ? `\\[${tex}\\]` : `\\(${tex}\\)`;
+      spans.push({ node: visual, start, end: text.length, math: true });
+      previousBlock = block;
+      continue;
+    }
+    if (!(node instanceof Text) || !node.length || (includeMath && element.closest('.katex'))) continue;
     const range = document.createRange(); range.selectNodeContents(node);
     if (!range.getClientRects().length) continue; // closed details and display:none
-    const block = parent.closest(paragraphSelector);
+    const block = element.closest(paragraphSelector);
     if (spans.length && block !== previousBlock && (block || previousBlock)) text += '\n\n';
     const start = text.length;
     text += node.data;
@@ -72,13 +90,14 @@ export function domText(root: HTMLElement): DomText {
   }
   return { text, spans, paragraphs: ranges(paragraphSelector), blocks: ranges(blockSelector) };
 }
-export function offsetAt(spans: Span[], node: Node, offset: number): number {
+export function offsetAt(spans: Span[], node: Node, offset: number, end = false): number {
   for (const span of spans) {
-    if (span.node === node) return span.start + offset;
+    if (!span.math && span.node === node) return span.start + offset;
     const range = span.node.ownerDocument.createRange(); range.selectNodeContents(span.node);
     const relation = range.comparePoint(node, offset);
     if (relation < 0) return span.start;
     if (relation === 0) {
+      if (span.math) return end ? span.end : span.start;
       range.setEnd(node, offset);
       return span.start + Math.min(span.node.length, range.toString().length);
     }
@@ -86,16 +105,18 @@ export function offsetAt(spans: Span[], node: Node, offset: number): number {
   return spans.at(-1)?.end ?? 0;
 }
 export function pointAt(spans: Span[], offset: number, end: boolean): [Node, number] {
+  const boundary = (span: Span, end: boolean): [Node, number] => [span.node, end ? (span.math ? span.node.childNodes.length : span.node.length) : 0];
   for (let i = 0; i < spans.length; i++) {
     const span = spans[i];
+    if (!end && offset === span.end && spans[i + 1]?.start === offset && (span.math || spans[i + 1]?.math)) continue;
     if (offset < span.start) {
       const previous = spans[Math.max(0, i - 1)];
-      return end ? [previous.node, previous.node.length] : [span.node, 0];
+      return end ? boundary(previous, true) : boundary(span, false);
     }
-    if (offset <= span.end) return [span.node, offset - span.start];
+    if (offset <= span.end) return span.math ? boundary(span, end) : [span.node, offset - span.start];
   }
   const last = spans.at(-1)!;
-  return [last.node, last.node.length];
+  return boundary(last, true);
 }
 type SelectionContext = {
   root: HTMLElement; text: string; range: DirectedRange; semantic: SemanticContext;

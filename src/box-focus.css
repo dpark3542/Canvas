@@ -1,4 +1,4 @@
-[data-focus-box]:not([data-box-expanded]):is([data-streamdown="table-wrapper"], .katex-display, .embedded-image-block, .embedded-video-block) {
+[data-focus-box]:not([data-box-expanded]):is([data-streamdown="table-wrapper"], .embedded-image-block, .embedded-video-block) {
   padding-top: 39px;
 }
 [data-focus-box]:not([data-box-expanded]):is(.embedded-image-block, .embedded-video-block) { min-width: 43px; }

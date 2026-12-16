@@ -260,6 +260,8 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .reasoning-status { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .markdown [data-streamdown="strong"] { font-weight: 600; }
 .live-tool { display: flex; gap: 8px; color: var(--activity-text); font-size: inherit; line-height: inherit; min-width: 0; }
+.answer-block { position: relative; }
+.answer-block:has(> .message-actions) + .activity-surface { margin-block-start: 26px; }
 .answer-block + .answer-block { margin-top: 15px; }
 .answer-block + .activity-surface, .activity-surface + .answer-block { margin-block-start: 18px; }
 .queued-message { display: block; margin-left: auto; margin-bottom: 18px; max-width: 85%; text-align: left; border: 0; cursor: pointer; background: var(--bubble); color: var(--text); }
@@ -268,7 +270,8 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .queued-message-hint { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.4; }
 .message-actions { position: absolute; left: 0; bottom: -25px; display: flex; height: 24px; margin: 0; opacity: 0; transition: opacity var(--motion-fast); }
 .message-actions button { display: inline-grid; place-items: center; width: 26px; height: 24px; padding: 3px; color: var(--muted); }
-.message:hover > .message-actions, .message:focus-within > .message-actions { opacity: 1; }
+.message:hover > .message-actions, .message:focus-within > .message-actions,
+.answer-block:hover > .message-actions, .answer-block:focus-within > .message-actions { opacity: 1; }
 .message.user > .message-actions { left: auto; right: 0; bottom: -26px; }
 .message.user { margin: 24px 0 42px auto; max-width: 85%; background: var(--user-bubble); color: var(--user-text); border-radius: 22px; padding: 10px 17px; width: fit-content; }
 /* Tighten only consecutive sent bubbles; the rest of the transcript keeps its spacing. */
@@ -303,7 +306,7 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .markdown hr { border: 0; border-top: 1px solid var(--border); margin: 24px 0; }
 pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86em; }
 .markdown :not(pre) > code { background: var(--bubble); border-radius: 4px; padding: 2px 5px; }
-.markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"], .katex-display), :is(.embedded-image-block, .embedded-video-block) { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); color: var(--text); }
+.markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"]), :is(.embedded-image-block, .embedded-video-block) { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); color: var(--text); }
 .block-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
 .block-bookmark:hover { background: var(--surface); color: var(--text); }
 .markdown :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > div:first-of-type) { min-height: 39px; display: flex; align-items: center; padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }
@@ -329,8 +332,8 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .tikz-diagram { position: relative; margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: auto; }
 .tikz-diagram img { display: block; max-width: 100%; max-height: min(65dvh, 38rem); width: auto; height: auto; margin-inline: auto; }
 .tikz-diagram pre { margin: 0; }
-.markdown .katex-display { display: block; }
-.markdown .katex-display > .katex { display: block; overflow: auto hidden; padding: 8px 12px; }
+.markdown .katex-display { display: block; overflow-x: auto; padding-block: 2px; }
+.markdown .katex-display > .katex { display: inline-block; min-width: 100%; }
 .thinking, .activity-group { margin: 14px 0 18px; color: var(--activity-text); font-size: inherit; line-height: inherit; }
 :is(.thinking, .activity-group, .tool-block, .tool-details) > summary { display: flex; align-items: center; gap: 7px; cursor: pointer; list-style: none; width: fit-content; max-width: 100%; min-height: 28px; }
 :is(.thinking, .activity-group, .tool-block, .tool-details) > summary::-webkit-details-marker { display: none; }

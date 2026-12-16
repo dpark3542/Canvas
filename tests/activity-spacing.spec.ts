@@ -52,3 +52,44 @@ test('status-only transcript rows share the Working and Worked height and outer 
     await fixture.close();
   }
 });
+
+test('copy stays under the reply text rather than following trailing activity', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    const now = Date.now();
+    const messages: Message[] = [
+      { role: 'assistant', timestamp: now, stopReason: 'toolUse', content: [
+        { type: 'text', text: 'Here is the result.' },
+        { type: 'thinking', source: 'reasoning', thinking: 'Checks ran after the reply.' },
+      ] },
+      { role: 'compactionSummary', timestamp: now + 1, summary: 'Context compacted by Codex.' },
+    ];
+    const snapshot = app.agent.snapshot.bind(app.agent);
+    app.agent.snapshot = () => {
+      const current = snapshot();
+      return { ...current, transcript: { ...current.transcript, messages, busy: false } };
+    };
+    await page.goto(`${app.url}/#${app.token}`);
+    const reply = page.getByText('Here is the result.', { exact: true });
+    const copy = page.getByRole('button', { name: 'Copy message' });
+    const worked = page.getByRole('status').filter({ hasText: /^Worked$/ });
+    const compacted = page.getByText('Context compacted', { exact: true });
+    await expect(worked).toBeVisible();
+    await reply.hover();
+    await expect(copy.locator('..')).toHaveCSS('opacity', '1');
+    const box = (await copy.boundingBox())!;
+    const text = (await reply.boundingBox())!;
+    const work = (await worked.boundingBox())!;
+    const status = (await compacted.boundingBox())!;
+    expect(Math.abs(box.y - (text.y + text.height))).toBeLessThanOrEqual(2);
+    expect(box.y + box.height).toBeLessThanOrEqual(work.y);
+    expect(status.y).toBeGreaterThan(work.y);
+    await compacted.hover();
+    await expect(copy.locator('..')).toHaveCSS('opacity', '0');
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});
