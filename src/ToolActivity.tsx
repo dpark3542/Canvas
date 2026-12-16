@@ -65,28 +65,77 @@ function ToolCopy({ text, label }: { text: string; label: string }) {
   }}><Icon name={status === 'Copied' ? 'check' : 'copy'} size={14} /></button>;
 }
 
-function ShellCard({ command, execution, state, busy, source }: {
-  command: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string;
+type FilePatch = { path: string; diff?: string; kind?: string };
+
+function filePatches(args: unknown): FilePatch[] {
+  if (!args || typeof args !== 'object' || !('changes' in args) || !Array.isArray(args.changes)) return [];
+  return args.changes.flatMap(change => {
+    if (!change || typeof change.path !== 'string' || !change.path) return [];
+    const kind = typeof change.kind === 'string' ? change.kind : change.kind?.type;
+    return [{ path: change.path, diff: typeof change.diff === 'string' ? change.diff : undefined, kind }];
+  });
+}
+function ToolFileDiff({ patches, source }: { patches: FilePatch[]; source?: string }) {
+  return <div className="tool-card-section tool-file-diffs" role="region" aria-label="File changes" data-annotation-source={source ? `${source}|output` : undefined}>
+    {patches.map(({ path, diff, kind }, index) => {
+      const lines = diff?.replace(/\r\n/g, '\n').match(/[^\n]*\n|[^\n]+$/g) ?? [];
+      const unified = lines.some((line, row) => /^(?:@@ |diff --git )/.test(line) || (line.startsWith('--- ') && lines[row + 1]?.startsWith('+++ ')));
+      let inHunk = false;
+      return <section className="tool-file-diff" key={`${path}:${index}`}>
+        <div className="tool-file-path">{path}</div>
+        {lines.length ? <pre className="tool-diff-lines">{lines.map((line, row) => {
+          const meta = /^@@ /.test(line);
+          if (meta) inHunk = true;
+          const mode = !unified && kind === 'add' ? 'added' : !unified && kind === 'delete' ? 'removed'
+            : inHunk && line.startsWith('+') ? 'added' : inHunk && line.startsWith('-') ? 'removed'
+            : meta || /^(?:diff --git |index |--- |\+\+\+ )/.test(line) ? 'meta' : undefined;
+          const marker = !unified && mode === 'added' ? '+' : !unified && mode === 'removed' ? '-' : '';
+          return <span className="tool-diff-line" data-diff-line={mode} key={row}>{marker}{line}</span>;
+        })}</pre> : <div className="tool-history-note">Diff not retained by Codex.</div>}
+      </section>;
+    })}
+  </div>;
+}
+
+function ToolDetailCard({ command, args, raw, execution, state, busy, source, edit, onInspect }: {
+  command?: string; args: unknown; raw?: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string; edit?: boolean; onInspect?: () => void;
 }) {
-  const contents = execution?.result?.content;
-  const copyable = contents?.filter(block => block.type === 'text').map(block => block.text).join('\n') ?? '';
+  const result = execution?.result;
+  const contents = result?.content;
+  const detail = result?.details;
+  const patches = edit ? filePatches(args) : [];
+  const showDiff = patches.some(patch => !!patch.diff);
+  const rawDetails = showDiff ? { arguments: args, output: contents, details: detail } : detail;
   const hasOutput = !!contents?.some(block => block.type === 'image' || !!block.text);
-  const detail = execution?.result?.details;
-  const exitCode = detail && typeof detail === 'object' && 'exitCode' in detail && typeof detail.exitCode === 'number' ? detail.exitCode : undefined;
+  const copyable = command ? contents?.filter(block => block.type === 'text').map(block => block.text).join('\n') : undefined;
+  const missingArguments = execution?.record && execution.record.arguments === undefined && args === undefined;
+  const exitCode = command && detail && typeof detail === 'object' && 'exitCode' in detail && typeof detail.exitCode === 'number' ? detail.exitCode : undefined;
   const status = state === 'complete' ? 'Success' : state === 'error' ? (exitCode === undefined ? 'Failed' : `Exit code ${exitCode}`)
     : state === 'running' ? 'Running' : state === 'pending' ? 'Starting…' : 'Not completed';
-  return <div className="tool-body codex-shell-card">
-    <div className="codex-shell-heading"><Icon name="terminal" size={14} /><span>Shell</span></div>
-    <div className="codex-shell-command">
-      <span aria-hidden="true">$</span>
-      <pre className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} title={command}>{shellCommandLabel(command)}</pre>
-      <ToolCopy text={command} label="Copy command" />
+  const argsText = showDiff ? undefined : command ? shellCommandLabel(command) : raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(args, null, 2);
+  return <div className="tool-body tool-detail-card">
+    {showDiff ? <ToolFileDiff patches={patches} source={source} /> : <>
+    <div className="tool-card-section">
+      <div className="tool-section-label">{command ? 'Command' : 'Arguments'}</div>
+      {missingArguments ? <p className="tool-history-note">Arguments not retained by Codex{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p>
+        : <div className="tool-card-content">
+          <pre className="tool-arguments" data-annotation-source={source ? `${source}|arguments` : undefined} title={command}>{argsText}</pre>
+          {command && <ToolCopy text={command} label="Copy command" />}
+        </div>}
     </div>
-    {hasOutput ? <div className="codex-shell-output-row">
-      <div className="codex-shell-output" role="region" aria-label="Command output" data-annotation-source={source ? `${source}|output` : undefined}><ToolOutput content={contents} /></div>
-      {copyable && <ToolCopy text={copyable} label="Copy command output" />}
-    </div> : <p className="tool-empty-output">{busy && state === 'running' ? 'Waiting for output…' : execution?.record && !execution.result ? 'Output not retained by Codex.' : 'No output'}</p>}
-    <div className="codex-shell-status" data-status={state}>
+    <div className="tool-card-section">
+      <div className="tool-section-label">{result?.edited ? 'Edited output' : execution?.running && busy && hasOutput ? 'Live output' : 'Output'}</div>
+      {hasOutput ? <div className="tool-card-content">
+        <div className="tool-card-output" role="region" aria-label={command ? 'Command output' : 'Tool output'} data-annotation-source={source ? `${source}|output` : undefined}><ToolOutput content={contents} /></div>
+        {copyable && <ToolCopy text={copyable} label="Copy command output" />}
+      </div> : <div className="tool-empty-output">
+        {busy && (state === 'running' || state === 'pending') ? 'Waiting for output…' : execution?.record && !result ? 'Output not retained by Codex.' : 'No output'}
+        {!result && execution?.record?.error && <pre data-annotation-source={source ? `${source}|error` : undefined}>{execution.record.error}</pre>}
+      </div>}
+    </div>
+    </>}
+    {!command && rawDetails !== undefined && <Disclosure className="tool-details" summary={<><span>Result details</span><span className="disclosure-chevron"><Icon name="chevron" size={11} /></span></>} onInspect={onInspect}>{() => <pre>{JSON.stringify(rawDetails, null, 2)}</pre>}</Disclosure>}
+    <div className="tool-card-status" data-status={state}>
       {state === 'complete' && <Icon name="check" size={13} />}{status}
     </div>
   </div>;
@@ -118,28 +167,17 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const nativeDetail = execution?.result?.details as { type?: string; server?: string; tool?: string } | undefined;
   const integrationName = execution?.group?.integration ?? (nativeDetail?.type === 'mcpToolCall' ? nativeDetail.server : undefined);
   const operation = integrationName ? nativeDetail?.tool ?? (name.startsWith(integrationName + '.') ? name.slice(integrationName.length + 1) : name) : name;
-  const command = presentation.kind === 'command' ? presentation.target : '';
-  const missingArguments = execution?.record && execution.record.arguments === undefined && actual === undefined;
+  const command = presentation.kind === 'command' ? presentation.target || undefined : undefined;
+  const qualifiedName = integrationName ? `${integrationName} · ${operation}` : presentation.hint;
   const summary = <>
     <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationName} />
     <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
-    {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.hint}>{integrationName ? operation : presentation.hint}</span>}
+    {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={qualifiedName}>{integrationName ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{qualifiedName}</span></> : presentation.hint}</span>}
     {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
     <ToolCallDuration execution={execution} state={state} />
   </>;
   const body = () => <>
-    {command ? <ShellCard command={command} execution={execution} state={state} busy={busy} source={source} /> : <div className="tool-body codex-generic-tool-card">
-      <div className="codex-tool-heading">{integrationName ? <McpServerIcon server={integrationName} size={14} /> : <Icon name={presentation.icon} size={14} />}<span>{integrationName ? `${integrationName} · ${operation}` : name}</span></div>
-      <div className="tool-section-label">Arguments</div>
-      {missingArguments ? <p className="tool-history-note">Arguments not retained by Codex{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p> : <pre className="tool-arguments" data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|arguments` : undefined}>{raw !== undefined && !execution ? raw || 'Preparing arguments…' : JSON.stringify(actual, null, 2)}</pre>}
-      {execution?.result && <>
-        <div className="tool-section-label">{execution.result.edited ? 'Edited output' : execution.running && busy ? 'Live output' : 'Output'}</div>
-        <div data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|output` : undefined}><ToolOutput content={execution.result.content} /></div>
-        {!execution.result.content.length && <p className="tool-empty-output">No output</p>}
-      </>}
-      {!execution?.result && execution?.record && <div className="tool-history-note"><p>Codex retained only this nested call’s metadata, not its full output.</p>{execution.record.error && <pre data-annotation-source={sourceKey ? `${sourceKey}|tool:${id}|error` : undefined}>{execution.record.error}</pre>}</div>}
-      {execution?.result?.details !== undefined && <Disclosure className="tool-details" summary={<><span>Result details</span><span className="disclosure-chevron"><Icon name="chevron" size={11} /></span></>} onInspect={onInspect}>{() => <pre>{JSON.stringify(execution.result!.details, null, 2)}</pre>}</Disclosure>}
-    </div>}
+    <ToolDetailCard edit={presentation.kind === 'edit'} command={command} args={actual} raw={raw} execution={execution} state={state} busy={busy} source={source} onInspect={onInspect} />
     {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} embedded />)}</ActivityStack>}
   </>;
   return <div className="tool-activity" data-annotation-source={source}>

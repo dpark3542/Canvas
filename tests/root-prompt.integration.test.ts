@@ -33,6 +33,9 @@ test('sends the exact bundled root prompt silently before the first real prompt,
   const guide = await readFile(new URL('../root-prompt.md', import.meta.url), 'utf8');
   assert.equal(item.role, 'developer');
   assert(item.content[0].text.endsWith(guide));
+  assert.match(guide, /expect a finite shell command to take a while/);
+  assert.match(guide, /notify_agent_on_exit\(\{ session_id \}\)/);
+  assert.match(guide, /If the current turn or active goal needs the result to proceed/);
   assert.match(guide, /MP4 and WebM/);
   assert.match(guide, /jsxgraph.*when they should manipulate the math/);
   assert(!JSON.stringify(app.agent.view.transcript.messages).includes('Canvas root prompt'));

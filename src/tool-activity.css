@@ -1,55 +1,44 @@
 /* The transcript keeps tool summaries quiet; the expanded panel carries the output. */
 .tool-block.codex-tool-row > summary { gap: 6px; }
+/* Only the command or tool name can yield space to the other controls. */
+.tool-block > summary > .tool-label { flex: none; }
 /* Leave room for a completed call’s duration even on a long live preview. */
 .live-action.live-tool > span.tool-hint { flex-shrink: 1; }
 [data-tool-duration] { white-space: nowrap; }
 .codex-tool-row .tool-hint.command-hint { font: inherit; }
-.tool-body.codex-shell-card,
-.tool-body.codex-generic-tool-card {
-  margin: 5px 0 10px 22px;
-  padding: 8px 10px 9px;
+.tool-body.tool-detail-card {
+  margin: 5px 0 10px;
+  padding: 0 12px;
   font-size: 13px;
 }
-.codex-shell-heading,
-.codex-tool-heading,
-.codex-shell-status {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  color: var(--activity-text);
-  font-size: 12px;
-}
-.codex-tool-heading { margin-bottom: 8px; font-weight: 600; }
-.codex-tool-heading > span { min-width: 0; overflow-wrap: anywhere; }
-.codex-tool-heading > svg { flex-shrink: 0; }
-.codex-shell-command,
-.codex-shell-output-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
-.codex-shell-command {
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  border-bottom: 1px solid var(--border);
-  margin-top: 2px;
-  color: var(--activity-text);
-}
-.codex-shell-card .tool-arguments,
-.codex-shell-card .tool-output {
+.tool-card-section { display: grid; gap: 4px; min-width: 0; padding: 9px 0; }
+.tool-card-section + .tool-card-section { border-top: 1px solid var(--border); }
+.tool-card-content { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 6px; }
+.tool-card-content :is(.tool-arguments, .tool-output), .tool-card-section :is(.tool-empty-output, .tool-history-note) {
   margin: 0;
   color: var(--text);
-  font-size: 13px;
+  font-size: inherit;
   line-height: 1.5;
 }
-.codex-shell-card .tool-arguments { max-height: 5em; padding: 4px 0; }
-.codex-shell-output-row { padding-top: 5px; }
-.codex-shell-output { max-height: 150px; overflow: auto; scrollbar-width: thin; }
-.codex-shell-output .tool-output { max-height: none; overflow: visible; }
-.codex-shell-card .tool-empty-output { color: var(--activity-text); }
-.codex-shell-status { justify-content: flex-end; margin-top: 3px; }
-.codex-shell-status[data-status=error] { color: var(--error); }
+.tool-card-section :is(.tool-empty-output, .tool-history-note) { color: var(--activity-text); }
+.tool-file-diff { min-width: 0; }
+.tool-file-diff + .tool-file-diff { margin-top: 8px; }
+.tool-file-path { font-weight: 600; overflow-wrap: anywhere; padding-block: 4px; }
+.tool-file-diff > .tool-diff-lines { margin: 0; line-height: 1.5; }
+.tool-diff-line { display: block; min-height: 1.5em; padding-inline: 7px; }
+.tool-diff-line[data-diff-line="added"] { color: #1b5332; background: #e4f6e9; }
+.tool-diff-line[data-diff-line="removed"] { color: #822c2c; background: #fce9e9; }
+.tool-diff-line[data-diff-line="meta"] { color: #485c73; background: #edf2f7; }
+.tool-card-status {
+  display: flex; align-items: center; justify-content: flex-end; gap: 5px;
+  padding: 6px 0; color: var(--activity-text); font-size: 12px;
+}
+.tool-card-status[data-status=error] { color: var(--error); }
+.tool-name-full { display: none; }
+.tool-block[data-box-expanded] .tool-name-compact { display: none; }
+.tool-block[data-box-expanded] .tool-name-full { display: inline; }
 .tool-copy { padding: 3px; border-radius: 4px; color: var(--activity-text); background: transparent; line-height: 0; border: 0; cursor: pointer; }
 .tool-copy:hover, .tool-copy:focus-visible { background: var(--hover); color: var(--text); }
-@media (max-width: 600px) {
-  .tool-body.codex-shell-card, .tool-body.codex-generic-tool-card { margin-left: 0; }
-}
 
 .tool-symbol.tool-status-symbol { display: grid; width: 16px; height: 16px; place-items: center; }
 .tool-status-symbol > span { grid-area: 1 / 1; display: flex; opacity: 0; transition: opacity var(--motion-fast) var(--motion-ease); }

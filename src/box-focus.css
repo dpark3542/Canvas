@@ -11,7 +11,6 @@
 .canvas-box-expand:hover, .canvas-box-close:hover { color: var(--text); background: var(--hover); }
 [data-focus-box] > .canvas-box-expand { position: absolute; inset-block-start: 7px; inset-inline-end: 7px; z-index: 2; }
 [data-focus-box]:has(> .block-bookmark) > .canvas-box-expand { inset-inline-end: 37px; }
-.tool-block > summary > .canvas-box-expand { flex: 0 0 22px; width: 22px; height: 22px; }
 .canvas-box-space { pointer-events: none; }
 [data-focus-box][data-box-expanded][popover] {
   position: fixed; inset: 0; width: min(88vw, 1080px); height: max-content;
@@ -46,7 +45,7 @@
 }
 [data-focus-box][data-box-expanded] > .tool-body,
 [data-focus-box][data-box-expanded] > .motion-expand > .motion-expand-inner > .tool-body { margin-inline-start: 0; }
-.tool-block[data-box-expanded][popover] :is(pre, .codex-shell-output) { max-height: none; overflow: visible; }
+.tool-block[data-box-expanded][popover] pre { max-height: none; overflow: visible; }
 .tool-block[data-box-expanded] > .motion-expand { animation: none; }
 [data-focus-box][data-box-expanded] .jsxgraph-board { height: clamp(230px, 59dvh, 700px); }
 [data-focus-box][data-box-expanded] :is(.embedded-image, .message-image, video, .tikz-diagram img),

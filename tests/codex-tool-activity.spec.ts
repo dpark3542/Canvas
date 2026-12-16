@@ -154,16 +154,26 @@ test('truncates long tool rows without losing the full call on expansion', async
     for (const summary of [command, group]) {
       await expect(summary).toBeVisible();
       await expect.poll(() => fits(summary)).toBe(true);
-      const chevron = summary.locator('.disclosure-chevron, .canvas-box-expand');
-      const [row, icon] = await Promise.all([summary.boundingBox(), chevron.boundingBox()]);
-      expect(icon!.x + icon!.width).toBeLessThanOrEqual(row!.x + row!.width + 1);
     }
+    await expect(command.locator('.disclosure-chevron, .canvas-box-expand')).toHaveCount(0);
+    const [row, icon] = await Promise.all([group.boundingBox(), group.locator('.disclosure-chevron').boundingBox()]);
+    expect(icon!.x + icon!.width).toBeLessThanOrEqual(row!.x + row!.width + 1);
     for (const label of [command.locator('.tool-hint'), group.locator('.tool-cluster-label')]) {
       await expect.poll(() => label.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true);
     }
+    const verbUnclipped = (row: Locator) => row.locator('.tool-label').evaluate(el => {
+      const text = document.createRange();
+      text.selectNodeContents(el);
+      return el.getBoundingClientRect().width + 0.5 >= text.getBoundingClientRect().width;
+    });
+    await expect(command.locator('.tool-label')).toHaveText('Ran');
+    await expect.poll(() => verbUnclipped(command), { timeout: 2000 }).toBe(true);
     await command.click();
     const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
-    await expect(overlay.locator('.codex-shell-command pre')).toHaveText('printf %s ' + 'x'.repeat(1800) + '-command-end');
+    await expect.poll(() => verbUnclipped(overlay.locator(':scope > summary')), { timeout: 2000 }).toBe(true);
+    await expect(overlay.locator(':scope > summary > .tool-symbol')).toHaveCount(1);
+    await expect(overlay.getByText('Shell', { exact: true })).toHaveCount(0);
+    await expect(overlay.locator('.tool-arguments')).toHaveText('printf %s ' + 'x'.repeat(1800) + '-command-end');
     await overlay.getByRole('button', { name: 'Close expanded view' }).click();
     await expect(overlay).toHaveCount(0);
     await group.click();
@@ -171,7 +181,7 @@ test('truncates long tool rows without losing the full call on expansion', async
     await expect(operation).toBeVisible();
     await expect.poll(() => fits(operation)).toBe(true);
     await operation.click();
-    await expect(overlay.locator('.codex-tool-heading')).toContainText('-tool-end');
+    await expect(overlay.locator(':scope > summary .tool-name-full')).toContainText('-tool-end');
     await expect.poll(() => fits(log)).toBe(true);
   });
 });

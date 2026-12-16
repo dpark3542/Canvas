@@ -45,7 +45,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const app = root.current;
     if (!app || typeof HTMLElement.prototype.showPopover !== 'function') return;
-    const controls = new Map<HTMLElement, { button: HTMLButtonElement; cleanup: () => void }>();
+    const controls = new Map<HTMLElement, { trigger: HTMLElement; cleanup: () => void }>();
     let frame = 0;
     let outsidePointer = false;
     let active: { box: HTMLElement; finish: (restoreFocus?: boolean) => void } | undefined;
@@ -123,38 +123,33 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
     function refresh() {
       frame = 0;
       if (active && !app!.contains(active.box)) active.finish(false);
-      for (const [box, { button, cleanup }] of controls) {
-        if (app!.contains(box) && box.matches(selector) && box.contains(button)) continue;
+      for (const [box, { trigger, cleanup }] of controls) {
+        if (app!.contains(box) && box.matches(selector) && box.contains(trigger)) continue;
         cleanup();
-        button.remove();
         delete box.dataset.focusBox;
         controls.delete(box);
       }
       for (const box of app!.querySelectorAll<HTMLElement>(selector)) {
         if (controls.has(box) || box.parentElement?.closest('.tool-block[data-box-expanded]')) continue;
         const label = boxes.find(([selector]) => box.matches(selector))![1];
-        const button = iconButton(`Expand ${label}`, 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5', 'canvas-box-expand');
-        button.setAttribute('aria-haspopup', 'dialog');
-        button.setAttribute('aria-expanded', 'false');
-        const summary = box instanceof HTMLDetailsElement ? box.querySelector(':scope > summary') as HTMLElement | null : null;
+        const summary = label === 'tool call' ? box.querySelector<HTMLElement>(':scope > summary') : null;
+        const trigger = summary ?? iconButton(`Expand ${label}`, 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5', 'canvas-box-expand');
+        trigger.setAttribute('aria-haspopup', 'dialog');
+        trigger.setAttribute('aria-expanded', 'false');
         function open(event: MouseEvent) {
           event.preventDefault();
           event.stopPropagation();
-          if (!box.matches(':popover-open')) expand(box, event.currentTarget === summary ? summary! : button, label);
+          if (!box.matches(':popover-open')) expand(box, trigger, label);
         }
-        button.addEventListener('click', open);
-        if (summary && label === 'tool call') {
-          // The tool row is a single keyboard stop. Its full-screen icon
-          // also responds to a pointer, but neither path opens inline.
-          summary.setAttribute('aria-haspopup', 'dialog');
-          button.tabIndex = -1;
-          summary.addEventListener('click', open);
-        }
+        trigger.addEventListener('click', open);
         box.dataset.focusBox = '';
-        (summary ?? box).append(button);
-        controls.set(box, { button, cleanup: () => {
-          summary?.removeEventListener('click', open);
-          summary?.removeAttribute('aria-haspopup');
+        if (!summary) box.append(trigger);
+        controls.set(box, { trigger, cleanup: () => {
+          trigger.removeEventListener('click', open);
+          if (summary) {
+            trigger.removeAttribute('aria-haspopup');
+            trigger.removeAttribute('aria-expanded');
+          } else trigger.remove();
         } });
       }
     }
@@ -189,9 +184,8 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       window.removeEventListener('click', onClick, true);
       cancelAnimationFrame(frame);
       active?.finish(false);
-      for (const [box, { button, cleanup }] of controls) {
+      for (const [box, { cleanup }] of controls) {
         cleanup();
-        button.remove();
         delete box.dataset.focusBox;
       }
     };

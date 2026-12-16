@@ -408,6 +408,22 @@ export class FakeCodex implements CodexRpc {
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
+    if (prompt === 'file-diff-card') {
+      this.fixtureTool(thread, turn, { type: 'fileChange', changes: [
+        { path: 'src/diagram.ts', kind: { type: 'update' }, diff: '@@ -1,2 +1,2 @@\r\n-export const radius = 6;\r\n+export const radius = 8;\r\n export const diameter = radius * 2;\r\n' },
+        { path: 'docs/new.md', kind: { type: 'add' }, diff: '# New document\n' },
+        { path: 'docs/old.md', kind: { type: 'delete' }, diff: '# Old document\n' },
+      ] });
+      this.answer(thread, turn, 'Fixture edits complete.');
+      return;
+    }
+    if (prompt === 'tool-card-parity') {
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'git status --short', commandActions: [], aggregatedOutput: 'Shell result', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'webSearch', query: 'Example search', results: [{ title: 'Search result', url: 'https://example.com' }] });
+      this.fixtureTool(thread, turn, { type: 'mcpToolCall', server: 'fixture', tool: 'lookup', arguments: { query: 'Example lookup' }, result: { content: [{ type: 'text', text: 'MCP result' }] }, error: null });
+      this.answer(thread, turn, 'All fixture tools completed.');
+      return;
+    }
     if (prompt === 'windows-tool-overlay') {
       const cmd = String.raw`"C:\WINDOWS\system32\cmd.exe" /c ' git status --short --branch'`;
       const powershell = String.raw`"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'git ls-tree -r --full-tree HEAD'`;

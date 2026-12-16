@@ -121,9 +121,11 @@ test('a collapsed tool can open directly in focus view and return to its prior s
     await prompt.press('Enter');
     await page.getByTitle('Show activity').click();
     const tool = page.locator('.tool-block').filter({ hasText: 'npm test' });
-    const button = tool.getByRole('button', { name: 'Expand tool call' });
+    const row = tool.locator(':scope > summary');
+    await expect(tool.getByRole('button', { name: 'Expand tool call' })).toHaveCount(0);
+    await expect(row).toHaveAttribute('aria-haspopup', 'dialog');
     await expect(tool).not.toHaveAttribute('open', '');
-    const overlay = await open(page, button, 'tool call');
+    const overlay = await open(page, row, 'tool call');
     await expect(overlay.getByText('Fixture shell output')).toBeVisible();
     await expect(overlay.getByText('Success')).toBeInViewport();
     if (process.env.CANVAS_BOX_SCREENSHOTS) {
@@ -133,7 +135,7 @@ test('a collapsed tool can open directly in focus view and return to its prior s
     await overlay.getByRole('button', { name: 'Close expanded view' }).click();
     await expect(overlay).toHaveCount(0);
     await expect(tool).not.toHaveAttribute('open', '');
-    await expect(button).toBeFocused();
+    await expect(row).toBeFocused();
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
 
@@ -184,6 +186,8 @@ test('Windows tool rows open directly at the top with one scrollbar', async ({ p
     await overlay.getByRole('button', { name: 'Close expanded view' }).click();
     await page.getByRole('button', { name: 'Send prompt' }).click();
     const sent = page.getByRole('button', { name: /Output line 1.*Check this line/ });
+    await expect(sent).toBeVisible();
+    await page.reload();
     await sent.click();
     await expect(overlay).toBeVisible();
     await expect(overlay.getByRole('region', { name: 'Command output' })).toContainText('Output line 1');

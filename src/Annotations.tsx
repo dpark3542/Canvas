@@ -65,7 +65,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     }
     const schedule = () => { if (!frame) frame = requestAnimationFrame(rebuild); };
     const observer = new MutationObserver(schedule);
-    observer.observe(container, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open', 'hidden'] });
+    observer.observe(container, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open', 'hidden', 'data-focus-box'] });
     const resize = new ResizeObserver(schedule); resize.observe(container);
     const content = container.querySelector('.conversation-inner'); if (content) resize.observe(content);
     rebuild();
@@ -139,7 +139,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
         clearTimeout(unavailable); unavailable = undefined;
       }
     }
-    observer.observe(container, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open', 'hidden'] });
+    observer.observe(container, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['open', 'hidden', 'data-focus-box'] });
     find();
     return () => {
       retrySent.current = undefined;
