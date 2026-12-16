@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Block, ToolExecution } from '../shared.ts';
-import { activityDuration, activityParts, executionDuration, explorationSummary, toolArguments, toolDuration, toolKind, toolPresentation, toolPreview, toolState } from '../src/activity.ts';
+import { activityDuration, activityParts, executionDuration, explorationSummary, toolArguments, toolDuration, toolKind, shellCommandLabel, toolPresentation, toolPreview, toolState } from '../src/activity.ts';
 
 const result = { content: [{ type: 'text' as const, text: 'output' }], details: {} };
 const call = (id: string, name = 'read'): Extract<Block, { type: 'toolCall' }> => ({ type: 'toolCall', id, name, arguments: { path: id } });
@@ -91,4 +91,14 @@ test('activity duration uses the native wall-clock span instead of the longest i
   assert.equal(activityDuration([undefined], 11_000), undefined);
   assert.equal(activityDuration([{ toolName: 'read', args: {}, running: false, durationMs: 50 }]), 50);
   assert.equal(activityDuration([{ toolName: 'read', args: {}, running: false, durationMs: 50 }, { toolName: 'read', args: {}, running: false, durationMs: 100 }]), undefined);
+});
+
+test('shows the inner command for familiar shell launchers without changing quoted command arguments', () => {
+  assert.equal(shellCommandLabel(String.raw`"C:\WINDOWS\system32\cmd.exe" /c ' git status --short --branch'`), 'git status --short --branch');
+  assert.equal(shellCommandLabel(String.raw`"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'git ls-tree -r --full-tree HEAD'`), 'git ls-tree -r --full-tree HEAD');
+  assert.equal(shellCommandLabel(String.raw`"C:\Program Files\PowerShell\7\pwsh.exe" -NoProfile -Command 'Write-Output "hello world"'`), 'Write-Output "hello world"');
+  assert.equal(shellCommandLabel(`/bin/zsh -lc 'git status --short'`), 'git status --short');
+  assert.equal(shellCommandLabel(String.raw`cmd /s /c "C:\Program Files\git.exe" --help "quoted argument"`), String.raw`"C:\Program Files\git.exe" --help "quoted argument"`);
+  assert.equal(shellCommandLabel('powershell.exe -File test.ps1'), 'powershell.exe -File test.ps1');
+  assert.equal(shellCommandLabel(`python -c 'print("hi")'`), `python -c 'print("hi")'`);
 });

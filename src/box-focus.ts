@@ -45,12 +45,12 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
   useLayoutEffect(() => {
     const app = root.current;
     if (!app || typeof HTMLElement.prototype.showPopover !== 'function') return;
-    const controls = new Map<HTMLElement, HTMLButtonElement>();
+    const controls = new Map<HTMLElement, { button: HTMLButtonElement; cleanup: () => void }>();
     let frame = 0;
     let outsidePointer = false;
     let active: { box: HTMLElement; finish: (restoreFocus?: boolean) => void } | undefined;
 
-    function expand(box: HTMLElement, trigger: HTMLButtonElement, label: string) {
+    function expand(box: HTMLElement, trigger: HTMLElement, label: string) {
       active?.finish(false);
       const layout = getComputedStyle(box);
       const spacer = document.createElement(box.tagName === 'SPAN' ? 'span' : 'div');
@@ -104,7 +104,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         else timer = setTimeout(finish, exitTime);
       }
       function onKey(event: KeyboardEvent) {
-        if (event.key !== 'Escape' || !box.matches(':popover-open')) return;
+        if (event.key !== 'Escape' || !box.matches(':popover-open') || (event.target instanceof Element && event.target.closest('.annotation-editor'))) return;
         event.preventDefault();
         event.stopPropagation();
         dismiss();
@@ -116,32 +116,46 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       try {
         box.showPopover();
         close.focus({ preventScroll: true });
+        if (label === 'tool call') box.scrollTop = 0;
       } catch { finish(); }
     }
 
     function refresh() {
       frame = 0;
       if (active && !app!.contains(active.box)) active.finish(false);
-      for (const [box, button] of controls) {
+      for (const [box, { button, cleanup }] of controls) {
         if (app!.contains(box) && box.matches(selector) && box.contains(button)) continue;
+        cleanup();
         button.remove();
         delete box.dataset.focusBox;
         controls.delete(box);
       }
       for (const box of app!.querySelectorAll<HTMLElement>(selector)) {
-        if (controls.has(box)) continue;
+        if (controls.has(box) || box.parentElement?.closest('.tool-block[data-box-expanded]')) continue;
         const label = boxes.find(([selector]) => box.matches(selector))![1];
         const button = iconButton(`Expand ${label}`, 'M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5', 'canvas-box-expand');
         button.setAttribute('aria-haspopup', 'dialog');
         button.setAttribute('aria-expanded', 'false');
-        button.addEventListener('click', event => {
+        const summary = box instanceof HTMLDetailsElement ? box.querySelector(':scope > summary') as HTMLElement | null : null;
+        function open(event: MouseEvent) {
           event.preventDefault();
           event.stopPropagation();
-          expand(box, button, label);
-        });
+          if (!box.matches(':popover-open')) expand(box, event.currentTarget === summary ? summary! : button, label);
+        }
+        button.addEventListener('click', open);
+        if (summary && label === 'tool call') {
+          // The tool row is a single keyboard stop. Its full-screen icon
+          // also responds to a pointer, but neither path opens inline.
+          summary.setAttribute('aria-haspopup', 'dialog');
+          button.tabIndex = -1;
+          summary.addEventListener('click', open);
+        }
         box.dataset.focusBox = '';
-        (box instanceof HTMLDetailsElement ? box.querySelector(':scope > summary') ?? box : box).append(button);
-        controls.set(box, button);
+        (summary ?? box).append(button);
+        controls.set(box, { button, cleanup: () => {
+          summary?.removeEventListener('click', open);
+          summary?.removeAttribute('aria-haspopup');
+        } });
       }
     }
     function onPointerDown(event: PointerEvent) {
@@ -175,7 +189,8 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       window.removeEventListener('click', onClick, true);
       cancelAnimationFrame(frame);
       active?.finish(false);
-      for (const [box, button] of controls) {
+      for (const [box, { button, cleanup }] of controls) {
+        cleanup();
         button.remove();
         delete box.dataset.focusBox;
       }

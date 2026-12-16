@@ -303,7 +303,7 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .markdown hr { border: 0; border-top: 1px solid var(--border); margin: 24px 0; }
 pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86em; }
 .markdown :not(pre) > code { background: var(--bubble); border-radius: 4px; padding: 2px 5px; }
-.markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"], .katex-display), :is(.embedded-image-block, .embedded-video-block) { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); }
+.markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"], .katex-display), :is(.embedded-image-block, .embedded-video-block) { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); color: var(--text); }
 .block-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
 .block-bookmark:hover { background: var(--surface); color: var(--text); }
 .markdown :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > div:first-of-type) { min-height: 39px; display: flex; align-items: center; padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }

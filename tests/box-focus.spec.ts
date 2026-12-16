@@ -136,3 +136,93 @@ test('a collapsed tool can open directly in focus view and return to its prior s
     await expect(button).toBeFocused();
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
+
+test('Windows tool rows open directly at the top with one scrollbar', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('windows-tool-overlay');
+    await prompt.press('Enter');
+    await page.getByTitle('Show activity').click();
+    const row = page.locator('.tool-block > summary').filter({ hasText: 'git status --short --branch' });
+    await expect(row).not.toContainText('cmd.exe');
+    const powershell = page.locator('.tool-block > summary').filter({ hasText: 'git ls-tree -r --full-tree HEAD' });
+    await expect(powershell).not.toContainText('powershell.exe');
+    await expect(row.locator('.disclosure-chevron')).toHaveCount(0);
+    await expect(page.getByText('Output line 1', { exact: true })).toHaveCount(0);
+    await row.click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(overlay).toBeVisible();
+    await expect(overlay.locator('.tool-arguments')).toHaveText('git status --short --branch');
+    const output = overlay.getByRole('region', { name: 'Command output' });
+    await expect(output).toContainText('Output line 140');
+    expect(await overlay.evaluate(el => el.scrollTop)).toBe(0);
+    expect(await overlay.evaluate(el => el.scrollHeight > el.clientHeight)).toBe(true);
+    expect(await output.evaluate(el => el.scrollHeight <= el.clientHeight + 1 && getComputedStyle(el).overflowY === 'visible')).toBe(true);
+    await overlay.evaluate(el => { el.scrollTop = el.scrollHeight; });
+    await expect(overlay.getByText('Success')).toBeInViewport();
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
+    await expect(row).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(overlay).toBeVisible();
+    expect(await overlay.evaluate(el => el.scrollTop)).toBe(0);
+
+    await output.locator('pre').evaluate(el => {
+      const range = document.createRange();
+      range.setStart(el.firstChild!, 0);
+      range.setEnd(el.firstChild!, 'Output line 1'.length);
+      window.getSelection()!.removeAllRanges();
+      window.getSelection()!.addRange(range);
+    });
+    await overlay.getByRole('button', { name: 'Annotate selected text' }).click();
+    const comment = overlay.getByRole('textbox', { name: 'Comment' });
+    await comment.fill('Check this line');
+    await comment.press('Enter');
+    await overlay.getByRole('button', { name: 'Close expanded view' }).click();
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const sent = page.getByRole('button', { name: /Output line 1.*Check this line/ });
+    await sent.click();
+    await expect(overlay).toBeVisible();
+    await expect(overlay.getByRole('region', { name: 'Command output' })).toContainText('Output line 1');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('sent code fences preserve all opening text without treating it as a language', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    const fence = '```';
+    await prompt.fill(['Terminal output:', '', fence + String.raw`C:\Project>where git`, String.raw`C:\msys64\ucrt64\bin\git.exe`, fence, '',
+      fence + 'javascript', 'const answer = 42;', fence, '',
+      fence + '  arbitrary first line with `backticks`', 'next line', fence].join('\n'));
+    await prompt.press('Enter');
+    const bubble = page.getByRole('article', { name: 'You message', exact: true });
+    const blocks = bubble.locator('[data-streamdown="code-block"]');
+    await expect(blocks).toHaveCount(3);
+    await expect(bubble.getByText('Terminal output:', { exact: true })).toHaveCSS('color', 'rgb(255, 255, 255)');
+    const plain = blocks.first().locator('[data-streamdown="code-block-body"] pre');
+    await expect(plain).toContainText(String.raw`C:\Project>where git`);
+    await expect(plain).toContainText(String.raw`C:\msys64\ucrt64\bin\git.exe`);
+    await expect(blocks.first().locator('[data-streamdown="code-block-header"]')).not.toContainText('where');
+    await expect(blocks.nth(1).locator('pre')).toContainText('javascript');
+    await expect(blocks.nth(1).locator('[data-streamdown="code-block-header"]')).not.toContainText('javascript');
+    await expect(blocks.last().locator('pre')).toContainText('  arbitrary first line with `backticks`');
+    await expect(blocks.last().locator('pre')).toContainText('next line');
+    await expect(plain).toHaveCSS('color', 'rgb(38, 38, 38)');
+    await expect(blocks.first()).toHaveCSS('background-color', 'rgb(250, 250, 250)');
+    const reply = page.getByRole('article', { name: 'Codex message', exact: true }).last();
+    const tagged = reply.locator('[data-streamdown="code-block"]').filter({ hasText: 'const answer = 42;' });
+    await expect(tagged.locator('[data-streamdown="code-block-header"]')).toContainText(/javascript/i);
+    const highlighted = tagged.locator('[data-streamdown="code-block-body"] span[style*="--sdm-c"]').first();
+    await expect(highlighted).toBeVisible();
+    await expect(highlighted).not.toHaveCSS('color', 'rgb(255, 255, 255)');
+    await blocks.first().getByRole('button', { name: 'Expand code block' }).click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded code block' });
+    await expect(overlay.locator('pre')).toHaveCSS('color', 'rgb(38, 38, 38)');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});

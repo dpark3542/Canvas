@@ -9,7 +9,7 @@ import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, MotionExpand, ToolBlock, ToolCallDuration, ToolOutput, ToolStatusSymbol } from './ToolActivity.tsx';
-import { activityDuration, toolDuration, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
+import { activityDuration, toolDuration, shellCommandLabel, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
 import { Annotations } from './Annotations.tsx';
@@ -85,14 +85,25 @@ function normalizeMathSegment(value: string) {
   }
   return result;
 }
-function normalizeMathDelimiters(value: string) {
+function normalizeMarkdownSource(value: string, userAuthored: boolean) {
   let result = '', plain = '', fence: string | undefined;
   for (const line of value.match(/[^\n]*(?:\n|$)/g) ?? []) {
     if (!line) continue;
-    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
-    if (marker) {
-      if (!fence) { result += normalizeMathSegment(plain); plain = ''; fence = marker; }
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
+    const opening = /^([ \t]*)(`{3,}|~{3,})/.exec(line);
+    if (opening) {
+      const [prefix, indent, marker] = opening;
+      if (!fence) {
+        result += normalizeMathSegment(plain);
+        plain = '';
+        fence = marker;
+        // User fences are untyped. Preserve that entire first line as
+        // source instead of passing it to Markdown as a language or title.
+        const first = line.slice(prefix.length);
+        if (userAuthored && first.trim()) {
+          result += prefix + '\n' + indent + first;
+          continue;
+        }
+      } else if (marker[0] === fence[0] && marker.length >= fence.length && !line.slice(prefix.length).trim()) fence = undefined;
       result += line; continue;
     }
     if (fence) result += line;
@@ -184,15 +195,15 @@ function embedWorkspaceReferences(session?: string, cwd?: string) {
     visit(tree);
   };
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, fileCwd, vscodeSSHHost, diagrams = true }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; fileCwd?: string; vscodeSSHHost?: string; diagrams?: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, fileCwd, vscodeSSHHost, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; fileCwd?: string; vscodeSSHHost?: string; diagrams?: boolean; userAuthored?: boolean }) {
   const source = useMemo(() => {
     let value = text;
     if (capabilities) for (let index = capabilities.length - 1; index >= 0; index--) {
       const tag = capabilities[index], trigger = text[tag.start] === '$' ? '$' : '/', token = capabilityToken(tag.name, trigger);
       value = value.slice(0, tag.start) + `[${trigger === '$' ? '\\' : ''}${token}](#canvas-capability-${index})` + value.slice(capabilityEnd(tag));
     }
-    return normalizeMathDelimiters(value);
-  }, [capabilities, text]);
+    return normalizeMarkdownSource(value, userAuthored);
+  }, [capabilities, text, userAuthored]);
   const rehypePlugins = useMemo(() => ((imageSession || fileCwd) && !streaming)
     ? [embedWorkspaceReferences(imageSession, fileCwd), ...standardRehype] : standardRehype, [imageSession, fileCwd, streaming]);
   const components = useMemo<Components>(() => ({
@@ -378,7 +389,7 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
     const presentation = toolPresentation(execution?.toolName ?? block.name, toolArguments(block.arguments, execution), state);
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
       <ToolStatusSymbol key={id} kind={presentation.icon} state={state} server={integrationFor({ ...block, id }, tools)} /><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
-      {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.target}>{presentation.hint}</span>}
+      {presentation.hint && <span className={`tool-hint ${presentation.kind === 'command' ? 'command-hint' : ''}`} title={presentation.hint}>{presentation.hint}</span>}
       <ToolCallDuration execution={execution} state={state} />
     </div></div>;
   }
@@ -538,10 +549,10 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
         ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
         : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`)} /></div>)}
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}
-    </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{message.command}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
+    </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><span className="tool-label">{message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'}</span><span className="tool-hint command-hint">{shellCommandLabel(message.command)}</span></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
       : message.role === 'compactionSummary' ? <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">Context compacted</div></ActivityStack>
       : message.role === 'branchSummary' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|summary`}><Disclosure className="activity-group status-disclosure" summaryClassName="activity-row" summary={<><span>Branch summary</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><Markdown text={message.summary} bookmark={bookmarkFor('summary')} /></ActivityStack>}</Disclosure></ActivityStack>
-      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
+      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
     {message.role === 'user' && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
     {finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
@@ -797,7 +808,12 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       if ((toolId && id && (id === toolId || toolId.startsWith(id + '/'))) || exactSource) {
         const cluster = details.closest<HTMLDetailsElement>('details.tool-cluster');
         if (cluster) cluster.open = true;
-        details.open = true;
+        if (details.matches('.tool-block')) {
+          if (!details.matches(':popover-open') && details.hasAttribute('data-focus-box')) {
+            details.querySelector<HTMLElement>(':scope > summary')?.click();
+          }
+          if (toolId) break; // Nested tool data is in the parent's expanded view.
+        } else details.open = true;
       }
     }
     return true;

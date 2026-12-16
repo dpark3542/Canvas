@@ -79,7 +79,7 @@ function SearchPreview({ hit, back, open }: { hit: Hit; back: () => void; open: 
       {hit.target.kind === 'custom' && <strong className="search-preview-key">{hit.target.key}</strong>}
       <div className="search-preview-bubble">
         {content !== undefined && (role || hit.target.kind === 'note')
-          ? <Markdown text={content} diagrams={false} />
+          ? <Markdown text={content} diagrams={false} userAuthored={role === 'user'} />
           : <div className="search-preview-text">{content ?? hit.excerpt}</div>}
       </div>
       {error ? <p role="alert">{error}</p> : content === undefined && <p role="status">Loading…</p>}

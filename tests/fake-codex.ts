@@ -408,6 +408,13 @@ export class FakeCodex implements CodexRpc {
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
+    if (prompt === 'windows-tool-overlay') {
+      const cmd = String.raw`"C:\WINDOWS\system32\cmd.exe" /c ' git status --short --branch'`;
+      const powershell = String.raw`"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'git ls-tree -r --full-tree HEAD'`;
+      const output = Array.from({ length: 140 }, (_, index) => `Output line ${index + 1}`).join('\n');
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: cmd, commandActions: [], aggregatedOutput: output, exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: powershell, commandActions: [], aggregatedOutput: 'Fixture PowerShell output', exitCode: 0 });
+    }
     if (prompt === 'long-tool-activity') {
       const command = 'printf %s ' + 'x'.repeat(1800) + '-command-end';
       this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [{ type: 'unknown' }], aggregatedOutput: 'Fixture output', exitCode: 0 });

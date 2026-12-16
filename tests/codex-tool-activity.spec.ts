@@ -50,7 +50,10 @@ test('groups exploration and MCP separately and expands shell output on demand',
     const shell = details.locator(':scope > .activity-item').filter({ hasText: 'npm test' });
     await expect(shell.locator('summary [data-tool-duration]').first()).toHaveText(/s$/);
     await shell.locator('summary').first().click();
-    await expect(shell.getByText('Fixture shell output', { exact: true })).toBeVisible();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(overlay.getByText('Fixture shell output', { exact: true })).toBeVisible();
+    await overlay.getByRole('button', { name: 'Close expanded view' }).click();
+    await expect(overlay).toHaveCount(0);
     await details.locator('.tool-cluster > summary').filter({ hasText: 'Used OpenAI Developer Docs' }).click();
     const integration = details.locator('.tool-cluster').filter({ hasText: 'Used OpenAI Developer Docs' });
     await expect(integration.locator('.tool-block > summary')).toHaveCount(2);
@@ -151,7 +154,7 @@ test('truncates long tool rows without losing the full call on expansion', async
     for (const summary of [command, group]) {
       await expect(summary).toBeVisible();
       await expect.poll(() => fits(summary)).toBe(true);
-      const chevron = summary.locator('.disclosure-chevron');
+      const chevron = summary.locator('.disclosure-chevron, .canvas-box-expand');
       const [row, icon] = await Promise.all([summary.boundingBox(), chevron.boundingBox()]);
       expect(icon!.x + icon!.width).toBeLessThanOrEqual(row!.x + row!.width + 1);
     }
@@ -159,13 +162,16 @@ test('truncates long tool rows without losing the full call on expansion', async
       await expect.poll(() => label.evaluate(el => el.scrollWidth > el.clientWidth && getComputedStyle(el).textOverflow === 'ellipsis')).toBe(true);
     }
     await command.click();
-    await expect(log.locator('.codex-shell-command pre')).toHaveText('printf %s ' + 'x'.repeat(1800) + '-command-end');
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(overlay.locator('.codex-shell-command pre')).toHaveText('printf %s ' + 'x'.repeat(1800) + '-command-end');
+    await overlay.getByRole('button', { name: 'Close expanded view' }).click();
+    await expect(overlay).toHaveCount(0);
     await group.click();
     const operation = log.locator('.tool-cluster .tool-block > summary');
     await expect(operation).toBeVisible();
     await expect.poll(() => fits(operation)).toBe(true);
-    if (await operation.locator('..').getAttribute('open') === null) await operation.click();
-    await expect(log.locator('.codex-tool-heading')).toContainText('-tool-end');
+    await operation.click();
+    await expect(overlay.locator('.codex-tool-heading')).toContainText('-tool-end');
     await expect.poll(() => fits(log)).toBe(true);
   });
 });

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import type { PromptAnnotation } from '../shared.ts';
 import { matches } from './shortcuts.ts';
 import { AnnotationMath } from './AnnotationMath.tsx';
@@ -6,6 +7,7 @@ import { Icon } from './Icon.tsx';
 import { annotationRange, scrollToAnnotation, selectedAnnotation, type Annotation } from './annotations.ts';
 
 type SelectionNote = NonNullable<ReturnType<typeof selectedAnnotation>>;
+const expandedBox = (range?: Range) => range?.startContainer.parentElement?.closest<HTMLElement>('[data-box-expanded]:popover-open');
 type SentTarget = { source?: string; anchored?: string; ready: boolean };
 
 export function Annotations({ root, annotations, focus, sentJump, historyStatus, onAdd, onInspect, onPrepare, onPrepareSent, onUnavailable }: {
@@ -20,7 +22,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
   const editor = useRef<HTMLFormElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [comment, setComment] = useState('');
-  const [hover, setHover] = useState<{ note: Annotation; x: number; y: number }>();
+  const [hover, setHover] = useState<{ note: Annotation; x: number; y: number; box?: HTMLElement | null }>();
   const ranges = useRef(new Map<string, Range>());
   const resolved = useRef<number | undefined>(undefined);
   const callbacks = useRef({ onInspect, onPrepare, onPrepareSent, onUnavailable }); callbacks.current = { onInspect, onPrepare, onPrepareSent, onUnavailable };
@@ -97,7 +99,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
       // excerpt before counting down its visible hold.
       const began = performance.now();
       function waitForExcerpt(now: number) {
-        const bounds = container!.getBoundingClientRect();
+        const bounds = (expandedBox(range) ?? container!).getBoundingClientRect();
         const first = range.getClientRects()[0];
         if (now - began < 3000 && first && (first.bottom <= bounds.top || first.top >= bounds.bottom)) {
           fade = requestAnimationFrame(waitForExcerpt);
@@ -171,8 +173,9 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
           const note = annotations.find(note => note.id === id);
           if (note) {
             keep();
-            const bounds = container.getBoundingClientRect(), height = Math.min(300, innerHeight * .45, Math.max(60, bounds.height - 16));
-            setHover({ note, x: Math.max(bounds.left + 4, Math.min(event.clientX + 12, innerWidth - 328)), y: Math.max(bounds.top + 4, event.clientY + height + 18 < bounds.bottom ? event.clientY + 18 : event.clientY - height - 8) });
+            const box = expandedBox(range);
+            const bounds = (box ?? container).getBoundingClientRect(), height = Math.min(300, innerHeight * .45, Math.max(60, bounds.height - 16));
+            setHover({ note, box, x: Math.max(bounds.left + 4, Math.min(event.clientX + 12, bounds.right - 328, innerWidth - 328)), y: Math.max(bounds.top + 4, event.clientY + height + 18 < bounds.bottom ? event.clientY + 18 : event.clientY - height - 8) });
           }
           return;
         }
@@ -189,7 +192,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     return () => { if ('highlights' in CSS) CSS.highlights.delete('canvas-annotation-selection'); };
   }, [draft]);
   useLayoutEffect(() => {
-    const panel = editor.current, container = root.current, field = textarea.current;
+    const panel = editor.current, container = expandedBox(draft?.range) ?? root.current, field = textarea.current;
     if (!draft || !panel || !container || !field) return;
     const viewport = window.visualViewport;
     const gap = 8;
@@ -239,10 +242,11 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     onAdd({ ...draft.anchor, id: crypto.randomUUID(), comment: comment.trim() });
     closeEditor();
   }
-  const bounds = root.current?.getBoundingClientRect();
+  const box = expandedBox((draft ?? selected)?.range) ?? (hover?.box?.matches(':popover-open') ? hover.box : undefined);
+  const bounds = (box ?? root.current)?.getBoundingClientRect();
   const selectionTop = selected && bounds ? (selected.rect.top - 40 >= bounds.top ? selected.rect.top - 40 : selected.rect.bottom + 6) : 8;
-  return <>
-    {selected && !draft && annotations.length < 32 && <button type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" style={{ left: Math.max((bounds?.left ?? 0) + 4, Math.min(selected.rect.right - 105, innerWidth - 150)), top: Math.max(8, Math.min(selectionTop, (bounds?.bottom ?? innerHeight) - 36)) }} onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); }}><Icon name="comment" size={15} />Comment</button>}
+  const controls = <>
+    {selected && !draft && annotations.length < 32 && <button type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" style={{ left: Math.max((bounds?.left ?? 0) + 4, Math.min(selected.rect.right - 105, (bounds?.right ?? innerWidth) - 115, innerWidth - 150)), top: Math.max(8, Math.min(selectionTop, (bounds?.bottom ?? innerHeight) - 36)) }} onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); }}><Icon name="comment" size={15} />Comment</button>}
     {hover && !draft && <div className="annotation-tooltip" role="tooltip" style={{ left: hover.x, top: hover.y, maxHeight: Math.min(300, innerHeight * .45, Math.max(60, (bounds?.height ?? innerHeight) - 16)) }}><AnnotationMath text={hover.note.comment} /></div>}
     {draft && <form ref={editor} className="annotation-editor" role="dialog" aria-label="Add annotation" onSubmit={event => { event.preventDefault(); addAnnotation(); }} onKeyDown={event => {
       if (event.key !== 'Escape') return;
@@ -262,4 +266,5 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
       </div>
     </form>}
   </>;
+  return box ? createPortal(controls, box) : controls;
 }

@@ -47,6 +47,8 @@ export function annotationRange(root: HTMLElement, annotation: Pick<Annotation, 
 
 /** Reveal the exact text, including excerpts inside scrollable tool/code blocks. */
 export function scrollToAnnotation(container: HTMLElement, range: Range, behavior: ScrollBehavior) {
+  const modal = range.startContainer.parentElement?.closest<HTMLElement>('[data-box-expanded]:popover-open');
+  if (modal) container = modal;
   const rect = range.getBoundingClientRect();
   let top = rect.top, left = rect.left;
   for (let node = range.startContainer.parentElement; node && node !== container; node = node.parentElement) {
