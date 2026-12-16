@@ -18,7 +18,7 @@ test('sends the exact bundled root prompt silently before the first real prompt,
     if (method === 'turn/start') {
       const turn = params as { threadId: string; input: { text: string }[] };
       assert.equal(fixture.codex.rootPromptInjections.filter(x => x.threadId === turn.threadId).length, 1);
-      assert(!JSON.stringify(turn.input).includes('Canvas root prompt'));
+      assert(!JSON.stringify(turn.input).includes('Session guidance.'));
     }
     return normalRequest<T>(method, params);
   };
@@ -33,12 +33,13 @@ test('sends the exact bundled root prompt silently before the first real prompt,
   const guide = await readFile(new URL('../root-prompt.md', import.meta.url), 'utf8');
   assert.equal(item.role, 'developer');
   assert(item.content[0].text.endsWith(guide));
+  assert.doesNotMatch(item.content[0].text, /\bCanvas\b/i);
   assert.match(guide, /expect a finite shell command to take a while/);
   assert.match(guide, /notify_agent_on_exit\(\{ session_id \}\)/);
   assert.match(guide, /If the current turn or active goal needs the result to proceed/);
   assert.match(guide, /MP4 and WebM/);
   assert.match(guide, /jsxgraph.*when they should manipulate the math/);
-  assert(!JSON.stringify(app.agent.view.transcript.messages).includes('Canvas root prompt'));
+  assert(!JSON.stringify(app.agent.view.transcript.messages).includes('Session guidance.'));
   await send(first, 'Again.');
   await app.close();
   app = await start();
@@ -58,7 +59,7 @@ test('a rejected root prompt gates both normal messages and goals without sendin
   const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
   const request = fixture.codex.request.bind(fixture.codex);
   fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
-    if (method === 'thread/inject_items' && JSON.stringify(params).includes('Canvas root prompt.')) throw new Error('Test injection failure');
+    if (method === 'thread/inject_items' && JSON.stringify(params).includes('Session guidance.')) throw new Error('Test injection failure');
     return request<T>(method, params);
   };
   await assert.rejects(app.agent.command(id, { type: 'prompt', message: 'Hello.' }), /could not load the Canvas root prompt/);
@@ -85,7 +86,7 @@ test('a slow root acknowledgement cannot start a turn or cause duplicate injecti
   const hold = new Promise<void>(resolve => { release = resolve; });
   let rootAttempts = 0;
   fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
-    if (method === 'thread/inject_items' && JSON.stringify(params).includes('Canvas root prompt.')) {
+    if (method === 'thread/inject_items' && JSON.stringify(params).includes('Session guidance.')) {
       rootAttempts++;
       await hold;
     }

@@ -29,9 +29,10 @@ export function promptAnnotations(value: unknown): PromptAnnotation[] {
     const anchor = note.anchor;
     if (anchor !== undefined && (!anchor || typeof anchor.sourceKey !== 'string' || !anchor.sourceKey || anchor.sourceKey.length > 1000 ||
       !Number.isSafeInteger(anchor.start) || anchor.start < 0 || !Number.isSafeInteger(anchor.end) || anchor.end - anchor.start !== note.quote.length ||
+      (anchor.projection !== undefined && anchor.projection !== 'display-glyphs') ||
       typeof anchor.prefix !== 'string' || anchor.prefix.length > 48 || typeof anchor.suffix !== 'string' || anchor.suffix.length > 48)) throw new Error('Invalid annotation location.');
     return { quote: note.quote, comment: note.comment, source: note.source, ...(anchor ? { anchor: {
-      sourceKey: anchor.sourceKey, start: anchor.start, end: anchor.end, prefix: anchor.prefix, suffix: anchor.suffix,
+      sourceKey: anchor.sourceKey, start: anchor.start, end: anchor.end, prefix: anchor.prefix, suffix: anchor.suffix, ...(anchor.projection ? { projection: anchor.projection } : {}),
     } } : {}) };
   });
 }

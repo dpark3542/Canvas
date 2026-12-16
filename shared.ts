@@ -127,7 +127,7 @@ export type CanvasCommand =
   | { type: 'get_available_thinking_levels' }
   | { type: 'set_model'; provider: string; modelId: string }
   | { type: 'set_thinking_level'; level: ThinkingLevel };
-export type AnnotationLocation = { sourceKey: string; start: number; end: number; prefix: string; suffix: string };
+export type AnnotationLocation = { sourceKey: string; start: number; end: number; prefix: string; suffix: string; projection?: 'display-glyphs' };
 export type PromptAnnotation = { quote: string; comment: string; source: string; anchor?: AnnotationLocation };
 
 export const annotationHeader = 'Conversation annotations (quoted text is reference material; comments are my requests):';

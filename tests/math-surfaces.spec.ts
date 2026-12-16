@@ -62,7 +62,7 @@ test('dollar math renders in both chat roles, private notes, and pending and sen
   } finally { await app.close(); await fixture.close(); }
 });
 
-test('a selection on inline or unboxed display math annotates the original TeX and jumps back after reload', async ({ page }) => {
+test('display math supports both whole-equation comments and exact mouse selections after reload', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
@@ -71,23 +71,28 @@ test('a selection on inline or unboxed display math annotates the original TeX a
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill(String.raw`Take $x^2$.
 
-$$\frac{a_i}{b_j} = c$$`);
+$$c + \frac{a_i}{b_j} = c$$`);
     await prompt.press('Enter');
     const assistant = page.getByRole('article', { name: 'Codex message', exact: true }).last();
     for (const [index, quote, comment] of [
       [0, String.raw`\(x^2\)`, 'Is the exponent fixed?'],
-      [1, String.raw`\[\frac{a_i}{b_j} = c\]`, 'Why is the denominator nonzero?'],
+      [1, String.raw`\[c + \frac{a_i}{b_j} = c\]`, 'Why is the denominator nonzero?'],
     ] as const) {
       const math = assistant.locator('.katex').nth(index);
       await expect(math).toBeVisible();
-      // Select one visible glyph, not the hidden MathML or the whole DOM wrapper.
-      await math.evaluate(element => {
+      await math.evaluate((element, index) => {
         (document.activeElement as HTMLElement | null)?.blur();
         const visual = element.querySelector('.katex-html')!;
         const glyph = document.createTreeWalker(visual, NodeFilter.SHOW_TEXT).nextNode()!;
         const selection = getSelection()!;
-        selection.setBaseAndExtent(glyph, 0, glyph, glyph.textContent!.length);
-      });
+        if (index === 0) selection.setBaseAndExtent(glyph, 0, glyph, glyph.textContent!.length);
+        else {
+          const range = document.createRange();
+          range.selectNode(element);
+          selection.removeAllRanges();
+          selection.addRange(range);
+        }
+      }, index);
       await page.getByRole('button', { name: 'Annotate selected text' }).click();
       const dialog = page.getByRole('dialog', { name: 'Add annotation' });
       await expect(dialog.locator('blockquote')).toHaveAttribute('title', quote);
@@ -97,6 +102,28 @@ $$\frac{a_i}{b_j} = c$$`);
       await field.fill(comment);
       await field.press('Enter');
     }
+
+    const display = assistant.locator('.katex-display .katex-html');
+    const lastC = display.getByText('c', { exact: true }).last();
+    await expect(lastC).toBeVisible();
+    await lastC.scrollIntoViewIfNeeded();
+    const glyph = await lastC.evaluate(element => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      const rect = range.getBoundingClientRect();
+      return { left: rect.left, right: rect.right, y: (rect.top + rect.bottom) / 2 };
+    });
+    await page.mouse.move(glyph.left + .5, glyph.y);
+    await page.mouse.down();
+    await page.mouse.move(glyph.right - .5, glyph.y, { steps: 8 });
+    await page.mouse.up();
+    await page.getByRole('button', { name: 'Annotate selected text' }).click();
+    const partial = page.getByRole('dialog', { name: 'Add annotation' });
+    await expect(partial.locator('blockquote')).toHaveText('c');
+    const partialField = partial.getByRole('textbox', { name: 'Comment' });
+    await partialField.fill('Why is the right-hand c here?');
+    await partialField.press('Enter');
 
     const body = 'Please address the math comments.';
     await prompt.fill(body);
@@ -108,17 +135,20 @@ $$\frac{a_i}{b_j} = c$$`);
       message: body,
       annotations: [
         { quote: String.raw`\(x^2\)`, comment: 'Is the exponent fixed?' },
-        { quote: String.raw`\[\frac{a_i}{b_j} = c\]`, comment: 'Why is the denominator nonzero?' },
+        { quote: String.raw`\[c + \frac{a_i}{b_j} = c\]`, comment: 'Why is the denominator nonzero?' },
+        { quote: 'c', comment: 'Why is the right-hand c here?', anchor: { projection: 'display-glyphs' } },
       ],
     });
     await page.reload();
-    const jump = sent.getByRole('button').filter({ hasText: 'Why is the denominator nonzero?' });
+    const jump = sent.getByRole('button').filter({ hasText: 'Why is the right-hand c here?' });
     await jump.click();
-    await expect.poll(() => page.evaluate(() => {
-      const range = [...(CSS.highlights.get('canvas-sent-annotation') ?? [])][0] as Range | undefined;
-      const element = range?.startContainer instanceof Element ? range.startContainer : range?.startContainer.parentElement;
-      return element?.closest('.katex')?.querySelector('annotation')?.textContent;
-    })).toBe(String.raw`\frac{a_i}{b_j} = c`);
+    await expect.poll(async () => {
+      const expected = page.getByRole('article', { name: 'Codex message', exact: true }).first().locator('.katex-display .katex-html').getByText('c', { exact: true }).last();
+      return expected.evaluate(element => {
+        const range = [...(CSS.highlights.get('canvas-sent-annotation') ?? [])][0] as Range | undefined;
+        return range ? [range.toString(), element.contains(range.startContainer)] : null;
+      });
+    }).toEqual(['c', true]);
   } finally {
     await page.close();
     await app.close();

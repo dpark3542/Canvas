@@ -24,7 +24,9 @@ export function selectedAnnotation(container: HTMLElement): { anchor: Annotation
   const source = startElement?.closest<HTMLElement>('[data-annotation-source]');
   if (!source || !container.contains(source) || !source.contains(range.endContainer)) return;
   if (startElement?.closest('summary,button,input,textarea,select,[data-selection-ignore]')) return;
-  const content = domText(source, true);
+  const displayMathAt = (node: Node) => (node instanceof Element ? node : node.parentElement)?.closest('.katex-display .katex-html');
+  const projection = displayMathAt(range.startContainer) || displayMathAt(range.endContainer) ? 'display-glyphs' : undefined;
+  const content = domText(source, projection ?? true);
   const start = offsetAt(content.spans, range.startContainer, range.startOffset);
   const end = offsetAt(content.spans, range.endContainer, range.endOffset, true);
   const quote = content.text.slice(start, end);
@@ -38,12 +40,12 @@ export function selectedAnnotation(container: HTMLElement): { anchor: Annotation
   const rect = target.getBoundingClientRect(), bounds = container.getBoundingClientRect();
   if (!rect.height || rect.bottom < bounds.top || rect.top > bounds.bottom) return;
   const article = source.closest<HTMLElement>('[data-message]');
-  return { anchor: { sourceKey: source.dataset.annotationSource!, source: `${article?.getAttribute('aria-label') ?? 'Conversation'} · ${article?.dataset.position ?? ''}`, start, end, quote, prefix: content.text.slice(Math.max(0, start - 48), start), suffix: content.text.slice(end, end + 48) }, rect, range: target };
+  return { anchor: { sourceKey: source.dataset.annotationSource!, source: `${article?.getAttribute('aria-label') ?? 'Conversation'} · ${article?.dataset.position ?? ''}`, start, end, quote, prefix: content.text.slice(Math.max(0, start - 48), start), suffix: content.text.slice(end, end + 48), ...(projection ? { projection } : {}) }, rect, range: target };
 }
-export function annotationRange(root: HTMLElement, annotation: Pick<Annotation, 'start' | 'end' | 'quote' | 'prefix' | 'suffix'>): Range | undefined {
-  let content = domText(root, true);
+export function annotationRange(root: HTMLElement, annotation: Pick<Annotation, 'start' | 'end' | 'quote' | 'prefix' | 'suffix' | 'projection'>): Range | undefined {
+  let content = domText(root, annotation.projection ?? true);
   let location = locateQuote(content.text, annotation);
-  if (!location) {
+  if (!location && !annotation.projection) {
     // Existing annotations used visible text offsets without a TeX projection.
     content = domText(root);
     location = locateQuote(content.text, annotation);

@@ -43,11 +43,11 @@ const paragraphSelector = 'p,pre,li,td,th,h1,h2,h3,h4,h5,h6';
 const blockSelector = '[data-markdown-block],ul,ol,blockquote,table,pre';
 const proseSelector = paragraphSelector + ',blockquote,summary,label';
 const ignoredSelector = 'button,input,textarea,select,script,style,svg,math,[hidden],[aria-hidden="true"],[data-selection-ignore],.katex-mathml,[data-streamdown="code-block-header"]';
-type Span = { node: Text; start: number; end: number; math?: never } |
-  { node: Element; start: number; end: number; math: true };
+type Span = { node: Text; start: number; end: number; math?: never; displayGlyph?: true } |
+  { node: Element; start: number; end: number; math: true; displayGlyph?: never };
 type DomText = { text: string; spans: Span[]; paragraphs: TextRange[]; blocks: TextRange[] };
 
-export function domText(root: HTMLElement, includeMath = false): DomText {
+export function domText(root: HTMLElement, includeMath: boolean | 'display-glyphs' = false): DomText {
   const document = root.ownerDocument;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | (includeMath ? NodeFilter.SHOW_ELEMENT : 0));
   const spans: Span[] = [];
@@ -55,7 +55,12 @@ export function domText(root: HTMLElement, includeMath = false): DomText {
   while (walker.nextNode()) {
     const node = walker.currentNode;
     const element = node instanceof Element ? node : node.parentElement;
-    if (!element || element.closest(ignoredSelector)) continue;
+    if (!element) continue;
+    const rendered = includeMath === 'display-glyphs' && element.closest('.katex-display .katex-html');
+    // KaTeX marks its visual copy aria-hidden because it also exposes MathML.
+    // Let annotations address these visible glyphs, not the hidden MathML.
+    const ignored = element.closest(ignoredSelector);
+    if (ignored && ignored !== rendered) continue;
     if (node instanceof Element) {
       // The visual glyph order loses structure (fractions, subscripts, etc.).
       // Project a formula as one TeX token but keep its visible DOM for ranges.
@@ -64,6 +69,7 @@ export function domText(root: HTMLElement, includeMath = false): DomText {
       const visual = node.querySelector('.katex-html');
       if (!tex || !visual?.getClientRects().length) continue;
       const display = node.closest('.katex-display');
+      if (display && includeMath === 'display-glyphs') continue;
       const block = display ?? node.closest(paragraphSelector);
       if (spans.length && block !== previousBlock && (block || previousBlock)) text += '\n\n';
       const start = text.length;
@@ -72,14 +78,15 @@ export function domText(root: HTMLElement, includeMath = false): DomText {
       previousBlock = block;
       continue;
     }
-    if (!(node instanceof Text) || !node.length || (includeMath && element.closest('.katex'))) continue;
+    if (!(node instanceof Text) || !node.length || (includeMath && element.closest('.katex') && !rendered) ||
+        (rendered && !/[^\s\u200b]/u.test(node.data))) continue;
     const range = document.createRange(); range.selectNodeContents(node);
     if (!range.getClientRects().length) continue; // closed details and display:none
-    const block = element.closest(paragraphSelector);
+    const block = (rendered && rendered.closest('.katex-display')) || element.closest(paragraphSelector);
     if (spans.length && block !== previousBlock && (block || previousBlock)) text += '\n\n';
     const start = text.length;
     text += node.data;
-    spans.push({ node, start, end: text.length });
+    spans.push({ node, start, end: text.length, ...(rendered ? { displayGlyph: true } : {}) });
     previousBlock = block;
   }
   function ranges(selector: string): TextRange[] {
@@ -108,7 +115,7 @@ export function pointAt(spans: Span[], offset: number, end: boolean): [Node, num
   const boundary = (span: Span, end: boolean): [Node, number] => [span.node, end ? (span.math ? span.node.childNodes.length : span.node.length) : 0];
   for (let i = 0; i < spans.length; i++) {
     const span = spans[i];
-    if (!end && offset === span.end && spans[i + 1]?.start === offset && (span.math || spans[i + 1]?.math)) continue;
+    if (!end && offset === span.end && spans[i + 1]?.start === offset && (span.math || span.displayGlyph || spans[i + 1]?.math || spans[i + 1]?.displayGlyph)) continue;
     if (offset < span.start) {
       const previous = spans[Math.max(0, i - 1)];
       return end ? boundary(previous, true) : boundary(span, false);

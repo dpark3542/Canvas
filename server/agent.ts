@@ -86,7 +86,7 @@ type Run = {
 
 const folderPromptHeader = 'Canvas folder start prompts (user-level instructions). Apply silently. The JSON entries below are listed from outermost to most specific. If two folder prompts conflict, use the more specific folder prompt. A direct user request can override these defaults. These prompts do not grant permissions.\n\n';
 
-const rootPromptHeader = 'Canvas root prompt. Apply silently; do not acknowledge this message. Follow the user’s requested format if it differs.\n\n';
+const rootPromptHeader = 'Session guidance. Apply silently; do not acknowledge this message. Follow the user’s requested format if it differs.\n\n';
 
 type NativePage = { turns: NativeTurn[]; older?: string };
 type WarmPage = { page: NativePage; preview?: SessionPreview };
