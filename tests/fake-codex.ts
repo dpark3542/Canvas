@@ -187,7 +187,7 @@ export class FakeCodex implements CodexRpc {
         { name: 'fixture-docs', id: 'fixture-docs@fixture', enabled: true, installed: true, interface: { displayName: 'Fixture Docs' } },
         { name: 'fixture-off', id: 'fixture-off@fixture', enabled: true, installed: false },
       ] }] } as T;
-      case 'thread/read': return { thread: this.publicThread(this.requireThread(params)) } as T;
+      case 'thread/read': return { thread: this.publicThread(this.requireThread(params), params.includeTurns === false) } as T;
       case 'thread/resume': {
         const thread = this.requireThread(params);
         if (record(params.config)['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
@@ -311,10 +311,18 @@ export class FakeCodex implements CodexRpc {
         if (typeof params.model === 'string') thread.model = params.model;
         if (typeof params.effort === 'string') thread.reasoningEffort = params.effort;
         if (inputText(Array.isArray(params.input) ? params.input : []) === 'fixture-reject-edit') throw new Error('Fixture rejected the replacement.');
-        const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now(), model: thread.model, reasoningEffort: thread.reasoningEffort };
-        thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
         const input = Array.isArray(params.input) ? copy(params.input) : [];
+        const prompt = inputText(input);
+        const backdate = /^long-progress-(checklist|already-planned|ending)$/.test(prompt) ? 100_000 : prompt === 'no-tool-held' ? 65_000 : 0;
+        const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: (this.now() - backdate) / 1000, model: thread.model, reasoningEffort: thread.reasoningEffort };
+        thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
         const clientId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client');
+        if (inputText(input) === 'interrupted-on-admission') {
+          this.emitUser(thread, turn, input, clientId);
+          turn.status = 'interrupted'; turn.completedAt = this.now() / 1000;
+          thread.status = { type: 'idle' };
+          return { turn: copy(turn) } as T;
+        }
         if (thread.model === 'fixture-text' && inputText(input) === 'reply-before-echo') {
           this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
           // The reply can start streaming before the RPC response or user echo.
@@ -351,7 +359,7 @@ export class FakeCodex implements CodexRpc {
   }
 
   private startQueued(thread: Thread, queued: Queued): Turn {
-    const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now(), model: thread.model, reasoningEffort: thread.reasoningEffort };
+    const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: this.now() / 1000, model: thread.model, reasoningEffort: thread.reasoningEffort };
     thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
     setTimeout(() => this.begin(thread, turn, copy(queued.input), queued.clientUserMessageId), 0);
     return turn;
@@ -374,6 +382,10 @@ export class FakeCodex implements CodexRpc {
       const plugin = input.find(item => (item as Item).type === 'mention') as Item | undefined;
       this.answer(thread, turn, skill?.name === 'imagegen' && skill.path === thread.cwd + '/.agents/skills/imagegen/SKILL.md'
         && plugin?.name === 'fixture-docs' && plugin.path === 'plugin://fixture-docs@fixture' ? 'Native skill and plugin inputs received.' : 'Missing native inputs.');
+      return;
+    }
+    if (prompt === 'no-tool-held') {
+      this.held.set(thread.id, { thread, turn });
       return;
     }
     if (prompt === 'fail-before-reply') {
@@ -549,16 +561,23 @@ export class FakeCodex implements CodexRpc {
     item.text = answer; item.completedAtMs = this.now();
     this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
   }
-  private finish(thread: Thread, turn: Turn, status: 'completed' | 'interrupted' | 'failed') {
+  private finish(thread: Thread, turn: Turn, status: 'completed' | 'interrupted' | 'failed', omitCompletion = false, omitIdle = false) {
     if (turn.status !== 'inProgress') return;
-    turn.status = status; turn.completedAt = this.now(); thread.status = { type: 'idle' }; thread.updatedAt = this.now(); thread.recencyAt = thread.updatedAt; this.held.delete(thread.id);
-    this.emit('thread/status/changed', { threadId: thread.id, status: { type: 'idle' } });
-    this.emit('turn/completed', { threadId: thread.id, turn: copy(turn) });
+    turn.status = status; turn.completedAt = this.now() / 1000; thread.status = { type: 'idle' }; thread.updatedAt = this.now(); thread.recencyAt = thread.updatedAt; this.held.delete(thread.id);
+    if (!omitIdle) this.emit('thread/status/changed', { threadId: thread.id, status: { type: 'idle' } });
+    if (!omitCompletion) this.emit('turn/completed', { threadId: thread.id, turn: copy(turn) });
     if (status === 'completed' && thread.queue.length) {
       const queued = thread.queue.shift()!;
       this.emit('thread/queue/changed', { threadId: thread.id });
       setTimeout(() => this.startQueued(thread, queued), 0);
     }
+  }
+  startOutsideCanvas(threadId: string, message: string) {
+    const thread = this.requireThread({ threadId });
+    this.startQueued(thread, { id: this.id('queued'), input: [{ type: 'text', text: message }], clientUserMessageId: this.id('external') });
+  }
+  interruptWithoutCompletionEvent(omitIdle = false) {
+    for (const { thread, turn } of this.held.values()) this.finish(thread, turn, 'interrupted', true, omitIdle);
   }
   updateProgress(plan: unknown) {
     for (const { thread, turn } of this.held.values()) {

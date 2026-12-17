@@ -31,10 +31,10 @@ export type CustomMessage = { role: 'custom'; content: string | DisplayBlock[]; 
 export type Message = UserMessage | Assistant | ToolResult | BashExecutionMessage | SummaryMessage | SystemMessage | CustomMessage;
 
 export type CanvasAgentEvent =
-  | { type: 'agent_start' }
+  | { type: 'agent_start'; startedAtMs?: number }
   | { type: 'agent_end'; messages?: Message[]; willRetry?: boolean }
-  | { type: 'agent_settled'; aborted?: boolean }
-  | { type: 'compaction_start' }
+  | { type: 'agent_settled'; aborted?: boolean; endedAtMs?: number }
+  | { type: 'compaction_start'; startedAtMs?: number }
   | { type: 'compaction_end'; errorMessage?: string }
   | { type: 'auto_retry_start'; attempt: number; maxAttempts: number; delayMs?: number; errorMessage?: string }
   | { type: 'queue_update'; steering: string[]; followUp: QueuedFollowUp[] }
@@ -122,7 +122,7 @@ export type Bootstrap = { homeDirectory: string; metadata: Metadata; sessions: S
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
   | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; capabilities?: CapabilitySelection[]; streamingBehavior?: 'steer' | 'followUp' }
-  | { type: 'abort' }
+  | { type: 'abort'; source?: 'button' | 'escape' }
   | ({ type: 'goal' } & GoalAction)
   | { type: 'get_available_models' }
   | { type: 'get_available_thinking_levels' }
@@ -190,9 +190,9 @@ export function visibleMessages(messages: Message[]): Message[] {
 // incremental events so the UI keeps its existing streaming and history behavior.
 export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Transcript {
   switch (event.type) {
-    case 'agent_start': return { ...value, busy: true, activity: 'Working', runStartedAt: Date.now(), runEndedAt: undefined };
-    case 'agent_settled': return { ...value, busy: false, activity: event.aborted ? 'Interrupted' : '', runEndedAt: value.runStartedAt ? Date.now() : undefined };
-    case 'compaction_start': return { ...value, busy: true, activity: 'Compacting context', runStartedAt: value.runStartedAt ?? Date.now(), runEndedAt: undefined };
+    case 'agent_start': return { ...value, busy: true, activity: 'Working', runStartedAt: event.startedAtMs, runEndedAt: undefined };
+    case 'agent_settled': return { ...value, busy: false, activity: event.aborted ? 'Interrupted' : '', runEndedAt: event.endedAtMs };
+    case 'compaction_start': return { ...value, busy: true, activity: 'Compacting context', runStartedAt: value.busy ? value.runStartedAt : event.startedAtMs, runEndedAt: undefined };
     case 'auto_retry_start': return { ...value, busy: true, activity: `Retrying (${event.attempt}/${event.maxAttempts})` };
     case 'compaction_end': return { ...value, activity: event.errorMessage || (value.busy ? 'Working' : '') };
     case 'queue_update': return { ...value, queued: { steering: [...event.steering], followUp: [...event.followUp] } };

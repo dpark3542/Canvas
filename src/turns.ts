@@ -18,7 +18,7 @@ export function planStepForActivity(step: ActivityStep, group: ActivityGroup, me
     at >= value.startedAtMs && at < value.completedAtMs);
   return batch?.steps[0];
 }
-type Working = { kind: 'working'; latest?: ActivityStep; note?: string };
+type Working = { kind: 'working'; latest?: ActivityStep; note?: string; startedAtMs?: number };
 export type WorkState = { kind: 'worked' } | Working;
 export type ActivityGroup = { id: string; steps: ActivityStep[]; checklist?: ProgressStep[]; stepIntervals?: ProgressBlock['stepIntervals']; completionBatches?: ProgressBlock['completionBatches'] };
 export type ConversationWork = { kind: 'idle' } | { kind: 'inline' | 'footer'; group: ActivityGroup; state: Working };
@@ -44,7 +44,7 @@ export function rendersToolResult(message: Extract<Message, { role: 'toolResult'
 // The presentation model owns every header, including the waiting placeholder.
 // Only an actually rendered boundary can end a work group; empty streamed blocks,
 // message splits, and progress updates cannot create consecutive work entries.
-export function conversationTurns(messages: Message[], offset: number, progress: Pick<Transcript, 'busy' | 'activity'> & Partial<Pick<Transcript, 'tools'>>, previous: ReadonlyMap<string, string>) {
+export function conversationTurns(messages: Message[], offset: number, progress: Pick<Transcript, 'busy' | 'activity'> & Partial<Pick<Transcript, 'tools' | 'runStartedAt'>>, previous: ReadonlyMap<string, string>) {
   const membership = new Map<string, string>();
   const byMessage = new Map<number, Turn>();
   const assistantEntries = new Map<number, AssistantEntry[]>();
@@ -52,6 +52,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
   let turn: Turn | undefined;
   let tail: Tail | undefined;
   let canTakePreviousId = false;
+  let hasProse = false;
 
   for (const [index, message] of messages.entries()) {
     const key = messageKey(message, offset + index);
@@ -59,6 +60,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
       turn = { id: key, steps: [], groups: [] };
       turns.push(turn);
       canTakePreviousId = true;
+      hasProse = false;
       tail = undefined;
     }
     const priorId = previous.get(key);
@@ -77,6 +79,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
       if (value.type === 'text') {
         if (!value.text.trim()) continue;
         entries.push({ kind: 'prose', block, text: value.text });
+        hasProse = true;
         tail = undefined;
         continue;
       }
@@ -109,7 +112,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
   // A busy transcript must have one live row. Either the trailing work
   // group owns it, or the model places a footer, including during prose.
   const note = progress.activity.trim();
-  const state: Working = { kind: 'working', ...(note && note.toLowerCase() !== 'working' ? { note } : {}) };
+  const state: Working = { kind: 'working', ...(progress.runStartedAt !== undefined && !hasProse && (turn?.groups.length ?? 0) <= (tail ? 1 : 0) ? { startedAtMs: progress.runStartedAt } : {}), ...(note && note.toLowerCase() !== 'working' ? { note } : {}) };
   const work: ConversationWork = !progress.busy ? { kind: 'idle' } : tail
     ? { kind: 'inline', group: tail.group, state: { ...state, latest: tail.group.steps.at(-1) } }
     : { kind: 'footer', group: { id: `waiting:${turn?.id ?? 'new'}`, steps: [] }, state };

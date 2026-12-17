@@ -97,3 +97,14 @@ test('parallel tool events correlate by call id; final results win over partial 
   assert.equal(transcript.tools.a.startedAtMs, 1_000);
   assert.equal(transcript.tools.a.completedAtMs, 6_000);
 });
+
+
+test('turn-clock events are replayable without resetting elapsed time', () => {
+  const event: CanvasAgentEvent = { type: 'agent_start', startedAtMs: 12_345 };
+  const first = reduceTranscript(emptyTranscript(), event);
+  const replay = reduceTranscript(emptyTranscript(), event);
+  assert.equal(first.runStartedAt, 12_345);
+  assert.deepEqual(first, replay);
+  assert.equal(reduceTranscript(emptyTranscript(), { type: 'agent_start' }).runStartedAt, undefined);
+  assert.equal(reduceTranscript(first, { type: 'agent_settled', endedAtMs: 23_456 }).runEndedAt, 23_456);
+});

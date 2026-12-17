@@ -104,7 +104,8 @@ export function controlCommand(value: unknown): CanvasCommand {
       if (objective.length > goalObjectiveLimit) throw new Error(`Goal objective must be at most ${goalObjectiveLimit} characters.`);
       return { type: 'goal', action: 'set', objective };
     }
-    case 'abort': case 'get_available_models': case 'get_available_thinking_levels': return { type: c.type };
+    case 'abort': return { type: 'abort', ...(c.source === 'button' || c.source === 'escape' ? { source: c.source } : {}) };
+    case 'get_available_models': case 'get_available_thinking_levels': return { type: c.type };
     case 'set_model': return { type: 'set_model', provider: text(c.provider, 'provider'), modelId: text(c.modelId, 'modelId') };
     case 'set_thinking_level':
       if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(c.level))) throw new Error('Invalid thinking level.');
@@ -113,7 +114,7 @@ export function controlCommand(value: unknown): CanvasCommand {
   }
 }
 
-type Supervisor = { token: string; launchToken: string; shutdown: () => void; shutdownHook?: string; shutdownHookConfig?: string; updates?: boolean };
+type Supervisor = { token: string; launchToken: string; shutdown: (reason?: string) => void; shutdownHook?: string; shutdownHookConfig?: string; updates?: boolean };
 
 export async function createCanvasServer(options: { port?: number; cwd?: string; homeDirectory?: string; dataDir?: string; dev?: boolean; codex?: CodexRpc; codexCommand?: string; supervisor?: Supervisor } = {}) {
   const supervisor = options.supervisor;
@@ -221,7 +222,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             const shutdown = () => {
               res.off('finish', shutdown);
               res.off('close', shutdown);
-              supervisor.shutdown();
+              supervisor.shutdown(scheduled ? 'scheduled shutdown' : 'auto-update');
             };
             // A broken connection during the response still commits an
             // authenticated shutdown; don't leave Canvas locked indefinitely.
@@ -595,7 +596,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   agent.warmBackgroundModel();
   return {
     server, agent, sessions, metadata, token, url: `http://127.0.0.1:${port}`,
-    async close() {
+    async close(reason = 'server shutdown') {
       const closed = new Promise<void>((done, fail) => server.close(error => error ? fail(error) : done()));
       const closingClients = [...clients];
       clients.clear();
@@ -604,7 +605,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       // This process is shutting down; do not wait for the browser to close it.
       server.closeAllConnections();
       sessions.close();
-      await agent.stop();
+      await agent.stop(reason);
       await codex.close();
       await metadata.flush();
       await vite?.close();
@@ -627,18 +628,18 @@ if (isMainModule(import.meta.url)) {
   const app = await createCanvasServer({
     dev: process.argv.includes('--dev'), port: launchPort(), dataDir: process.env.CANVAS_DATA_DIR,
     ...(supervisorToken !== undefined || launchToken !== undefined ? {
-      supervisor: { token: supervisorToken ?? '', launchToken: launchToken ?? '', shutdown: () => stop(), shutdownHook, shutdownHookConfig, updates },
+      supervisor: { token: supervisorToken ?? '', launchToken: launchToken ?? '', shutdown: reason => stop(reason), shutdownHook, shutdownHookConfig, updates },
     } : {}),
   });
   if (supervisorToken === undefined) console.log(`\nCanvas · Codex\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Codex.\n`);
   let stopping = false;
-  const stop = () => {
+  const stop = (reason = 'server shutdown') => {
     if (stopping) return;
     stopping = true;
-    void app.close().then(() => process.exit(0), error => { console.error(error); process.exit(1); });
+    void app.close(reason).then(() => process.exit(0), error => { console.error(error); process.exit(1); });
   };
-  process.on('SIGINT', stop);
-  process.on('SIGTERM', stop);
-  process.on('SIGHUP', stop);
-  if (process.platform === 'win32') process.on('SIGBREAK', stop);
+  process.on('SIGINT', () => stop('SIGINT'));
+  process.on('SIGTERM', () => stop('SIGTERM'));
+  process.on('SIGHUP', () => stop('SIGHUP'));
+  if (process.platform === 'win32') process.on('SIGBREAK', () => stop('SIGBREAK'));
 }

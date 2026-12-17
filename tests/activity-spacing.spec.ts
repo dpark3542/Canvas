@@ -30,7 +30,7 @@ test('status-only transcript rows share the Working and Worked height and outer 
     const headers = page.locator('.conversation-inner .activity-row');
     await expect(headers).toHaveText([
       /^Worked for /, 'Context compacted', 'Branch summary', 'Context compacted', 'Ran npm test',
-      'Interrupted', 'Codex could not complete this response.', /^Working for /,
+      'Interrupted', 'Codex could not complete this response.', 'Working…',
     ]);
     await expect(page.getByRole('status').filter({ hasText: /^Context compacted$/ })).toHaveCount(2);
     await expect(page.locator('summary').filter({ hasText: 'Context compacted' })).toHaveCount(0);

@@ -439,13 +439,16 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const live = state.kind === 'working';
   const latest = live ? steps.at(-1) : undefined;
   const note = state.kind === 'working' ? state.note : undefined;
-  const [mountedAt] = useState(() => Date.now());
   const timings = group.steps.map(step => {
     const block = activityBlock(step, messages);
     return block?.type === 'toolCall' ? tools[block.id] : block?.type === 'thinking' || block?.type === 'progress' ? block : undefined;
   });
-  // Use only the timestamps in this list, never the surrounding turn's clock.
-  const duration = toolDuration(activityDuration(timings, live ? now : undefined) ?? (live ? Math.max(0, now - mountedAt) : undefined));
+  // A waiting first group uses the server's turn clock. Later groups use
+  // their own item times; never invent a start time when mounting the UI.
+  const start = state.kind === 'working' ? state.startedAtMs : undefined;
+  const itemElapsed = activityDuration(timings, live ? now : undefined);
+  const turnElapsed = start !== undefined ? Math.max(0, now - start) : undefined;
+  const duration = toolDuration(itemElapsed === undefined ? turnElapsed : turnElapsed === undefined ? itemElapsed : Math.max(itemElapsed, turnElapsed));
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
   const activityRows = (rows: ActivityStep[]) => groupActivity(rows, messages, tools).map(cluster => {
@@ -610,7 +613,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const offset = pages[0]?.offset ?? history.offset;
   const visible = useMemo(() => visibleMessages([...pages.flatMap(page => page.messages), ...transcript.messages]), [pages, transcript.messages]);
   const tools = useMemo(() => Object.fromEntries([...pages.flatMap(page => Object.entries(page.tools)), ...Object.entries(transcript.tools)]), [pages, transcript.tools]);
-  const plan = useMemo(() => conversationTurns(visible, offset, { busy: transcript.busy, activity: transcript.activity, tools: transcript.tools }, membership.current), [visible, offset, transcript.busy, transcript.activity, transcript.tools]);
+  const plan = useMemo(() => conversationTurns(visible, offset, { busy: transcript.busy, activity: transcript.activity, tools: transcript.tools, runStartedAt: transcript.runStartedAt }, membership.current), [visible, offset, transcript.busy, transcript.activity, transcript.tools, transcript.runStartedAt]);
   const bookmarkControl = useMemo<BookmarkControl | undefined>(() => onToggleBookmark ? { source: '', marked: new Set(bookmarks.map(bookmark => bookmark.id)), onToggle: onToggleBookmark } : undefined, [bookmarks, onToggleBookmark]);
   useLayoutEffect(() => { membership.current = plan.membership; }, [plan]);
   const current = plan.turns.at(-1);

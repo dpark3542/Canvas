@@ -337,7 +337,7 @@ export function App() {
           if (drawer === 'sidebar') setMobileSidebarOpen(false); else setRightPaneOpen(false);
           return;
         }
-        if (view.transcript.busy) { event.preventDefault(); stop(); }
+        if (view.transcript.busy) { event.preventDefault(); stop('escape'); }
       } else if (matches(event, 'sidebar') && metadata) { event.preventDefault(); toggleSidebar(); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
@@ -582,7 +582,7 @@ export function App() {
       } finally { sending.current = false; }
     });
   }
-  function stop() { if (view.state) void api('/api/command', { sessionId: view.state.sessionId, command: { type: 'abort' } }).catch(report); }
+  function stop(source: 'button' | 'escape') { if (view.state) void api('/api/command', { sessionId: view.state.sessionId, command: { type: 'abort', source } }).catch(report); }
   const dequeueDisabled = draft.text || draft.images.length || draft.annotations.length
     ? 'Clear or send your draft before restoring a follow-up.'
     : attachmentReads ? 'Wait for the attachment to finish loading.'
@@ -709,7 +709,7 @@ export function App() {
         <Composer key={draftKey} statusRows={(view.goal || pendingWake) && <>
           {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
           {pendingWake && <BackgroundWakeCard wake={pendingWake} activeGoal={view.goal?.status === 'active'} />}
-        </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
+        </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={() => stop('button')} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>
     </main>
     {metadata && !narrow && !rightPaneOpen && <div className="sidebar-rail sidebar-rail-right">
