@@ -15,14 +15,18 @@ function iconSource(value: unknown, origin: unknown) {
   } catch { /* An invalid asset is equivalent to no advertised icon. */ }
 }
 
-export function selectMcpServerIcon(inventory: unknown, server: string): string | null {
+function uniqueMcpServer(inventory: unknown, server: string) {
   const rows = object(inventory)?.data;
-  if (!Array.isArray(rows)) return null;
+  if (!Array.isArray(rows)) return undefined;
   const matches = rows.map(object).filter(row => row?.name === server);
   // Without an environment identity in the call, don't pick between two
   // registrations with the same name.
-  if (matches.length !== 1 || object(inventory)?.nextCursor) return null;
-  const entry = matches[0];
+  if (matches.length !== 1 || object(inventory)?.nextCursor) return undefined;
+  return matches[0];
+}
+
+export function selectMcpServerIcon(inventory: unknown, server: string): string | null {
+  const entry = uniqueMcpServer(inventory, server);
   const icons = object(entry?.serverInfo)?.icons;
   if (!Array.isArray(icons)) return null;
   for (const icon of icons.slice(0, 16)) {
@@ -30,6 +34,16 @@ export function selectMcpServerIcon(inventory: unknown, server: string): string 
     if (source) return source;
   }
   return null;
+}
+
+export function mcpToolTitles(inventory: unknown, server: string): Record<string, string> {
+  const tools = object(uniqueMcpServer(inventory, server)?.tools);
+  return Object.fromEntries(Object.entries(tools ?? {}).flatMap(([name, value]) => {
+    const tool = object(value);
+    const title = [tool?.title, object(tool?.annotations)?.title]
+      .find((value): value is string => typeof value === 'string' && !!value.trim() && value.trim().length <= 200);
+    return title ? [[name, title.trim()]] : [];
+  }));
 }
 
 export function validMcpServerName(value: unknown): value is string {

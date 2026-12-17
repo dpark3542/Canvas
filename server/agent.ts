@@ -857,11 +857,7 @@ export class Agent {
     const duration = number(item.durationMs);
     if (item.type === 'commandExecution') {
       const status = text(item.status);
-      const actions = array(item.commandActions).map(action => text(record(action)?.type));
-      const nativeKind = actions[0];
-      const exploration = nativeKind === 'read' ? 'read' : nativeKind === 'search' ? 'search' : nativeKind === 'listFiles' || nativeKind === 'list_files' ? 'list' : undefined;
-      const group = exploration && actions.every(value => value === nativeKind) ? { exploration } as const : undefined;
-      return { name: 'bash', group, args: { command: text(item.command) ?? '', cwd: text(item.cwd) ?? '' }, output: text(item.aggregatedOutput) ?? '', details: item, status, durationMs: duration, isError: status === 'failed' || status === 'declined' || (number(item.exitCode) ?? 0) !== 0 };
+      return { name: 'bash', args: { command: text(item.command) ?? '', cwd: text(item.cwd) ?? '' }, output: text(item.aggregatedOutput) ?? '', details: item, status, durationMs: duration, isError: status === 'failed' || status === 'declined' || (number(item.exitCode) ?? 0) !== 0 };
     }
     if (item.type === 'fileChange') {
       const status = text(item.status), changes = array(item.changes);

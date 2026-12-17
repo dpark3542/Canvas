@@ -13,7 +13,7 @@ import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRigh
 import { listCapabilities } from './capabilities.ts';
 import { workspaceImage } from './images.ts';
 import { openWorkspaceVideo, videoRange } from './videos.ts';
-import { customMcpIcon, mcpServerRows, selectMcpServerIcon, validMcpServerName } from './mcp-icons.ts';
+import { customMcpIcon, mcpServerRows, mcpToolTitles, selectMcpServerIcon, validMcpServerName } from './mcp-icons.ts';
 import { pipeline } from 'node:stream/promises';
 import { PROMPT_REQUEST_BYTES, promptInput } from './input.ts';
 import { listHooks, setHookState } from './hooks.ts';
@@ -314,10 +314,10 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           if (!threadId) return json(res, 404, { src: null });
           if (!server || server.length > 200 || /[\u0000-\u001f]/.test(server)) return json(res, 400, { src: null });
           // Optional metadata only. Older Codex versions and servers without
-          // icons must not interrupt the transcript or show a user-facing error.
+          // icons or titles must not interrupt the transcript or show a user-facing error.
           const inventory = await codex.request('mcpServerStatus/list', { threadId, serverName: server, limit: 8, detail: 'toolsAndAuthOnly' }).catch(() => null);
           if (threadId !== agent.activeNativeThreadId(session)) return json(res, 404, { src: null });
-          return json(res, 200, { src: selectMcpServerIcon(inventory, server) });
+          return json(res, 200, { src: selectMcpServerIcon(inventory, server), toolTitles: mcpToolTitles(inventory, server) });
         }
         if (path === '/api/hooks' && req.method === 'GET') {
           const threadId = agent.activeNativeThreadId(agent.view.state?.sessionFile);

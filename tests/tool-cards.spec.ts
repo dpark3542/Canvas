@@ -85,7 +85,7 @@ test('shell, search, and MCP share one tool detail layout without losing payload
     for (const [name, input, expectedOutput] of [
       ['git status --short', 'Command', 'Shell result'],
       ['Example search', 'Arguments', 'Search result'],
-      ['lookup', 'Arguments', 'MCP result'],
+      ['Lookup', 'Arguments', 'MCP result'],
     ]) {
       const row = page.locator('.codex-tool-row > summary').filter({ hasText: name });
       await row.click();

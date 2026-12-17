@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { customMcpIcon, mcpServerRows, selectMcpServerIcon, validateMcpIconOverrides } from '../server/mcp-icons.ts';
+import { customMcpIcon, mcpServerRows, mcpToolTitles, selectMcpServerIcon, validateMcpIconOverrides } from '../server/mcp-icons.ts';
 
 const host = 'https://mcp.example.invalid';
 const name = 'docs';
@@ -35,4 +35,18 @@ test('custom icons accept bounded raster data and keep exact MCP aliases', () =>
     assert.throws(() => customMcpIcon(src), /Choose a PNG/);
   }
   assert.deepEqual(mcpServerRows({ data: [{ name: 'one', tools: { x: {} } }, { name: 'other' }, null, { name: '' }] }), ['one', 'other']);
+});
+
+test('selects advertised tool titles from the matching MCP server only', () => {
+  const entry = { name, tools: {
+    find_docs: { title: ' Search Documentation ', annotations: { title: 'Lower precedence' } },
+    fetch_doc: { title: ' ', annotations: { title: 'Read Documentation' } },
+    no_title: { description: 'Not the title' },
+  } };
+  assert.deepEqual(mcpToolTitles({ data: [entry] }, name), {
+    find_docs: 'Search Documentation', fetch_doc: 'Read Documentation',
+  });
+  assert.deepEqual(mcpToolTitles({ data: [entry, entry] }, name), {});
+  assert.deepEqual(mcpToolTitles({ data: [entry], nextCursor: 'more' }, name), {});
+  assert.deepEqual(mcpToolTitles({ data: [entry] }, 'other'), {});
 });

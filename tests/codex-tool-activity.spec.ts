@@ -32,7 +32,16 @@ async function expectUniformRows(rows: Locator, count: number) {
   })).toEqual({ heights: Array(count).fill(28), gaps: Array(count - 1).fill(6) });
 }
 
-test('groups exploration and MCP separately and expands shell output on demand', async ({ page }) => {
+async function expectFlatShellRows(details: Locator) {
+  await expect(details.getByText(/^(Explored|Exploring|Exploration not completed)$/)).toHaveCount(0);
+  await expect(details.locator(':scope > .activity-item .tool-block > summary')).toHaveText([
+    /Ran.*cat README\.md/, /Ran.*rg Setup README\.md/, /Ran.*npm test/,
+  ]);
+  await expect(details.locator(':scope > .tool-cluster')).toHaveCount(1);
+  await expectUniformRows(details.locator(':scope > *'), 5);
+}
+
+test('lists every shell call directly and still groups consecutive MCP calls', async ({ page }) => {
   await withFixture(page, async () => {
     await submit(page, 'codex-tool-activity');
     await expect(page.getByText('All fixture tools completed.', { exact: true })).toBeVisible();
@@ -41,12 +50,7 @@ test('groups exploration and MCP separately and expands shell output on demand',
     await expect(page.getByText('Fixture shell output', { exact: true })).toHaveCount(0);
     await page.getByTitle('Show activity').click();
     const details = page.locator('.work-log-details');
-    const exploration = details.locator(':scope > .tool-cluster > summary').first();
-    await expect(exploration).toHaveText('Explored');
-    await expectUniformRows(details.locator(':scope > *'), 4);
-    await exploration.click();
-    await expectUniformRows(exploration.locator('..').locator('.activity-children > .activity-item'), 2);
-    await exploration.click();
+    await expectFlatShellRows(details);
     const shell = details.locator(':scope > .activity-item').filter({ hasText: 'npm test' });
     await expect(shell.locator('summary [data-tool-duration]').first()).toHaveText(/s$/);
     await shell.locator('summary').first().click();
@@ -64,14 +68,15 @@ test('groups exploration and MCP separately and expands shell output on demand',
 
 test('keeps mixed activity rows evenly spaced while working on a narrow screen', async ({ page }) => {
   await page.setViewportSize({ width: 420, height: 820 });
-  await withFixture(page, async () => {
+  await withFixture(page, async fixture => {
+    fixture.codex.mcpServerStatuses = [{ name: 'openai_developer_docs', tools: { fetch: { title: 'Read Documentation' } } }];
     await submit(page, 'codex-tool-activity-live');
     const header = page.getByTitle('Show activity');
     await expect(header).toHaveText(/^Working/);
-    await expect(page.locator('.live-work-preview')).toContainText('fetch');
+    await expect(page.locator('.live-work-preview')).toContainText('Read Documentation');
     await header.click();
     const details = page.locator('.work-log-details');
-    await expectUniformRows(details.locator(':scope > *'), 4);
+    await expectFlatShellRows(details);
   });
 });
 
@@ -144,7 +149,7 @@ test('truncates long tool rows without losing the full call on expansion', async
     await page.getByTitle('Show activity').click();
     const log = page.locator('.work-log');
     const command = log.locator('.tool-block > summary').filter({ hasText: 'printf %s' });
-    const operation = log.locator('.tool-block > summary').filter({ hasText: 'operation' });
+    const operation = log.locator('.tool-block > summary').filter({ hasText: 'Operation' });
     const fits = async (locator: Locator) => locator.evaluate(element => {
       const viewport = element.closest('.conversation')!.getBoundingClientRect();
       const row = element.getBoundingClientRect();
@@ -177,7 +182,7 @@ test('truncates long tool rows without losing the full call on expansion', async
     await expect(operation).toBeVisible();
     await expect.poll(() => fits(operation)).toBe(true);
     await operation.click();
-    await expect(overlay.locator(':scope > summary .tool-name-full')).toContainText('-tool-end');
+    await expect(overlay.locator(':scope > summary .tool-name-full')).toContainText('tool end');
     await expect.poll(() => fits(log)).toBe(true);
   });
 });

@@ -11,7 +11,7 @@ test('an MCP server icon is shared by its tools without changing native icons or
     const src = host + '/docs.png';
     fixture.codex.mcpServerStatuses = [{
       name: 'openai_developer_docs', httpOrigin: host, serverInfo: { icons: [{ src }] },
-      tools: { search: { icons: [{ src: host + '/ignore-tool-icon.png' }] } },
+      tools: { search: { title: 'Search Documentation', icons: [{ src: host + '/ignore-tool-icon.png' }] }, fetch: { annotations: { title: 'Read Documentation' } } },
     }];
     const remoteAssets: string[] = [];
     await page.route('https://mcp.example.invalid/**', route => {
@@ -29,6 +29,11 @@ test('an MCP server icon is shared by its tools without changing native icons or
     await group.click();
     const tools = group.locator('..').locator('.tool-block > summary');
     await expect(tools.locator('img')).toHaveCount(2);
+    await expect(tools.locator('.tool-name-compact')).toHaveText(['Search Documentation', 'Read Documentation']);
+    await tools.first().click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(overlay.locator(':scope > summary .tool-name-full')).toHaveText('OpenAI Developer Docs · Search Documentation');
+    await page.keyboard.press('Escape');
     for (const image of await tools.locator('img').all()) await expect(image).toHaveAttribute('src', src);
     const shell = page.locator('.tool-block > summary').filter({ hasText: 'npm test' });
     await expect(shell.locator('img')).toHaveCount(0);

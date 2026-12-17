@@ -9,7 +9,7 @@ import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, MotionExpand, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon } from './ToolActivity.tsx';
-import { activityDuration, toolDuration, shellCommandLabel, explorationKind, explorationSummary, integrationFor, integrationLabel, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
+import { activityDuration, toolDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
 import { Annotations } from './Annotations.tsx';
@@ -18,7 +18,7 @@ import type { Annotation } from './annotations.ts';
 import { assistantStatus, conversationTurns, messageKey, planStepForActivity, rendersToolResult, workState, type ActivityGroup, type ActivityStep, type AssistantEntry, type ConversationWork, type WorkState } from './turns.ts';
 import { Icon } from './Icon.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
-import { McpIconScope, McpServerIcon } from './McpServerIcon.tsx';
+import { McpIconScope, McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
 import { useLiveWorkMotion } from './live-work-motion.ts';
 import { CopyButton } from './CopyButton.tsx';
 import { EmbeddedVideo, isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
@@ -381,17 +381,21 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
   const busy = true;
   const message = messages[step.message];
   const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
+  const child = block?.type === 'toolCall' ? Object.entries(tools).findLast(([id, tool]) => id.startsWith(block.id + '/') && tool.running) : undefined;
+  const id = child?.[0] ?? (block?.type === 'toolCall' ? block.id : undefined);
+  const execution = id ? tools[id] : undefined;
+  const server = toolIntegration(execution);
+  const name = execution?.toolName ?? (block?.type === 'toolCall' ? block.name : '');
+  const title = useMcpToolTitle(server, name);
   if (!block || block.type === 'text' || block.type === 'progress') return null;
   if (block.type === 'toolCall') {
-    const child = Object.entries(tools).findLast(([id, tool]) => id.startsWith(block.id + '/') && tool.running);
-    const id = child?.[0] ?? block.id;
-    const execution = tools[id] ?? tools[block.id];
     const state = toolState(execution, busy);
-    const presentation = toolPresentation(execution?.toolName ?? block.name, toolArguments(block.arguments, execution), state);
+    const presentation = toolPresentation(name, toolArguments(block.arguments, execution), state);
+    const hint = title ?? presentation.hint;
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
-      <ToolIcon kind={presentation.icon} server={integrationFor({ ...block, id }, tools)} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={presentation.hint} working={presentation.working} />
+      <ToolIcon kind={presentation.icon} server={server} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={hint} working={presentation.working} />
         : <><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
-          {presentation.hint && <span className="tool-hint" title={presentation.hint}>{presentation.hint}</span>}</>}
+          {hint && <span className="tool-hint" title={hint}>{hint}</span>}</>}
       <ToolCallDuration execution={execution} state={state} />
     </div></div>;
   }
@@ -404,19 +408,18 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
     {reasoning ? <span className="reasoning-title reasoning-status" title={label}>{label}</span> : <Markdown text={block.thinking} streaming={busy} />}
   </div></div>;
 }
-type ActivityCluster = { family: string; integration?: string; steps: ActivityStep[]; calls: ToolCall[] };
+type ActivityCluster = { integration?: string; steps: ActivityStep[]; calls: ToolCall[] };
 function groupActivity(steps: ActivityStep[], messages: Message[], tools: Transcript['tools']) {
   const clusters: ActivityCluster[] = [];
   for (const step of steps) {
     const block = activityBlock(step, messages);
     const call = block?.type === 'toolCall' ? block : undefined;
     const integration = call ? integrationFor(call, tools) : undefined;
-    const family = integration ? `integration:${integration}` : call && explorationKind(call, tools) ? 'exploration' : step.key;
     const previous = clusters.at(-1);
-    if (previous?.family === family && call) {
+    if (integration && previous?.integration === integration && call) {
       previous.steps.push(step); previous.calls.push(call);
     } else {
-      clusters.push({ family, integration, steps: [step], calls: call ? [call] : [] });
+      clusters.push({ integration, steps: [step], calls: call ? [call] : [] });
     }
   }
   return clusters;
@@ -446,14 +449,13 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
   const activityRows = (rows: ActivityStep[]) => groupActivity(rows, messages, tools).map(cluster => {
-      if (cluster.calls.length < 2) return row(cluster.steps[0]);
-      const exploration = cluster.family === 'exploration' ? explorationSummary(cluster.calls, tools, live) : undefined;
+      if (!cluster.integration || cluster.calls.length < 2) return row(cluster.steps[0]);
       const working = cluster.calls.some(call => ['running', 'pending'].includes(toolState(tools[call.id], live)));
       const failed = cluster.calls.filter(call => toolState(tools[call.id], live) === 'error').length;
-      const label = cluster.integration ? `${working ? 'Using' : 'Used'} ${integrationLabel(cluster.integration)}` : exploration!.label;
-      const hint = cluster.integration ? `${cluster.calls.length} actions` : undefined;
+      const label = `${working ? 'Using' : 'Used'} ${integrationLabel(cluster.integration)}`;
+      const hint = `${cluster.calls.length} actions`;
       return <Disclosure key={cluster.steps[0].key} className="activity-group tool-cluster" summaryClassName="activity-row" keepMounted autoOpen={cluster.steps.some(step => pins.has(step.key))}
-        summary={<>{cluster.integration ? <McpServerIcon server={cluster.integration} size={15} /> : <Icon name="search" size={15} />}<span className="tool-cluster-label">{label}</span>{hint && <span className="activity-count" title={hint}>{hint}</span>}{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
+        summary={<><McpServerIcon server={cluster.integration} size={15} /><span className="tool-cluster-label">{label}</span><span className="activity-count" title={hint}>{hint}</span>{failed > 0 && <span className="activity-error">{failed} failed</span>}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>
         {() => <ActivityStack className="activity-children" inset>{cluster.steps.map(row)}</ActivityStack>}
       </Disclosure>;
   });

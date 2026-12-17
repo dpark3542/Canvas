@@ -1,4 +1,4 @@
-import type { ActivityTiming, Assistant, Block, ToolExecution, Transcript } from '../shared.ts';
+import type { ActivityTiming, Block, ToolExecution, Transcript } from '../shared.ts';
 
 export type ToolCall = Extract<Block, { type: 'toolCall' }>;
 export type ToolState = 'pending' | 'running' | 'complete' | 'error' | 'incomplete';
@@ -99,33 +99,11 @@ export function activityDuration<T extends ActivityTiming>(executions: Iterable<
   return count === 1 ? fallback : undefined;
 }
 
-export type ActivityPart = { index: number } & ({ type: 'block'; block: Block } | { type: 'exploration'; blocks: Block[] });
-export function activityParts(content: Assistant['content']): ActivityPart[] {
-  const parts: ActivityPart[] = [];
-  let group: Extract<ActivityPart, { type: 'exploration' }> | undefined;
-  for (let index = 0; index < content.length; index++) {
-    const block = content[index];
-    if (!block) { group = undefined; continue; }
-    if (block.type === 'toolCall' && ['read', 'search', 'list'].includes(toolKind(block.name))) {
-      if (!group) { group = { type: 'exploration', index, blocks: [] }; parts.push(group); }
-      group.blocks.push(block);
-    } else if (block.type === 'thinking' && group) {
-      // Retain reasoning chronologically without splitting adjacent exploration calls.
-      group.blocks.push(block);
-    } else {
-      group = undefined;
-      parts.push({ type: 'block', index, block });
-    }
-  }
-  return parts;
-}
-export function explorationKind(call: ToolCall, tools: Transcript['tools']) {
-  const kind = tools[call.id]?.group?.exploration ?? toolKind(call.name);
-  return kind === 'read' || kind === 'search' || kind === 'list' ? kind : undefined;
+export function integrationFor(call: ToolCall, tools: Transcript['tools']) {
+  return toolIntegration(tools[call.id]);
 }
 
-export function integrationFor(call: ToolCall, tools: Transcript['tools']) {
-  const execution = tools[call.id];
+export function toolIntegration(execution?: ToolExecution) {
   if (execution?.group?.integration) return execution.group.integration;
   const details = execution?.result?.details;
   if (details && typeof details === 'object' && 'type' in details && details.type === 'mcpToolCall' && 'server' in details && typeof details.server === 'string') return details.server;
@@ -136,18 +114,6 @@ export function integrationLabel(name: string) {
   const normalized = name.toLowerCase();
   if (normalized === 'openai_developer_docs' || normalized === 'openai-developer-docs' || normalized === 'openaideveloperdocs') return 'OpenAI Developer Docs';
   return name.replace(/[_-]+/g, ' ').replace(/^./, first => first.toUpperCase());
-}
-
-export function explorationSummary(blocks: Block[], tools: Transcript['tools'], busy: boolean) {
-  const calls = blocks.filter((b): b is ToolCall => b.type === 'toolCall');
-  const states = calls.map(call => toolState(tools[call.id], busy));
-  const working = states.some(s => s === 'running' || s === 'pending');
-  const failed = states.filter(s => s === 'error').length;
-  const incomplete = states.some(s => s === 'incomplete');
-  return {
-    label: working ? 'Exploring' : incomplete ? 'Exploration not completed' : 'Explored',
-    working, failed, incomplete,
-  };
 }
 
 // Only a small tail is materialized, even when a folded command retains megabytes.

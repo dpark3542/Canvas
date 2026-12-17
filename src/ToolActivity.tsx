@@ -1,9 +1,9 @@
 import { code, type HighlightResult } from '@streamdown/code';
 import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
 import type { ToolExecution, Transcript } from '../shared.ts';
-import { executionDuration, shellCommandLabel, toolArguments, toolDuration, toolPresentation, toolState, type ToolState } from './activity.ts';
+import { executionDuration, integrationLabel, shellCommandLabel, toolArguments, toolDuration, toolIntegration, toolPresentation, toolState, type ToolState } from './activity.ts';
 import { Icon } from './Icon.tsx';
-import { McpServerIcon } from './McpServerIcon.tsx';
+import { McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
 import { copyText } from './CopyButton.tsx';
 import { inlinePython } from './python-command.ts';
 import { prettyToolJson } from './tool-json.ts';
@@ -193,17 +193,20 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const livePresentation = liveId === id ? presentation : toolPresentation(liveExecution?.toolName ?? name, toolArguments(liveExecution?.args, liveExecution), liveState);
   const source = sourceKey ? `${sourceKey}|tool:${id}` : undefined;
   const nativeDetail = execution?.result?.details as { type?: string; server?: string; tool?: string } | undefined;
-  const integrationName = execution?.group?.integration ?? (nativeDetail?.type === 'mcpToolCall' ? nativeDetail.server : undefined);
-  const operation = integrationName ? nativeDetail?.tool ?? (name.startsWith(integrationName + '.') ? name.slice(integrationName.length + 1) : name) : name;
+  const integrationName = toolIntegration(execution);
+  const operation = useMcpToolTitle(integrationName, nativeDetail?.tool ?? name);
+  const liveServer = liveId === id ? integrationName : toolIntegration(liveExecution);
+  const liveTitle = useMcpToolTitle(liveId === id ? undefined : liveServer, liveExecution?.toolName ?? name);
+  const liveHint = (liveId === id ? operation : liveTitle) ?? livePresentation.hint;
   const command = presentation.kind === 'command' ? presentation.target || undefined : undefined;
-  const qualifiedName = integrationName ? `${integrationName} · ${operation}` : presentation.hint;
-  const shownHint = integrationName ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{qualifiedName}</span></> : presentation.hint;
+  const shownHint = integrationName && operation ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation}</span></> : presentation.hint;
+  const hintTitle = integrationName ? name : presentation.hint;
   const summary = <>
     <ToolIcon kind={presentation.icon} server={integrationName} />
     {presentation.kind === 'command'
-      ? <ShellHeadline label={presentation.label} command={shownHint} working={presentation.working} title={qualifiedName} />
+      ? <ShellHeadline label={presentation.label} command={shownHint} working={presentation.working} title={hintTitle} />
       : <><span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
-        {presentation.hint && <span className="tool-hint" title={qualifiedName}>{shownHint}</span>}</>}
+        {shownHint && <span className="tool-hint" title={hintTitle}>{shownHint}</span>}</>}
     {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
     <ToolCallDuration execution={execution} state={state} />
   </>;
@@ -212,7 +215,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
     {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} embedded />)}</ActivityStack>}
   </>;
   return <div className="tool-activity" data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveExecution?.group?.integration ?? (liveId === id ? integrationName : undefined)} />{livePresentation.kind === 'command' ? <ShellHeadline label={livePresentation.label} command={livePresentation.hint} working={livePresentation.working} /> : <><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{livePresentation.hint && <span className="tool-hint" title={livePresentation.hint}>{livePresentation.hint}</span>}</>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveServer} />{livePresentation.kind === 'command' ? <ShellHeadline label={livePresentation.label} command={liveHint} working={livePresentation.working} /> : <><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{liveHint && <span className="tool-hint" title={liveHint}>{liveHint}</span>}</>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
       ? <div className="codex-nested-tool" data-tool-id={id} data-tool-state={state}><div className="activity-row">{summary}</div>{body()}</div>
       : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" onInspect={onInspect} summary={summary}>{body}</Disclosure>}
   </div>;

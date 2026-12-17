@@ -3,7 +3,7 @@ import type { CapabilitySelection, CapabilityTag } from './capabilities.ts';
 import type { GoalAction, ThreadGoal } from './goals.ts';
 /** Browser-facing conversation types. They are intentionally Canvas-owned rather
  * than mirroring a particular agent SDK's wire format. */
-export type ToolGroupInfo = { integration?: string; exploration?: 'read' | 'search' | 'list' };
+export type ToolGroupInfo = { integration?: string };
 
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
