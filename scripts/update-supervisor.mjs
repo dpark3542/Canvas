@@ -244,17 +244,32 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       if (!response.ok) throw new Error('Canvas could not shut down safely.');
     }
     else instance.processChild.kill('SIGTERM');
-    await waitForChildExit(instance);
-    return true;
+    return waitForChildExit(instance, !locked);
   }
-  async function waitForChildExit(instance) {
+  async function waitForChildExit(instance, force = true) {
     let timer;
     try {
       const didExit = await Promise.race([instance.dead.then(() => true), new Promise(resolve => { timer = setTimeout(() => resolve(false), 4000); })]);
       if (!didExit) {
-        instance.processChild.kill('SIGKILL');
-        await instance.dead;
+        if (!force) {
+          // If native activity crossed the shutdown response, the backend
+          // cancels the update and stays alive. Do not kill active work.
+          log('Canvas is waiting for its previous server to close safely.');
+          for (;;) {
+            const observed = await Promise.race([
+              instance.dead.then(() => 'exited'),
+              drain('status').then(response => response.ok ? 'cancelled' : 'waiting').catch(() => 'waiting'),
+            ]);
+            if (observed === 'exited') return true;
+            if (observed === 'cancelled') return false;
+            if (await Promise.race([instance.dead.then(() => true), delay(1000).then(() => false)])) return true;
+          }
+        } else {
+          instance.processChild.kill('SIGKILL');
+          await instance.dead;
+        }
       }
+      return true;
     } finally { clearTimeout(timer); }
   }
   async function removeStage(stage) {

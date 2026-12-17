@@ -8,7 +8,7 @@ type Turn = { id: string; items: Item[]; status: 'completed' | 'interrupted' | '
 type Queued = { id: string; input: unknown[]; clientUserMessageId: string };
 type Thread = {
   id: string; cwd: string; name: string | null; model: string; modelProvider: string; reasoningEffort: string;
-  createdAt: number; updatedAt: number; recencyAt: number; archived?: boolean; status: { type: 'idle' | 'active' }; turns: Turn[]; queue: Queued[]; forkedFromId: string | null;
+  createdAt: number; updatedAt: number; recencyAt: number; archived?: boolean; status: { type: 'idle' | 'active' | 'systemError' }; turns: Turn[]; queue: Queued[]; forkedFromId: string | null;
 };
 type Held = { thread: Thread; turn: Turn; agent?: Item };
 
@@ -30,6 +30,7 @@ export class FakeCodex implements CodexRpc {
   private readonly goals = new Map<string, ThreadGoal>();
   private readonly planEnabled = new Set<string>();
   private readonly held = new Map<string, Held>();
+  private readonly detached = new Set<string>();
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
   mcpServerStatuses: unknown[] = [];
@@ -45,6 +46,7 @@ export class FakeCodex implements CodexRpc {
   compact(threadId: string) {
     this.emit('thread/compacted', { threadId });
   }
+  rejectFullThreadRead = false;
   ignoreForkSettings = false;
   updateTimestampOnResume = false;
   config: Record<string, unknown> = {};
@@ -173,6 +175,7 @@ export class FakeCodex implements CodexRpc {
         this.emit('thread/started', { thread: this.publicThread(thread) });
         return this.response(thread) as T;
       }
+      case 'thread/loaded/list': return { data: [...this.threads.keys(), ...this.ephemeralThreads], nextCursor: null } as T;
       case 'thread/list': {
         const cwd = params.cwd;
         const filter = Array.isArray(cwd) ? new Set(cwd.filter((value): value is string => typeof value === 'string')) : typeof cwd === 'string' ? new Set([cwd]) : undefined;
@@ -187,9 +190,12 @@ export class FakeCodex implements CodexRpc {
         { name: 'fixture-docs', id: 'fixture-docs@fixture', enabled: true, installed: true, interface: { displayName: 'Fixture Docs' } },
         { name: 'fixture-off', id: 'fixture-off@fixture', enabled: true, installed: false },
       ] }] } as T;
-      case 'thread/read': return { thread: this.publicThread(this.requireThread(params), params.includeTurns === false) } as T;
+      case 'thread/read':
+        if (this.rejectFullThreadRead && params.includeTurns === true) throw new Error('Full-history hydration is not supported for paginated threads.');
+        return { thread: this.publicThread(this.requireThread(params), params.includeTurns === false) } as T;
       case 'thread/resume': {
         const thread = this.requireThread(params);
+        this.detached.delete(thread.id);
         if (record(params.config)['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         if (this.updateTimestampOnResume) thread.recencyAt = thread.updatedAt = this.now();
         return this.response(thread, params.excludeTurns === true) as T;
@@ -198,7 +204,17 @@ export class FakeCodex implements CodexRpc {
         const turns = [...this.requireThread(params).turns].reverse();
         const start = typeof params.cursor === 'string' ? turns.findIndex(turn => turn.id === params.cursor) + 1 : 0;
         const data = turns.slice(start, start + Number(params.limit ?? 20));
-        return { data: copy(data), nextCursor: start + data.length < turns.length ? data.at(-1)?.id : null } as T;
+        const view = params.itemsView === 'notLoaded' ? data.map(turn => ({ ...turn, items: [], itemsView: 'notLoaded' })) : data;
+        return { data: copy(view), nextCursor: start + data.length < turns.length ? data.at(-1)?.id : null } as T;
+      }
+      case 'thread/items/list': {
+        const turn = this.requireThread(params).turns.find(turn => turn.id === params.turnId);
+        if (!turn) throw new Error('Fixture turn not found.');
+        const start = typeof params.cursor === 'string' ? Number(params.cursor) : 0;
+        const data = turn.items.slice(start, start + Number(params.limit ?? 50)).map(item => ({
+          turnId: turn.id, item, startedAtMs: item.startedAtMs ?? null, completedAtMs: item.completedAtMs ?? null, outputDeferred: false,
+        }));
+        return { data: copy(data), nextCursor: start + data.length < turn.items.length ? String(start + data.length) : null } as T;
       }
       case 'thread/goal/get': return { goal: copy(this.goals.get(this.requireThread(params).id) ?? null) } as T;
       case 'thread/goal/set': {
@@ -307,6 +323,7 @@ export class FakeCodex implements CodexRpc {
       }
       case 'turn/start': {
         const thread = this.requireThread(params);
+        if (this.detached.has(thread.id)) throw new Error('Thread must be resumed on the replacement app-server.');
         if (typeof params.cwd === 'string') thread.cwd = params.cwd;
         if (typeof params.model === 'string') thread.model = params.model;
         if (typeof params.effort === 'string') thread.reasoningEffort = params.effort;
@@ -576,8 +593,28 @@ export class FakeCodex implements CodexRpc {
     const thread = this.requireThread({ threadId });
     this.startQueued(thread, { id: this.id('queued'), input: [{ type: 'text', text: message }], clientUserMessageId: this.id('external') });
   }
-  interruptWithoutCompletionEvent(omitIdle = false) {
-    for (const { thread, turn } of this.held.values()) this.finish(thread, turn, 'interrupted', true, omitIdle);
+  retryNativeTurn(message = 'Reconnecting... 2/5') {
+    for (const { thread, turn } of this.held.values()) this.emit('error', {
+      threadId: thread.id, turnId: turn.id, willRetry: true, error: {
+        message, codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 429 } },
+      },
+    });
+  }
+  failNativeWithoutCompletion() {
+    for (const { thread, turn } of this.held.values()) {
+      // A terminal native error but a stale turn projection.
+      const error = { message: 'Fixture native generation failed.', codexErrorInfo: 'internalServerError' };
+      thread.status = { type: 'systemError' }; this.held.delete(thread.id);
+      this.emit('error', { threadId: thread.id, turnId: turn.id, willRetry: false, error });
+      this.emit('thread/status/changed', { threadId: thread.id, status: thread.status });
+    }
+  }
+  interruptWithoutCompletionEvent(omitIdle = false, staleActive = false, requireRejoin = false) {
+    for (const { thread, turn } of this.held.values()) {
+      this.finish(thread, turn, 'interrupted', true, omitIdle);
+      if (staleActive) thread.status = { type: 'active' };
+      if (requireRejoin) this.detached.add(thread.id);
+    }
   }
   updateProgress(plan: unknown) {
     for (const { thread, turn } of this.held.values()) {
@@ -603,8 +640,12 @@ export class FakeCodex implements CodexRpc {
       this.finish(thread, turn, 'completed');
     }
   }
-  crash(message = 'Codex app-server stopped unexpectedly.') {
+  crash(message = 'Codex app-server stopped unexpectedly.', detachThreads = false) {
     this.started = false;
+    if (detachThreads) {
+      for (const id of this.threads.keys()) this.detached.add(id);
+      this.interruptWithoutCompletionEvent(true);
+    }
     const error = new Error(message);
     for (const listener of this.disconnects) listener(error);
   }

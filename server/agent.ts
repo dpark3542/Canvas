@@ -55,10 +55,16 @@ type Run = {
   effort: ThinkingLevel;
   name?: string;
   activeTurnId?: string;
+  nativeDetached?: boolean;
+  disconnectedTurnId?: string;
   progressTurn?: { id: string; started: number; requested?: boolean; observation?: ProgressObservation; stepIntervals?: ProgressStepInterval[]; block?: { assistant: LocalAssistant; index: number } };
   activeTurns: Set<string>;
   lifecycleRevision: number;
   idleObservation?: { revision: number; at: number };
+  lifecycleReadError?: string;
+  lastNativeActivityAt?: number;
+  diagnosedSilentTurn?: string;
+  terminalErrors: Map<string, Native>;
   completedItems: Set<string>;
   finishedTurns: Set<string>;
   assistants: Map<string, LocalAssistant[]>;
@@ -135,6 +141,11 @@ function statusStop(status: unknown): Assistant['stopReason'] {
   return 'stop';
 }
 function isActiveStatus(status: unknown) { return status === 'inProgress' || status === 'active'; }
+function isTerminalStatus(status: unknown) { return status === 'completed' || status === 'failed' || status === 'interrupted'; }
+function isInactiveThreadStatus(status: unknown) { return status === 'idle' || status === 'notLoaded' || status === 'systemError'; }
+function unavailablePagination(error: unknown) {
+  return error instanceof Error && /method not found|unknown method|does not implement|unsupported method|invalid params|unknown variant|notLoaded/i.test(error.message);
+}
 function turnTime(value: unknown): number | undefined {
   const seconds = number(value);
   return seconds !== undefined && seconds > 0 && seconds * 1000 <= Date.now() + 1000 ? seconds * 1000 : undefined;
@@ -192,6 +203,8 @@ export class Agent {
   private readonly exitNotifications = new ExitNotifications();
   private readonly interruptSources = new WeakMap<Run, Map<string, string>>();
   private readonly lifecycleChecks = new WeakSet<Run>();
+  private nativeActivityRevision = 0;
+  private transportEpoch = 0;
   private readonly lifecycleTimer: ReturnType<typeof setInterval>;
   private readonly exitChecks = new WeakSet<Run>();
   private readonly exitCheckAgain = new WeakSet<Run>();
@@ -229,7 +242,7 @@ export class Agent {
     this.stopPreloadWatch = sessions.watch(() => this.queuePreloads());
     this.lifecycleTimer = setInterval(() => {
       for (const run of this.runs.values()) void this.reconcileLifecycle(run);
-    }, 15_000);
+    }, 5_000);
     this.lifecycleTimer.unref();
   }
 
@@ -412,13 +425,75 @@ export class Agent {
   }
   activeNativeThreadId(key?: string) { return key && this.active?.key === key ? this.active.thread.id : undefined; }
   idleForUpdate() {
-    if (this.changing || this.contextJobs.size) return false;
+    if (this.changing || this.contextJobs.size || this.textWorker.isBusy()) return false;
     if ([...this.runs.values()].some(run => this.exitNotifications.has(run.thread.id) || this.exitChecks.has(run))) return false;
     return [...this.runs.values()].every(run => !run.hydrating && !run.view.transcript.busy &&
       !run.activeTurnId && !run.activeTurns.size && !this.submitting.has(run) &&
       !run.queued.length && !run.awaitingQueuedTurn && !run.restoring.size && !run.contextSending &&
       run.view.goal?.status !== 'active');
   }
+  // The browser run map is not a complete inventory of native Codex work.
+  // A native queue, goal, or subagent can begin work after its UI run was
+  // retired. An automatic update must never shut down on that stale view.
+  async nativeIdleForUpdate(): Promise<number | undefined> {
+    if (!this.idleForUpdate()) return;
+    const revision = this.nativeActivityRevision;
+    const signal = AbortSignal.timeout(2_500);
+    try {
+      const ids = new Set<string>();
+      let cursor: string | undefined;
+      const cursors = new Set<string>();
+      do {
+        const page = await boundedCodexRequest<{ data?: unknown[]; nextCursor?: unknown }>(this.codex, 'thread/loaded/list',
+          { limit: 100, ...(cursor ? { cursor } : {}) }, 2_500, signal);
+        if (!Array.isArray(page.data) || page.data.some(id => typeof id !== 'string' || !id)) return;
+        for (const id of page.data as string[]) ids.add(id);
+        cursor = text(page.nextCursor) || undefined;
+        if (cursor && cursors.has(cursor)) return;
+        if (cursor) cursors.add(cursor);
+      } while (cursor);
+      const list = [...ids];
+      for (let offset = 0; offset < list.length; offset += 12) {
+        const idle = await Promise.all(list.slice(offset, offset + 12).map(async threadId => {
+          if (this.textWorker.owns(threadId)) return false;
+          const run = this.runs.get(threadId);
+          let thread: Native | undefined;
+          try {
+            const response = await boundedCodexRequest<{ thread?: unknown }>(this.codex, 'thread/read',
+              { threadId, includeTurns: false }, 2_500, signal);
+            thread = record(response.thread);
+          } catch (error) {
+            // Some older builds cannot read a brand-new, never-submitted
+            // thread before its rollout exists. Only allow a locally known
+            // empty thread with no admitted work; unknown threads fail closed.
+            return !!run && !run.hasStarted && !this.submitting.has(run) && !run.view.transcript.busy &&
+              error instanceof Error && /no rollout found/i.test(error.message);
+          }
+          if (thread?.id !== threadId || !isInactiveThreadStatus(record(thread.status)?.type)) return false;
+          // A direct-input thread can have a queued turn or an active goal
+          // during an idle handoff, even if Canvas missed its update.
+          if ((!run || run.hasStarted) && thread.canAcceptDirectInput !== false && record(thread.status)?.type === 'idle') {
+            const [queue, goal] = await Promise.all([
+              boundedCodexRequest<{ data?: unknown[] }>(this.codex, 'thread/queue/list', { threadId, cursor: null }, 2_500, signal),
+              boundedCodexRequest<{ goal?: ThreadGoal | null }>(this.codex, 'thread/goal/get', { threadId }, 2_500, signal)
+                .catch(error => { if (unavailablePagination(error)) return { goal: null }; throw error; }),
+            ]);
+            if (!Array.isArray(queue.data) || queue.data.length || goal.goal?.status === 'active') return false;
+          }
+          return true;
+        }));
+        if (idle.some(value => !value) || signal.aborted || !this.nativeUpdateLeaseValid(revision)) return;
+      }
+      return this.nativeUpdateLeaseValid(revision) ? revision : undefined;
+    } catch {
+      return; // A failed native status lookup must never authorize shutdown.
+    }
+  }
+
+  nativeUpdateLeaseValid(revision: number) {
+    return this.nativeActivityRevision === revision && this.idleForUpdate();
+  }
+
   private runningSessions() {
     const active = this.active?.view.transcript.busy ? [this.active.key] : [];
     return [...new Set([...active, ...[...this.background.values()].filter(run => run.view.transcript.busy).map(run => run.key)])];
@@ -485,8 +560,15 @@ export class Agent {
   }
   private error(error: unknown) { this.publish('notice', error instanceof Error ? error.message : String(error)); }
   private disconnected(error: Error) {
+    this.nativeActivityRevision++;
+    this.transportEpoch++;
+    this.models = undefined;
+    this.modelNative.clear();
     this.exitNotifications.clear();
     for (const run of this.runs.values()) {
+      run.nativeDetached = true;
+      run.disconnectedTurnId = run.activeTurnId ?? run.disconnectedTurnId;
+      run.lifecycleRevision++;
       run.exitEpoch = (run.exitEpoch ?? 0) + 1;
       run.queued = run.queued.filter(item => !isExitCallback(item.clientUserMessageId, item.input));
     }
@@ -518,6 +600,9 @@ export class Agent {
       }
       run.activeTurns.clear();
       run.activeTurnId = undefined;
+      run.progressTurn = undefined;
+      run.awaitingQueuedTurn = false;
+      this.clearQueuedTurnWait(run);
       this.settle(run);
     }
   }
@@ -675,7 +760,7 @@ export class Agent {
     const name = text(thread.name);
     return {
       key, thread, cwd, view: this.blank(cwd), historyRevision: randomUUID(), historyOrigin: 0, disposed: false, hydrating: true, deferred: [],
-      modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), lifecycleRevision: 0, completedItems: new Set(), finishedTurns: new Set(), assistants: new Map(), assistantItems: new Map(), itemTurns: new Map(),
+      modelId: model, provider, effort, ...(name ? { name } : {}), activeTurns: new Set(), lifecycleRevision: 0, terminalErrors: new Map(), completedItems: new Set(), finishedTurns: new Set(), assistants: new Map(), assistantItems: new Map(), itemTurns: new Map(),
       itemTimes: new Map(), seenItems: new Set(), toolsByItem: new Map(), localUsers: new Map(), queued: [], restoring: new Set(), queueVersion: 0, goalVersion: 0,
       awaitingQueuedTurn: false, preventQueueStart: false, settling: false, contextEpoch: 0, hasStarted: false,
     };
@@ -709,11 +794,12 @@ export class Agent {
     run.olderCursor = page?.older;
     run.hasStarted = !!(turns.length || run.olderCursor || isActiveStatus(record(run.thread.status)?.type));
     const status = record(run.thread.status)?.type;
-    const active = status !== 'idle' ? turns.findLast(turn => isActiveStatus(turn.status)) : undefined;
-    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); this.trackProgressTurn(run, active); }
-    if (active || isActiveStatus(record(run.thread.status)?.type)) {
-      run.view.transcript = { ...run.view.transcript, busy: true, activity: 'Working', runStartedAt: active ? turnTime(active.startedAt) : undefined };
-    }
+    const latestTurn = turns.at(-1);
+    const active = latestTurn && !isInactiveThreadStatus(status) && isActiveStatus(latestTurn.status) ? latestTurn : undefined;
+    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); run.lastNativeActivityAt = Date.now(); this.trackProgressTurn(run, active); }
+    // A thread-level active flag can outlive the actual turn. A hydrated
+    // conversation is Working only if its latest native turn is active.
+    if (active) run.view.transcript = { ...run.view.transcript, busy: true, activity: 'Working', runStartedAt: turnTime(active.startedAt) };
     await Promise.all([
       queue ? queue.then(submissions => {
         if (submissions && !run.disposed && queueVersion === run.queueVersion) this.publishQueue(run, submissions);
@@ -1173,19 +1259,42 @@ export class Agent {
     } finally { clearTimeout(timer); }
     if (run.disposed) throw new Conflict('The active conversation changed. Try again.');
   }
+  private async resumeAfterDisconnect(run: Run) {
+    if (!run.nativeDetached) return;
+    const epoch = this.transportEpoch;
+    // Start a new transport only when the user takes the next action. Never
+    // replay a prompt whose earlier admission or side effects are unknown.
+    const response = await this.codex.request<{ thread?: unknown; model?: unknown; modelProvider?: unknown; reasoningEffort?: unknown }>('thread/resume',
+      { threadId: run.thread.id, config: progressToolConfig, excludeTurns: true });
+    const thread = nativeThread(response.thread);
+    if (run.disposed || epoch !== this.transportEpoch || thread.id !== run.thread.id) throw new Conflict('Codex connection changed while resuming the conversation.');
+    const turns = await this.lifecycleTurns(run);
+    if (run.disposed || epoch !== this.transportEpoch) throw new Conflict('Codex connection changed while checking the conversation.');
+    const latest = turns[0];
+    if (isActiveStatus(record(thread.status)?.type) && !latest) {
+      throw new Conflict('Codex reports active work but has not identified its turn. The message was not sent.');
+    }
+    if (latest && isActiveStatus(latest.status) && !isInactiveThreadStatus(record(thread.status)?.type)) this.startTurn(run, latest);
+    const prior = turns.find(turn => turn.id === run.disconnectedTurnId);
+    if (prior && isTerminalStatus(prior.status)) await this.recoverTerminalTurn(run, await this.terminalItems(run, prior).catch(() => prior));
+    if (epoch !== this.transportEpoch || run.disposed) throw new Conflict('Codex connection changed before sending the message.');
+    run.thread = thread;
+    run.modelId = text(response.model) ?? run.modelId;
+    run.provider = text(response.modelProvider) ?? run.provider;
+    run.effort = asThinking(response.reasoningEffort, run.effort);
+    run.nativeDetached = false;
+    run.disconnectedTurnId = undefined;
+    this.refreshState(run);
+  }
+
   private async submit(run: Run, command: Extract<CanvasCommand, { type: 'prompt' }>, prepareFolder = true) {
     this.submitting.add(run);
     try {
+      await this.resumeAfterDisconnect(run);
       const value = await this.userInput(run.cwd, command);
       await this.requireSessionPrompts(run, prepareFolder);
       const clientUserMessageId = randomUUID();
       run.localUsers.set(clientUserMessageId, { message: value.message, displayed: false });
-      const busy = run.view.transcript.busy;
-      if (!busy) {
-        run.preventQueueStart = false;
-        run.awaitingQueuedTurn = false;
-        this.clearQueuedTurnWait(run);
-      }
       // Optional Context remains separate from the required startup prompts.
       let metadataTimer: ReturnType<typeof setTimeout> | undefined;
       try {
@@ -1194,6 +1303,19 @@ export class Agent {
           metadataTimer.unref();
         })]);
       } finally { clearTimeout(metadataTimer); }
+      // Re-check the actual native turn immediately before admission. A
+      // browser can send while Canvas is still displaying a dead turn.
+      if (run.view.transcript.busy) await this.reconcileBeforeAdmission(run);
+      // A native interruption without a local stop may leave a stale loaded
+      // session. Rejoin the same thread before the next explicit admission.
+      await this.resumeAfterDisconnect(run);
+      if (run.disposed || this.active !== run && !this.changing) throw new Conflict('The conversation changed. Try again.');
+      const busy = run.view.transcript.busy;
+      if (!busy) {
+        run.preventQueueStart = false;
+        run.awaitingQueuedTurn = false;
+        this.clearQueuedTurnWait(run);
+      }
       if (busy && command.streamingBehavior === 'followUp') {
         run.localUsers.get(clientUserMessageId)!.queuedContext = true;
         await this.codex.request('thread/queue/add', { threadId: run.thread.id, input: value.input, clientUserMessageId });
@@ -1238,7 +1360,7 @@ export class Agent {
       } finally {
         run.submittingPromptEvents = undefined;
         for (const notification of deferred) this.handleNotification(run, notification);
-        if (admittedTurn && ['completed', 'failed', 'interrupted'].includes(admittedTurn.status ?? '')) this.recoverTerminalTurn(run, admittedTurn);
+        if (admittedTurn && isTerminalStatus(admittedTurn.status)) this.recoverTerminalTurn(run, admittedTurn);
       }
     } finally {
       this.submitting.delete(run);
@@ -1815,6 +1937,8 @@ export class Agent {
   }
 
   private notification(notification: CodexNotification) {
+    // Includes native threads that don't currently have a visible Canvas run.
+    if (/^(turn\/(started|completed)|item\/(started|completed)|thread\/(started|closed|deleted|compacted|status\/changed|queue\/changed|goal\/(updated|cleared)))$/.test(notification.method)) this.nativeActivityRevision++;
     const threadId = text(notification.params.threadId);
     if (!threadId || this.textWorker.owns(threadId)) return;
     if (/^(turn\/|item\/|thread\/(deleted|compacted|settings\/updated))/.test(notification.method)) {
@@ -1844,6 +1968,9 @@ export class Agent {
   }
   private handleNotification(run: Run, notification: CodexNotification) {
     const params = notification.params;
+    if ((notification.method.startsWith('item/') || notification.method === 'error') && run.activeTurns.has(text(params.turnId) ?? '')) run.lastNativeActivityAt = Date.now();
+    if (notification.method.startsWith('item/') && run.view.transcript.activity.startsWith('Retrying') &&
+        run.activeTurns.has(text(params.turnId) ?? '')) this.dispatch(run, { type: 'auto_retry_end' });
     switch (notification.method) {
       case 'thread/goal/updated': if (record(params.goal)) this.applyGoal(run, params.goal as ThreadGoal); break;
       case 'thread/goal/cleared': this.applyGoal(run, null); break;
@@ -1865,7 +1992,27 @@ export class Agent {
       case 'thread/queue/changed': void this.refreshQueue(run).catch(error => this.error(error)); break;
       case 'thread/status/changed':
         run.lifecycleRevision++;
-        if (record(params.status)?.type === 'idle') { this.checkExit(run); void this.reconcileLifecycle(run); }
+        if (isInactiveThreadStatus(record(params.status)?.type)) { this.checkExit(run); void this.reconcileLifecycle(run); }
+        break;
+      case 'error': {
+        // The native error notification is distinct from turn/completed.
+        // Preserve a non-retrying error for a later confirmed terminal state.
+        const turnId = text(params.turnId), error = record(params.error);
+        if (!turnId || !run.activeTurns.has(turnId) || !error) break;
+        if (params.willRetry === true) {
+          const counts = text(error.message)?.match(/\b(\d+)\s*\/\s*(\d+)\b/);
+          this.dispatch(run, { type: 'auto_retry_start', ...(counts ? { attempt: Number(counts[1]), maxAttempts: Number(counts[2]) } : {}) });
+        } else if (params.willRetry === false) {
+          if (run.view.transcript.activity.startsWith('Retrying')) this.dispatch(run, { type: 'auto_retry_end' });
+          run.terminalErrors.set(turnId, error);
+          console.info(`Codex reported a non-retrying error for turn ${turnId}: ${safeJson(error.codexErrorInfo ?? 'unknown').slice(0, 400)}.`);
+          if (run === this.active) this.error(text(error.message) ?? 'Codex reported a generation error.');
+          void this.reconcileLifecycle(run);
+        }
+        break;
+      }
+      case 'thread/closed':
+        void this.reconcileLifecycle(run);
         break;
       case 'thread/compacted':
         run.contextEpoch++;
@@ -2126,14 +2273,92 @@ export class Agent {
     run.lifecycleRevision++;
     run.activeTurnId = turn.id;
     run.activeTurns.add(turn.id);
+    run.lastNativeActivityAt = Date.now();
+    run.diagnosedSilentTurn = undefined;
     this.trackProgressTurn(run, turn);
     this.dispatch(run, { type: 'agent_start', startedAtMs: turnTime(turn.startedAt) ?? Date.now() });
   }
 
-  // An interrupted process may end outside this client, or a native terminal
-  // notification may never reach us. Silence alone is NOT evidence of a stop.
-  // Reconcile only after Codex itself confirms idle; reject stale observations
-  // if a new turn/terminal notification crossed either read.
+  // ThreadStatus describes the whole thread, not the specific generation.
+  // Poll the actual turn IDs even when ThreadStatus still claims active.
+  // Use the paginated API: full thread/read hydration is deprecated and may
+  // fail for paginated conversations. Never interrupt to repair this UI.
+  private async reconcileBeforeAdmission(run: Run) {
+    const revision = run.lifecycleRevision;
+    let turns: NativeTurn[];
+    try { turns = await this.lifecycleTurns(run); }
+    catch { return; } // No unverified retry or inferred interruption.
+    if (run.disposed || revision !== run.lifecycleRevision) return;
+    const latest = turns[0];
+    if (latest && isActiveStatus(latest.status) && !run.activeTurns.has(latest.id)) this.startTurn(run, latest);
+    const terminal = [...run.activeTurns].flatMap(id => {
+      const turn = turns.find(value => value.id === id);
+      return turn && isTerminalStatus(turn.status) ? [turn] : [];
+    });
+    const ended = await Promise.all(terminal.map(turn => this.terminalItems(run, turn).catch(() => turn)));
+    // A turn that completed while loading its items is already reconciled.
+    // Never replay the user prompt; only correct the admission decision.
+    for (const turn of ended) await this.recoverTerminalTurn(run, turn);
+    if (!run.activeTurns.size && run.view.transcript.busy && latest && isTerminalStatus(latest.status)) {
+      await this.continueOrSettle(run, latest.status === 'interrupted');
+    }
+  }
+
+  private async lifecycleTurns(run: Run): Promise<NativeTurn[]> {
+    try {
+      const result = await boundedCodexRequest<{ data?: unknown[] }>(this.codex, 'thread/turns/list',
+        { threadId: run.thread.id, limit: 20, sortDirection: 'desc', itemsView: 'notLoaded' }, 4_000);
+      if (!Array.isArray(result.data)) throw new Error('Invalid native turn page.');
+      return result.data.map(value => nativeTurn(record(value)?.turn ?? value)).filter((turn): turn is NativeTurn => !!turn);
+    } catch (error) {
+      if (!unavailablePagination(error)) throw error;
+      // Compatibility with Codex builds predating paginated history.
+      const result = await boundedCodexRequest<{ thread?: unknown }>(this.codex, 'thread/read',
+        { threadId: run.thread.id, includeTurns: true }, 4_000);
+      const thread = record(result.thread);
+      if (thread?.id !== run.thread.id || !Array.isArray(thread.turns)) throw new Error('Invalid native turn history.');
+      return thread.turns.map(nativeTurn).filter((turn): turn is NativeTurn => !!turn).reverse();
+    }
+  }
+
+  private async terminalItems(run: Run, turn: NativeTurn): Promise<NativeTurn> {
+    if (turn.itemsView !== 'notLoaded' && turn.itemsView !== 'summary' && Array.isArray(turn.items)) return turn;
+    const deadline = Date.now() + 4_000;
+    try {
+      const items: NativeItem[] = [];
+      let cursor: string | undefined;
+      const cursors = new Set<string>();
+      do {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('Final item recovery timed out.');
+        const page = await boundedCodexRequest<{ data?: unknown[]; nextCursor?: unknown }>(this.codex, 'thread/items/list',
+          { threadId: run.thread.id, turnId: turn.id, limit: 100, sortDirection: 'asc', ...(cursor ? { cursor } : {}) }, remaining);
+        if (!Array.isArray(page.data)) throw new Error('Invalid native item page.');
+        for (const raw of page.data) {
+          const entry = record(raw);
+          const item = nativeItem(entry?.item);
+          if (!entry || !item || entry.turnId !== turn.id) continue;
+          items.push({ ...item, startedAtMs: entry.startedAtMs ?? item.startedAtMs, completedAtMs: entry.completedAtMs ?? item.completedAtMs });
+        }
+        cursor = text(page.nextCursor) || undefined;
+        if (cursor && cursors.has(cursor)) throw new Error('Repeated native item cursor.');
+        if (cursor) cursors.add(cursor);
+      } while (cursor && !run.disposed && !run.finishedTurns.has(turn.id));
+      return { ...turn, items, itemsView: 'full' };
+    } catch (error) {
+      // Older paginated servers expose full turns but not item paging.
+      if (unavailablePagination(error)) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw error;
+        const page = await boundedCodexRequest<{ data?: unknown[] }>(this.codex, 'thread/turns/list',
+          { threadId: run.thread.id, limit: 20, sortDirection: 'desc', itemsView: 'full' }, remaining);
+        const full = array(page.data).map(value => nativeTurn(record(value)?.turn ?? value)).find(value => value?.id === turn.id);
+        if (full && isTerminalStatus(full.status)) return full;
+      }
+      throw error;
+    }
+  }
+
   private async reconcileLifecycle(run: Run) {
     if (run.disposed || run.hydrating || !run.view.transcript.busy || this.submitting.has(run) ||
         this.lifecycleChecks.has(run) || run.queueWaitTimer) return;
@@ -2142,40 +2367,76 @@ export class Agent {
     const current = () => !run.disposed && run.view.transcript.busy && !this.submitting.has(run) &&
       revision === run.lifecycleRevision;
     try {
-      const response = await boundedCodexRequest<{ thread?: unknown }>(this.codex, 'thread/read',
-        { threadId: run.thread.id, includeTurns: false }, 5_000);
+      const [statusResult, turnResult] = await Promise.allSettled([
+        boundedCodexRequest<{ thread?: unknown }>(this.codex, 'thread/read',
+          { threadId: run.thread.id, includeTurns: false }, 4_000),
+        this.lifecycleTurns(run),
+      ]);
       if (!current()) return;
-      if (record(record(response.thread)?.status)?.type !== 'idle') { run.idleObservation = undefined; return; }
-      const history = await boundedCodexRequest<{ thread?: unknown }>(this.codex, 'thread/read',
-        { threadId: run.thread.id, includeTurns: true }, 5_000);
-      const thread = record(history.thread);
-      if (!current() || thread?.id !== run.thread.id || record(thread.status)?.type !== 'idle' || !Array.isArray(thread.turns)) return;
-      const turns = thread.turns.map(nativeTurn).filter((turn): turn is NativeTurn => !!turn);
+      const native = statusResult.status === 'fulfilled' ? record(statusResult.value.thread) : undefined;
+      const status = native?.id === run.thread.id ? record(native.status)?.type : undefined;
+      const turns = turnResult.status === 'fulfilled' ? turnResult.value : [];
+      if (turnResult.status === 'rejected') {
+        const message = String(turnResult.reason instanceof Error ? turnResult.reason.message : turnResult.reason).split('\n')[0];
+        if (run.lifecycleReadError !== message) {
+          run.lifecycleReadError = message;
+          console.warn(`Canvas could not verify the native turn state: ${message}`);
+        }
+      } else run.lifecycleReadError = undefined;
+
       const priorIdle = run.idleObservation;
-      const persistentIdle = priorIdle?.revision === revision && Date.now() - priorIdle.at >= 1000;
-      run.idleObservation = priorIdle?.revision === revision ? priorIdle : { revision, at: Date.now() };
-      for (const id of [...run.activeTurns]) {
+      const persistentIdle = isInactiveThreadStatus(status) && priorIdle?.revision === revision && Date.now() - priorIdle.at >= 1000;
+      run.idleObservation = isInactiveThreadStatus(status) ? priorIdle?.revision === revision ? priorIdle : { revision, at: Date.now() } : undefined;
+
+      // Resolve a missed turn/started if an already-busy run has no turn ID.
+      if (!run.activeTurns.size) {
+        const active = turns[0];
+        if (active && isActiveStatus(active.status) && !isInactiveThreadStatus(status)) { this.startTurn(run, active); return; }
+        if (isInactiveThreadStatus(status)) void this.continueOrSettle(run, run.preventQueueStart);
+        return;
+      }
+
+      // Preserve the exact terminal status even if loading its items fails.
+      // A failure to load details must never keep a finished turn Working.
+      const terminal: NativeTurn[] = [];
+      const observed = turns.find(turn => turn.id === run.activeTurnId);
+      if (run.activeTurnId && run.diagnosedSilentTurn !== run.activeTurnId && run.lastNativeActivityAt !== undefined &&
+          Date.now() - run.lastNativeActivityAt >= 60_000 && !isTerminalStatus(observed?.status) &&
+          ![...run.toolsByItem].some(([id, tool]) => tool.turnId === run.activeTurnId && run.view.transcript.tools[id]?.running)) {
+        run.diagnosedSilentTurn = run.activeTurnId;
+        const flags = array(record(native?.status)?.activeFlags).filter(value => typeof value === 'string').join(', ');
+        console.info(`Canvas: no native activity for 60s+ on turn ${run.activeTurnId}; thread=${status ?? 'unknown'}, turn=${observed?.status ?? 'unavailable'}${flags ? `, flags=${flags}` : ''}.`);
+      }
+      for (const id of run.activeTurns) {
         const turn = turns.find(candidate => candidate.id === id);
-        if (turn && ['completed', 'failed', 'interrupted'].includes(turn.status ?? '')) this.recoverTerminalTurn(run, turn);
-        else if (persistentIdle) {
-          // Repeated native idle observations without any lifecycle change.
-          // Native thread is idle but has no terminal record for this ID.
-          // Do not invent a successful response or keep a phantom active turn.
-          this.turnCompleted(run, { turn: { id, status: 'failed', error: { message: 'Codex is idle; the final turn status was unavailable.' } } });
+        if (turn && isTerminalStatus(turn.status)) {
+          try { terminal.push(await this.terminalItems(run, turn)); }
+          catch {
+            terminal.push(turn);
+            if (current()) this.error('Codex ended the turn, but some final items could not be loaded. Reopen the chat to recover them.');
+          }
+          if (!current()) return;
+        } else if (persistentIdle) {
+          terminal.push({ id, status: 'failed', error: run.terminalErrors.get(id) ?? {
+            message: 'Codex is no longer active; the final turn status was unavailable.',
+          } });
         }
       }
-      if (!run.activeTurns.size && current()) void this.continueOrSettle(run, run.preventQueueStart);
-    } catch { /* A failed observation is not evidence that a turn ended. */ }
+      if (!current()) return;
+      const latest = turns[0];
+      if (terminal.length && latest && isActiveStatus(latest.status) && !isInactiveThreadStatus(status) && !run.activeTurns.has(latest.id)) this.startTurn(run, latest);
+      for (const turn of terminal) this.recoverTerminalTurn(run, turn);
+    } catch (error) { this.error(error); }
     finally { this.lifecycleChecks.delete(run); }
   }
 
   private recoverTerminalTurn(run: Run, turn: NativeTurn) {
-    if (run.finishedTurns.has(turn.id)) return;
+    if (run.disposed || run.finishedTurns.has(turn.id)) return;
     for (const raw of array(turn.items)) {
       const item = nativeItem(raw);
       if (item && !run.completedItems.has(item.id)) this.itemCompleted(run, { turnId: turn.id, item });
     }
-    this.turnCompleted(run, { turn });
+    return this.turnCompleted(run, { turn });
   }
 
   private trackProgressTurn(run: Run, turn: NativeTurn) {
@@ -2229,9 +2490,16 @@ export class Agent {
 
   private turnCompleted(run: Run, params: Native) {
     const turn = nativeTurn(params.turn);
-    if (!turn || run.finishedTurns.has(turn.id)) return;
+    if (!turn || !isTerminalStatus(turn.status) || run.finishedTurns.has(turn.id)) return;
+    if (!turn.error && run.terminalErrors.has(turn.id)) turn.error = run.terminalErrors.get(turn.id);
+    run.terminalErrors.delete(turn.id);
     run.finishedTurns.add(turn.id);
-    if (turn.status === 'interrupted') console.info(`Codex reported interrupted turn ${turn.id} (${this.interruptSources.get(run)?.get(turn.id) ?? 'no recorded Canvas interrupt request'}).`);
+    if (turn.status === 'interrupted' || turn.status === 'failed') {
+      const source = this.interruptSources.get(run)?.get(turn.id);
+      const errorInfo = record(turn.error)?.codexErrorInfo;
+      console.info(`Codex reported ${turn.status} turn ${turn.id} (${source ?? 'no recorded Canvas interrupt request'}${errorInfo ? '; native error=' + safeJson(errorInfo).slice(0, 400) : ''}).`);
+      if (!source && (run.activeTurnId === turn.id || run.activeTurns.has(turn.id) && run.activeTurns.size === 1)) run.nativeDetached = true;
+    }
     this.interruptSources.get(run)?.delete(turn.id);
     run.lifecycleRevision++;
     run.activeTurns.delete(turn.id);
@@ -2247,7 +2515,7 @@ export class Agent {
     }
     if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
     this.finishAssistants(run, turn);
-    if (!run.activeTurns.size) void this.continueOrSettle(run, turn.status === 'interrupted');
+    if (!run.activeTurns.size) return this.continueOrSettle(run, turn.status === 'interrupted');
   }
   private settle(run: Run, aborted = false) {
     if (run.settling || run.disposed || !run.view.transcript.busy) return;

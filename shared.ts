@@ -36,7 +36,8 @@ export type CanvasAgentEvent =
   | { type: 'agent_settled'; aborted?: boolean; endedAtMs?: number }
   | { type: 'compaction_start'; startedAtMs?: number }
   | { type: 'compaction_end'; errorMessage?: string }
-  | { type: 'auto_retry_start'; attempt: number; maxAttempts: number; delayMs?: number; errorMessage?: string }
+  | { type: 'auto_retry_start'; attempt?: number; maxAttempts?: number; delayMs?: number; errorMessage?: string }
+  | { type: 'auto_retry_end' }
   | { type: 'queue_update'; steering: string[]; followUp: QueuedFollowUp[] }
   | { type: 'message_start'; message: Message }
   | { type: 'message_end'; message: Message }
@@ -193,7 +194,8 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
     case 'agent_start': return { ...value, busy: true, activity: 'Working', runStartedAt: event.startedAtMs, runEndedAt: undefined };
     case 'agent_settled': return { ...value, busy: false, activity: event.aborted ? 'Interrupted' : '', runEndedAt: event.endedAtMs };
     case 'compaction_start': return { ...value, busy: true, activity: 'Compacting context', runStartedAt: value.busy ? value.runStartedAt : event.startedAtMs, runEndedAt: undefined };
-    case 'auto_retry_start': return { ...value, busy: true, activity: `Retrying (${event.attempt}/${event.maxAttempts})` };
+    case 'auto_retry_start': return { ...value, activity: event.attempt !== undefined && event.maxAttempts !== undefined ? `Retrying (${event.attempt}/${event.maxAttempts})` : 'Retrying' };
+    case 'auto_retry_end': return { ...value, activity: value.busy ? 'Working' : '' };
     case 'compaction_end': return { ...value, activity: event.errorMessage || (value.busy ? 'Working' : '') };
     case 'queue_update': return { ...value, queued: { steering: [...event.steering], followUp: [...event.followUp] } };
     case 'message_start': return { ...value, messages: [...value.messages, event.message] };

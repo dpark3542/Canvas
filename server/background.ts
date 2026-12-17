@@ -116,6 +116,7 @@ export class CanvasBackground {
   constructor(codex: CodexRpc) { this.codex = codex; }
 
   owns(threadId: string) { return this.ids.has(threadId); }
+  isBusy() { return this.active.size > 0 || this.warming !== undefined; }
 
   private modelCatalog() {
     if (this.catalog && this.catalog.expires > Date.now()) return Promise.resolve(this.catalog);

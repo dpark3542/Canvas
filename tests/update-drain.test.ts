@@ -143,3 +143,49 @@ test('auto-update is on by default and obeys the current setting without restart
   assert.deepEqual(await (await control('status')).json(), { enabled: true });
   assert.equal((await control('lock')).status, 200);
 });
+
+
+test('auto-update cannot stop a native turn even when Canvas no longer tracks the conversation', async t => {
+  const { app, fixture, control, shutdowns } = await setup(t);
+  const first = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.open({ cwd: fixture.otherCwd });
+  // The old conversation's browser run has been disposed. A native turn
+  // can still begin independently (e.g. a goal/queue continuation).
+  fixture.codex.startOutsideCanvas(first, 'no-tool-held');
+  assert(app.agent.idleForUpdate(), 'Canvas local bookkeeping alone does not see this native turn.');
+  assert.equal((await control('check')).status, 409);
+  assert.equal((await control('lock')).status, 409);
+  assert.equal(shutdowns(), 0);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+  await delay(50);
+  fixture.releaseThoughts();
+  await waitFor(() => app.agent.idleForUpdate());
+  assert.equal((await control('lock')).status, 200);
+  // A native turn starting after the browser lock is still not permission
+  // to interrupt it.
+  fixture.codex.startOutsideCanvas(first, 'no-tool-held');
+  assert.equal((await control('shutdown')).status, 409);
+  assert.equal(shutdowns(), 0);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+  await delay(50);
+  fixture.releaseThoughts();
+  assert.equal((await control('unlock')).status, 200);
+});
+
+test('a native shutdown lease revoked during the response cancels the automatic restart', async t => {
+  const { app, control, shutdowns } = await setup(t);
+  assert.equal((await control('lock')).status, 200);
+  const nativeCheck = app.agent.nativeIdleForUpdate.bind(app.agent);
+  const leaseCheck = app.agent.nativeUpdateLeaseValid.bind(app.agent);
+  let checks = 0;
+  app.agent.nativeIdleForUpdate = async () => 123;
+  app.agent.nativeUpdateLeaseValid = () => ++checks === 1;
+  // The first lease check admits the response; the second models a native
+  // turn starting before the response finishes.
+  assert.equal((await control('shutdown')).status, 200);
+  await delay(30);
+  assert.equal(shutdowns(), 0);
+  app.agent.nativeIdleForUpdate = nativeCheck;
+  app.agent.nativeUpdateLeaseValid = leaseCheck;
+  assert.equal((await control('check')).status, 200);
+});

@@ -1,4 +1,5 @@
 import { test, type TestContext } from 'node:test';
+import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { CodexAppServer } from '../server/codex.ts';
 
@@ -11,7 +12,16 @@ function startFixture(t: TestContext) {
     lines.on('line', line => {
       const message = JSON.parse(line);
       if (message.id === undefined) return;
-      if (message.method === 'test/callback') {
+      if (message.method === 'test/pid') {
+        send({ id: message.id, result: process.pid });
+      } else if (message.method === 'test/diagnostic') {
+        process.stderr.write('unexpected status 401 Unauthorized: fixture-secret-should-not-be-printed\\n');
+        send({ id: message.id, result: 'logged' });
+      } else if (message.method === 'test/notification') {
+        send(null);
+        send({ method: 'test/event', params: {} });
+        send({ id: message.id, result: 'still connected' });
+      } else if (message.method === 'test/callback') {
         pending = message.id;
         send({ id: 'server-callback', method: message.params.method, params: message.params.data });
       } else if (message.id === 'server-callback') {
@@ -63,4 +73,47 @@ test('only the exact Canvas notification registration receives a tool result', a
   }
   stop();
   assert.deepEqual(await request('item/tool/call', params), { id: 'server-callback', error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
+});
+
+
+test('a late close from a failed app-server cannot disconnect a replacement server', async t => {
+  const rpc = startFixture(t);
+  const firstPid = await rpc.request<number>('test/pid');
+  const old = (rpc as unknown as { child: ChildProcessWithoutNullStreams }).child;
+  t.after(() => { old.kill(); });
+  let disconnected = 0;
+  rpc.onDisconnect(() => disconnected++);
+  // Simulate an I/O failure followed by a delayed process close notification.
+  old.stdin.emit('error', new Error('fixture connection lost'));
+  const nextPid = await rpc.request<number>('test/pid');
+  const replacement = (rpc as unknown as { child: ChildProcessWithoutNullStreams }).child;
+  t.after(() => { replacement.kill(); });
+  assert.notEqual(nextPid, firstPid);
+  old.emit('close', 1, null);
+  assert.equal(await rpc.request<number>('test/pid'), nextPid, 'Old generation must not discard the replacement connection.');
+  assert.equal(disconnected, 1);
+});
+
+test('malformed notifications and a projection exception cannot kill the live app-server transport', async t => {
+  const rpc = startFixture(t);
+  const pid = await rpc.request<number>('test/pid');
+  const seen: string[] = [];
+  rpc.onNotification(() => { throw new Error('fixture projection failed'); });
+  rpc.onNotification(event => seen.push(event.method));
+  assert.equal(await rpc.request('test/notification'), 'still connected');
+  assert.deepEqual(seen, ['test/event']);
+  assert.equal(await rpc.request<number>('test/pid'), pid);
+});
+
+
+test('native stderr reports useful failure categories without leaking its contents', async t => {
+  const rpc = startFixture(t);
+  const logs: string[] = [];
+  const log = t.mock.method(console, 'info', (...args: unknown[]) => { logs.push(args.join(' ')); });
+  assert.equal(await rpc.request('test/diagnostic'), 'logged');
+  const deadline = Date.now() + 1000;
+  while (!logs.some(line => line.includes('authentication rejected')) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
+  assert(logs.some(line => line.includes('authentication rejected')));
+  assert(!logs.some(line => line.includes('fixture-secret')));
+  log.mock.restore();
 });

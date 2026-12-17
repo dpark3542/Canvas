@@ -188,7 +188,8 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             draining = false;
             return json(res, 200, { locked: false });
           }
-          const enabled = supervisor.updates !== false && metadata.get().autoUpdateEnabled !== false;
+          const updateEnabled = () => supervisor.updates !== false && metadata.get().autoUpdateEnabled !== false;
+          const enabled = updateEnabled();
           if (input.action === 'status') {
             const hookPath = await currentHook();
             return json(res, 200, { enabled, ...(hookPath ? { workVersion, hookPath, hookVersion } : {}) });
@@ -207,21 +208,31 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
                 (supervisor.shutdownHookConfig && input.hookPath !== hookPath)) throw new Conflict('Canvas work or hook changed.');
           } else if (!enabled) throw new Conflict('Canvas auto-update is off.');
           if (input.action === 'check') {
-            if (draining || !idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
+            if (draining || !idleForUpdate() || await agent.nativeIdleForUpdate() === undefined || draining || !idleForUpdate() || !updateEnabled()) throw new Conflict('Canvas or Codex has active, queued, or unverified work.');
             return json(res, 200, { ready: true });
           }
           if (input.action === 'lock') {
-            // Admission and the idle check have no await between them.
+            // Recheck local admission after the native read, before locking.
             if (draining || !idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
+            const lease = await agent.nativeIdleForUpdate();
+            if (lease === undefined || draining || !idleForUpdate() || !updateEnabled() || !agent.nativeUpdateLeaseValid(lease)) throw new Conflict('Canvas or Codex has active, queued, or unverified work.');
             draining = true;
             return json(res, 200, { locked: true });
           }
           if (input.action === 'shutdown' || scheduled) {
             if (!scheduled && (!draining || !idleForUpdate())) throw new Conflict('Canvas must be locked and idle before restarting.');
+            const lease = scheduled ? undefined : await agent.nativeIdleForUpdate();
+            if (!scheduled && (lease === undefined || !draining || !idleForUpdate() || !updateEnabled() || !agent.nativeUpdateLeaseValid(lease))) throw new Conflict('Codex is not confirmed idle.');
             draining = updateStopping = true;
             const shutdown = () => {
               res.off('finish', shutdown);
               res.off('close', shutdown);
+              // A native turn can start even after the browser lock. Cancel
+              // an update if native activity crossed the final response.
+              if (!scheduled && (lease === undefined || !agent.nativeUpdateLeaseValid(lease))) {
+                draining = updateStopping = false;
+                return;
+              }
               supervisor.shutdown(scheduled ? 'scheduled shutdown' : 'auto-update');
             };
             // A broken connection during the response still commits an

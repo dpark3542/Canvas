@@ -33,6 +33,7 @@ test('native tool lifecycle timestamps survive live projection and resume', { ti
 
 test('native idle reconciliation survives missing terminal and idle notifications', { timeout: 35_000 }, async t => {
   const fixture = await createFixture();
+  fixture.codex.rejectFullThreadRead = true;
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
   t.after(async () => { await app.close(); await fixture.close(); });
   const wait = async (predicate: () => boolean, timeout = 5000) => {
@@ -86,4 +87,83 @@ test('terminal admission and later native turns cannot inherit an old stop reque
   assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 1, 'An old stop must not cancel a later native turn.');
   fixture.releaseThoughts();
   await wait(() => !app.agent.snapshot().transcript.busy);
+});
+
+
+test('recovers paginated native interruption even when thread-level status remains active', { timeout: 25_000 }, async t => {
+  const fixture = await createFixture();
+  fixture.codex.rejectFullThreadRead = true;
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const wait = async (predicate: () => boolean, timeout = 5000) => {
+    const deadline = Date.now() + timeout;
+    while (!predicate()) {
+      if (Date.now() > deadline) assert.fail('operation did not settle');
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+  };
+  const state = (await app.agent.open({ cwd: fixture.cwd })).state!;
+  await app.agent.command(state.sessionId, { type: 'prompt', message: 'no-tool-held' });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert(app.agent.snapshot().transcript.busy);
+  fixture.codex.interruptWithoutCompletionEvent(true, true);
+  await wait(() => !app.agent.snapshot().transcript.busy, 18_000);
+  assert(app.agent.snapshot().transcript.messages.some(message => message.role === 'assistant' && message.stopReason === 'aborted'));
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+  assert.equal(fixture.requests.filter(r => r.method === 'thread/read' && (r.params as {includeTurns?: boolean}).includeTurns).length, 0);
+  await app.agent.open({ cwd: fixture.otherCwd });
+  await app.agent.open({ path: state.sessionId });
+  assert(!app.agent.snapshot().transcript.busy, 'Reopening a terminal turn must not revive stale thread-level active status.');
+  await app.agent.command(state.sessionId, { type: 'prompt', message: 'after native interruption' });
+  await wait(() => !app.agent.snapshot().transcript.busy);
+  assert(app.agent.snapshot().transcript.messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'text' && block.text.includes('Fixture reply: after native interruption'))));
+});
+
+
+test('native retry is visible without stopping, and a confirmed systemError ends phantom Working', { timeout: 20_000 }, async t => {
+  const fixture = await createFixture();
+  fixture.codex.rejectFullThreadRead = true;
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const state = (await app.agent.open({ cwd: fixture.cwd })).state!;
+  await app.agent.command(state.sessionId, { type: 'prompt', message: 'no-tool-held' });
+  await new Promise(resolve => setTimeout(resolve, 100));
+  const start = app.agent.snapshot().transcript.runStartedAt;
+  fixture.codex.retryNativeTurn();
+  assert.equal(app.agent.snapshot().transcript.activity, 'Retrying (2/5)');
+  assert.equal(app.agent.snapshot().transcript.runStartedAt, start);
+  assert(app.agent.snapshot().transcript.busy);
+  fixture.codex.addProgressCommand('echo resumed');
+  assert.equal(app.agent.snapshot().transcript.activity, 'Working');
+  fixture.codex.failNativeWithoutCompletion();
+  const deadline = Date.now() + 12_000;
+  while (app.agent.snapshot().transcript.busy) {
+    assert(Date.now() < deadline, 'system error was never reconciled');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert(app.agent.snapshot().transcript.messages.some(message => message.role === 'assistant' && message.errorMessage === 'Fixture native generation failed.'));
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+});
+
+test('sending again immediately after a missed native interruption starts a fresh turn instead of steering the dead one', { timeout: 15_000 }, async t => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const session = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.command(session, { type: 'prompt', message: 'no-tool-held' });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  fixture.codex.interruptWithoutCompletionEvent(true, true, true);
+  assert(app.agent.snapshot().transcript.busy, 'Canvas has not seen the terminal boundary yet.');
+  await app.agent.command(session, { type: 'prompt', message: 'retry via Canvas', streamingBehavior: 'steer' });
+  const deadline = Date.now() + 4000;
+  while (app.agent.snapshot().transcript.busy) {
+    assert(Date.now() < deadline, 'The second prompt did not finish.');
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/steer').length, 0);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/start').length, 2);
+  const lastResume = fixture.requests.findLastIndex(r => r.method === 'thread/resume');
+  const lastStart = fixture.requests.findLastIndex(r => r.method === 'turn/start');
+  assert(lastResume >= 0 && lastResume < lastStart);
+  assert(app.agent.snapshot().transcript.messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'text' && block.text.includes('Fixture reply: retry via Canvas'))));
 });

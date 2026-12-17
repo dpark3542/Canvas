@@ -47,6 +47,18 @@ export async function boundedCodexRequest<T>(codex: CodexRpc, method: string, pa
   }
 }
 
+// Native stderr can contain prompts, paths, credential strings and command
+// output. Surface only known diagnostic categories, never raw stderr.
+function nativeDiagnostic(line: string): string | undefined {
+  if (/refresh_token_invalidated|refresh token (?:was )?(?:invalid|expired|revoked)|missing bearer or basic authentication|invalid api key|(?:http(?: status)?|unexpected status|response status(?: code)?)[ :="]+401\b/i.test(line)) return 'authentication rejected';
+  if (/(?:http(?: status)?|unexpected status|response status(?: code)?)[ :="]+403\b/i.test(line)) return 'provider authorization rejected (HTTP 403)';
+  if (/(?:http(?: status)?|unexpected status|response status(?: code)?)[ :="]+429\b|rate limit exceeded/i.test(line)) return 'provider rate limit (HTTP 429)';
+  if (/thread already has an active writer|already has an active writer/i.test(line)) return 'conversation already has an active native writer';
+  if (/thread .*panicked at|fatal runtime error/i.test(line)) return 'native runtime panic';
+  if (/response stream disconnected|websocket.*connection.*(?:lost|failed|closed)|failed to connect to the response/i.test(line)) return 'native response connection failure';
+  return;
+}
+
 type Pending = { resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 type RpcMessage = { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 
@@ -76,6 +88,8 @@ export class CodexAppServer implements CodexRpc {
   private buffer = '';
   private ready = false;
   private closing = false;
+  private stopped = false;
+  private readonly unsupportedRequests = new Set<string>();
 
   constructor(options: { cwd: string; command?: string; args?: string[] }) {
     this.cwd = options.cwd;
@@ -100,10 +114,13 @@ export class CodexAppServer implements CodexRpc {
     return () => { if (this.exitToolHandler === handler) this.exitToolHandler = undefined; };
   }
   private notice(message: string) {
-    for (const listener of this.notices) listener(message);
+    for (const listener of this.notices) {
+      try { listener(message); } catch { console.warn('Canvas failed to project a Codex notice.'); }
+    }
   }
 
   async start(): Promise<void> {
+    if (this.stopped) throw new CodexRpcError('Codex app-server is closing.');
     if (this.ready) return;
     if (this.startPromise) return this.startPromise;
     this.startPromise = this.spawnAndInitialize().finally(() => { this.startPromise = undefined; });
@@ -123,20 +140,34 @@ export class CodexAppServer implements CodexRpc {
       throw new CodexRpcError(`Could not start Codex app-server: ${error instanceof Error ? error.message : String(error)}`);
     }
     this.child = child;
+    this.buffer = '';
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', chunk => this.receive(String(chunk)));
-    // Drain stderr so the child cannot block on a full pipe, but never retain
-    // or relay diagnostic output that could contain workspace-sensitive text.
-    child.stderr.on('data', () => {});
-    child.stdin.on('error', error => this.fail(error));
-    child.stdout.on('error', error => this.fail(error));
-    child.stderr.on('error', error => this.fail(error));
-    child.once('error', error => this.fail(error));
+    child.stdout.on('data', chunk => { if (this.child === child) this.receive(String(chunk)); });
+    // Drain stderr and classify a small bounded line buffer. Never print
+    // native stderr or copy credentials, prompts, or command content.
+    let diagnosticTail = '';
+    const diagnostics = new Set<string>();
+    child.stderr.on('data', chunk => {
+      if (this.child !== child) return;
+      const lines = (diagnosticTail + String(chunk)).split('\n');
+      diagnosticTail = (lines.pop() ?? '').slice(-4096);
+      for (const line of lines) {
+        const diagnostic = nativeDiagnostic(line.slice(0, 4096));
+        if (diagnostic && !diagnostics.has(diagnostic)) {
+          diagnostics.add(diagnostic);
+          console.info(`Codex app-server (pid ${child.pid ?? 'unknown'}): ${diagnostic}.`);
+        }
+      }
+    });
+    child.stdin.on('error', error => this.fail(child, error));
+    child.stdout.on('error', error => this.fail(child, error));
+    child.stderr.on('error', error => this.fail(child, error));
+    child.once('error', error => this.fail(child, error));
     child.once('close', (code, signal) => {
       // Do not reflect app-server stderr into the browser: it can include
       // workspace output or other sensitive diagnostic context.
-      this.fail(new CodexRpcError(this.closing ? 'Codex app-server closed.' : `Codex app-server stopped${code === null ? '' : ` (${code})`}${signal ? ` (${signal})` : ''}`));
+      this.fail(child, new CodexRpcError(this.closing ? 'Codex app-server closed.' : `Codex app-server stopped${code === null ? '' : ` (exit code ${code})`}${signal ? ` (signal ${signal})` : ''}.`));
     });
 
     const startup = this.rawRequest('initialize', {
@@ -151,6 +182,7 @@ export class CodexAppServer implements CodexRpc {
     });
     try {
       await Promise.race([startup, timeout]);
+      if (this.stopped || this.child !== child) throw new CodexRpcError('Codex app-server is no longer connected.');
       this.ready = true;
       this.notify('initialized', {});
     } catch (error) {
@@ -160,7 +192,7 @@ export class CodexAppServer implements CodexRpc {
       if (this.child === child) child.kill();
       // The close event normally follows immediately, but reject the startup
       // request now as well so a stubborn child cannot retain it indefinitely.
-      this.fail(error);
+      this.fail(child, error);
       throw error;
     } finally {
       if (timeoutHandle) clearTimeout(timeoutHandle);
@@ -217,7 +249,12 @@ export class CodexAppServer implements CodexRpc {
         this.notice('Codex app-server emitted invalid JSON.');
         continue;
       }
-      this.handle(message);
+      if (!message || typeof message !== 'object' || Array.isArray(message)) {
+        this.notice('Codex app-server emitted an invalid JSON-RPC message.');
+        continue;
+      }
+      try { this.handle(message); }
+      catch { this.notice('Canvas could not process a Codex JSON-RPC message.'); }
     }
   }
 
@@ -238,6 +275,10 @@ export class CodexAppServer implements CodexRpc {
       }
       // Auto Review runs inside Codex. Unexpected client requests are not
       // forwarded to the browser and never receive an approval from Canvas.
+      if (!this.unsupportedRequests.has(message.method)) {
+        this.unsupportedRequests.add(message.method);
+        console.info(`Canvas rejected unsupported Codex client request: ${message.method}.`);
+      }
       this.send({ id: message.id, error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
       return;
     }
@@ -252,24 +293,37 @@ export class CodexAppServer implements CodexRpc {
     }
     if (message.method) {
       const notification: CodexNotification = { method: message.method, params: message.params ?? {} };
-      for (const listener of this.notifications) listener(notification);
+      for (const listener of this.notifications) {
+        // UI projection bugs must not crash the host and close native stdin,
+        // which would interrupt every live conversation.
+        try { listener(notification); }
+        catch { console.warn(`Canvas failed to project Codex notification ${notification.method}.`); }
+      }
     }
   }
 
-  private fail(error: unknown) {
+  private fail(child: ChildProcessWithoutNullStreams, error: unknown) {
+    // A replaced child can still emit late error, close and data events.
+    // They belong to that transport generation, never the current one.
+    if (this.child !== child) return;
     const wasReady = this.ready;
     this.ready = false;
     this.child = undefined;
+    this.buffer = '';
     const reason = error instanceof Error ? error : new Error(String(error));
     for (const pending of this.pending.values()) pending.reject(reason);
     this.pending.clear();
     if (wasReady && !this.closing) {
+      console.warn(`Canvas lost Codex app-server (pid ${child.pid ?? 'unknown'}): ${reason.message.split('\n')[0]}`);
       this.notice(reason.message);
-      for (const listener of this.disconnects) listener(reason);
+      for (const listener of this.disconnects) {
+        try { listener(reason); } catch { console.warn('Canvas failed to project a Codex disconnect.'); }
+      }
     }
   }
 
   async close() {
+    this.stopped = true;
     this.closing = true;
     this.ready = false;
     const child = this.child;
