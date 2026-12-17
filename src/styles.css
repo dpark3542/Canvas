@@ -233,6 +233,7 @@ main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; m
 .activity-surface :is(.activity-inset, .tool-block > .motion-expand > .motion-expand-inner > .tool-body) { margin-block: var(--activity-row-gap) 0; }
 .activity-surface :is(summary, .command-hint) { line-height: inherit; }
 .activity-surface .command-hint { font: inherit; }
+.work-log { align-content: start; }
 .work-log-toggle {
   display: flex; align-items: center; justify-self: start; gap: 7px;
   padding-inline: 0; margin: 0; color: inherit; font: inherit; text-align: left;
@@ -440,7 +441,6 @@ dialog textarea { resize: vertical; line-height: 1.6; }
 /* Animate state changes, not streamed tokens or history insertion. */
 .motion-expand { display: grid; grid-template-rows: minmax(0, 1fr); min-inline-size: 0; }
 .motion-expand-inner { display: flow-root; min-inline-size: 0; min-block-size: 0; }
-.activity-surface .progress-step-activity > .motion-expand > .motion-expand-inner { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--activity-row-gap); }
 .motion-expand:not([data-native]), details[open] > .motion-expand {
   animation: activity-expand var(--motion-pane) var(--motion-ease);
 }

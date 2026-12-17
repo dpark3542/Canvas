@@ -17,6 +17,10 @@ test('live tools keep their icon through completion while arrivals respect reduc
         if (this.matches('.live-work-preview, .tool-activity')) {
           const browser = window as Window & { canvasWorkMotions?: string[] };
           (browser.canvasWorkMotions ??= []).push('arrival');
+          const frames = args[0];
+          if (!Array.isArray(frames) || !frames.every(frame => Object.keys(frame).every(key => key === 'opacity'))) {
+            (browser.canvasWorkMotions ??= []).push('layout-animation');
+          }
         }
         return animate.apply(this, args);
       };
@@ -66,6 +70,143 @@ test('live tools keep their icon through completion while arrivals respect reduc
     const [previewBounds, durationBounds] = await Promise.all([failedPreview.boundingBox(), failedDuration.boundingBox()]);
     expect(durationBounds!.x + durationBounds!.width).toBeLessThanOrEqual(previewBounds!.x + previewBounds!.width + 1);
     expect((await motions()).length).toBe(seen);
+    expect(await motions()).not.toContain('layout-animation');
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
+
+for (const planned of [false, true]) test(`replacing a completed live call after a gap preserves layout (${planned ? 'checklist' : 'plain'})`, async ({ page }) => {
+  const fixture = await createFixture();
+  const chat = fixture.codex.seedHistory(fixture.cwd, 12);
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.locator(`[data-session-path="${chat.id}"]`).click();
+    await expect(page.getByText('History reply 11')).toBeVisible();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill(planned ? 'long-progress-checklist' : 'codex-tool-activity-live');
+    await prompt.press('Enter');
+    const live = page.locator('.work-log[data-work-state="working"]');
+    const preview = live.locator('.live-work-preview');
+    await expect(preview).toContainText(planned ? 'Checking the sidebar.' : 'Fetch');
+    if (planned) {
+      fixture.codex.updateProgress([{ step: 'Run commands', status: 'inProgress' }, { step: 'Review', status: 'pending' }]);
+      await expect(live.getByRole('list', { name: 'Progress checklist' })).toBeVisible();
+    }
+    const thread = app.agent.activeNativeThreadId(app.agent.snapshot().state!.sessionId)!;
+    fixture.codex.startTerminal(thread, '8201', 'echo first-call');
+    await expect(preview).toContainText('echo first-call');
+    fixture.codex.finishTerminal('8201');
+    await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'complete');
+    // Let the initial arrival settle before observing the entire gap and replacement.
+    await expect.poll(() => preview.evaluate(el => el.getAnimations().length)).toBe(0);
+    const initial = await preview.evaluate(el => {
+      const scroller = el.closest('.conversation')!;
+      return { height: el.getBoundingClientRect().height, scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight };
+    });
+    expect(initial.height).toBeGreaterThanOrEqual(28);
+    expect(initial.scrollTop).toBeGreaterThan(0);
+    await page.evaluate(() => {
+      type Sample = { height: number; scrollTop: number; scrollHeight: number; text: string };
+      const browser = window as Window & { workSamples?: Sample[]; sampleFrame?: number };
+      browser.workSamples = [];
+      const sample = () => {
+        const row = document.querySelector('.work-log[data-work-state="working"] .live-work-preview');
+        const scroller = document.querySelector('.conversation')!;
+        browser.workSamples!.push({ height: row?.getBoundingClientRect().height ?? 0, scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight, text: row?.textContent ?? '' });
+        browser.sampleFrame = requestAnimationFrame(sample);
+      };
+      sample();
+    });
+    // A genuine gap while the same turn remains active.
+    await page.waitForTimeout(250);
+    await expect(preview).toContainText('echo first-call');
+    fixture.codex.startTerminal(thread, '8202', 'echo second-call');
+    await expect(preview).toContainText('echo second-call');
+    await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'running');
+    await page.waitForTimeout(220);
+    const samples = await page.evaluate(() => {
+      const browser = window as Window & { workSamples?: { height: number; scrollTop: number; scrollHeight: number; text: string }[]; sampleFrame?: number };
+      cancelAnimationFrame(browser.sampleFrame!);
+      return browser.workSamples!;
+    });
+    expect(samples.some(sample => sample.text.includes('echo first-call'))).toBe(true);
+    expect(samples.some(sample => sample.text.includes('echo second-call'))).toBe(true);
+    expect(Math.min(...samples.map(sample => sample.height))).toBeGreaterThanOrEqual(initial.height - 1);
+    expect(Math.max(...samples.map(sample => Math.abs(sample.scrollHeight - initial.scrollHeight)))).toBeLessThanOrEqual(1);
+    expect(Math.max(...samples.map(sample => Math.abs(sample.scrollTop - initial.scrollTop)))).toBeLessThanOrEqual(1);
+    fixture.codex.finishTerminal('8202');
+    await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'complete');
+    await live.getByTitle('Show activity').click();
+    await expect(live.locator('.tool-block > summary').filter({ hasText: 'echo first-call' })).toHaveCount(1);
+    await expect(live.locator('.tool-block > summary').filter({ hasText: 'echo second-call' })).toHaveCount(1);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('one-call Working and Worked disclosures transition from their actual current height', async ({ page }) => {
+  const fixture = await createFixture();
+  const chat = fixture.codex.seedHistory(fixture.cwd, 12);
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.locator(`[data-session-path="${chat.id}"]`).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('single-tool-live');
+    await prompt.press('Enter');
+    const log = page.locator('.work-log');
+    const header = log.locator('.work-log-toggle');
+    await expect(log.locator('.live-work-preview')).toContainText('echo single-call');
+
+    // Sample the entire disclosure transition rather than only its settled DOM.
+    async function transition(open: boolean) {
+      const before = await log.evaluate(el => ({ height: el.getBoundingClientRect().height, top: el.getBoundingClientRect().top }));
+      await page.evaluate(() => {
+        type Geometry = { height: number; top: number };
+        const browser = window as Window & { disclosureSamples?: Geometry[]; disclosureFrame?: number };
+        browser.disclosureSamples = [];
+        function sample() {
+          const el = document.querySelector('.work-log')!;
+          browser.disclosureSamples!.push({ height: el.getBoundingClientRect().height, top: el.getBoundingClientRect().top });
+          browser.disclosureFrame = requestAnimationFrame(sample);
+        }
+        sample();
+      });
+      await header.click();
+      await expect(header).toHaveAttribute('aria-expanded', String(open));
+      await page.waitForTimeout(260);
+      const frames = await page.evaluate(() => {
+        const browser = window as Window & { disclosureSamples?: { height: number; top: number }[]; disclosureFrame?: number };
+        cancelAnimationFrame(browser.disclosureFrame!);
+        return browser.disclosureSamples!;
+      });
+      const after = await log.evaluate(el => ({ height: el.getBoundingClientRect().height, top: el.getBoundingClientRect().top }));
+      const low = Math.min(before.height, after.height), high = Math.max(before.height, after.height);
+      expect(Math.min(...frames.map(f => f.height))).toBeGreaterThanOrEqual(low - 1);
+      expect(Math.max(...frames.map(f => f.height))).toBeLessThanOrEqual(high + 1);
+      expect(Math.max(...frames.map(f => Math.abs(f.top - before.top)))).toBeLessThanOrEqual(1);
+      if (high - low > 10) {
+        expect(frames.some(f => f.height > low + 2 && f.height < high - 2)).toBe(true);
+      }
+      return after.height - before.height;
+    }
+
+    expect(Math.abs(await transition(true))).toBeLessThanOrEqual(1);
+    await expect(log.locator('.tool-block > summary')).toContainText('echo single-call');
+    expect(Math.abs(await transition(false))).toBeLessThanOrEqual(1);
+    await expect(log.locator('.live-work-preview')).toContainText('echo single-call');
+    fixture.releaseThoughts();
+    await expect(header).toHaveText(/^Worked/);
+    await expect(log.locator('.live-work-preview')).toHaveCount(0);
+    expect(await transition(true)).toBeGreaterThan(10);
+    await expect(log.locator('.tool-block > summary')).toContainText('echo single-call');
+    expect(await transition(false)).toBeLessThan(-10);
   } finally {
     await app.close();
     await fixture.close();

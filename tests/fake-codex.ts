@@ -399,6 +399,11 @@ export class FakeCodex implements CodexRpc {
       if (prompt === 'long-progress-ending') this.answer(thread, turn, 'Completed without needing a plan.');
       return;
     }
+    if (prompt === 'single-tool-live') {
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'echo single-call', commandActions: [], aggregatedOutput: 'Checked.', exitCode: 0 });
+      this.held.set(thread.id, { thread, turn });
+      return;
+    }
     if (prompt === 'work-header-boundaries') {
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**First work item.**'], content: [] });
       this.emitAgent(thread, turn, '  ');

@@ -55,8 +55,8 @@ test('only a long run shows one progress checklist, with finished work collapsed
     await disclosure.click();
     await expect(checklist.getByRole('listitem').filter({ hasText: 'Review the diff' }).locator('.progress-step-activity')).toContainText('git diff --check');
     await expect(checklist.locator('[data-step-status="inProgress"] .progress-step-activity')).toContainText('npm test');
-    const expandedActivity = checklist.locator('[data-step-status="inProgress"] .progress-step-activity .motion-expand').first();
-    await expect(expandedActivity).toHaveCSS('animation-name', 'activity-expand');
+    const expandedActivity = checklist.locator('[data-step-status="inProgress"] .progress-step-activity').first();
+    await expect(expandedActivity).toBeVisible();
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await expect(expandedActivity).toHaveCSS('animation-name', 'none');
     await expect(checklist).toHaveCSS('animation-name', 'none');

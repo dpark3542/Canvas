@@ -8,7 +8,7 @@ import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
-import { ActivityStack, Disclosure, MotionExpand, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon } from './ToolActivity.tsx';
+import { ActivityStack, Disclosure, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
@@ -478,7 +478,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
     return block?.type === 'toolCall' ? [block.id] : [];
   }));
   const nestedTools = live ? Object.keys(tools).filter(id => id.includes('/') && rootTools.has(id.split('/', 1)[0])) : [];
-  const workMotion = useLiveWorkMotion(live, [...rootTools, ...nestedTools].sort());
+  const workMotion = useLiveWorkMotion(live, [...rootTools, ...nestedTools].sort(), disclosed);
   const preview = !note && latest && !disclosed ? <LiveActivityPreview step={latest} messages={messages} tools={tools} /> : undefined;
   const checklistView = (live || disclosed) && <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
     {orderedChecklist.map(({ names, status, index, batch }) => {
@@ -500,24 +500,24 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
           <span><span className="sr-only">{status === 'completed' ? 'Completed: ' : active ? 'In progress: ' : 'Not completed: '}</span>{names.join('; ')}</span>
           {duration && <span className="progress-step-duration" aria-label={`${grouped ? 'Observed batch window' : 'Time on step'}: ${duration}`}>{duration}</span>}
         </div>
-        {disclosed && rows.length ? <ActivityStack className="progress-step-activity">{live ? <MotionExpand>{activityRows(rows)}</MotionExpand> : activityRows(rows)}</ActivityStack> :
+        {disclosed && rows.length ? <ActivityStack className="progress-step-activity">{activityRows(rows)}</ActivityStack> :
           nestedPreview ? <ActivityStack className="progress-step-activity">{nestedPreview}</ActivityStack> : null}
       </li>;
     })}
   </ul>;
-  return <ActivityStack as="section" ref={workMotion} className="activity-surface work-log" data-work-id={group.id} data-work-state={state.kind}>
-    {(steps.length || checklist?.length) ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => onToggle(event.currentTarget)} title={disclosed ? 'Hide activity' : 'Show activity'}>
+  return <ActivityStack as="section" ref={workMotion.root} className="activity-surface work-log" data-work-id={group.id} data-work-state={state.kind}>
+    {(steps.length || checklist?.length) ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => { workMotion.prepareDisclosure(); onToggle(event.currentTarget); }} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
     {checklist?.length ? <>
-      {live ? checklistView : disclosed && <MotionExpand>{checklistView}</MotionExpand>}
+      {(live || disclosed) && checklistView}
       {!disclosed && activeIndex < 0 && preview}
-      {disclosed && !!unassigned.length && <MotionExpand><ActivityStack className="work-log-details" role="group" aria-label="Unassigned activity">{activityRows(unassigned)}</ActivityStack></MotionExpand>}
+      {disclosed && !!unassigned.length && <ActivityStack className="work-log-details" role="group" aria-label="Unassigned activity">{activityRows(unassigned)}</ActivityStack>}
       {note && <div className="activity-row live-work-preview" role="status">{note}</div>}
     </> : <>
       {note && !disclosed && <div className="activity-row live-work-preview" role="status">{note}</div>}
       {preview}
-      {disclosed && <MotionExpand><ActivityStack className="work-log-details">{activityRows(steps)}{note && <div className="activity-row live-work-preview" role="status">{note}</div>}</ActivityStack></MotionExpand>}
+      {disclosed && <ActivityStack className="work-log-details">{activityRows(steps)}{note && <div className="activity-row live-work-preview" role="status">{note}</div>}</ActivityStack>}
     </>}
   </ActivityStack>;
 }
