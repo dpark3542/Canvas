@@ -35,7 +35,7 @@ test('shows only normal-weight summary titles and one line in the live preview',
   }
 });
 
-test('does not show a reasoning preview or an empty disclosure when there is no title', async ({ page }) => {
+test('shows plain native summaries without a formatted title', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
   try {
@@ -43,9 +43,10 @@ test('does not show a reasoning preview or an empty disclosure when there is no 
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
     await prompt.fill('body-only-reasoning');
     await prompt.press('Enter');
-    await expect(page.locator('.work-log-toggle')).toHaveText(/^Working/);
-    await expect(page.getByRole('button', { name: /^Working/ })).toHaveCount(0);
-    await expect(page.locator('.reasoning-preview')).toHaveCount(0);
-    await expect(page.getByText(/Untitled summary|Unrelated raw title|Emphasis in body/)).toHaveCount(0);
+    const summary = 'Checking an unformatted summary. Continuing to inspect the issue.';
+    await expect(page.locator('.reasoning-preview .reasoning-title')).toHaveText(summary);
+    await page.getByRole('button', { name: /^Working/ }).click();
+    await expect(page.getByRole('group', { name: 'Reasoning', exact: true })).toHaveText(summary);
+    await expect(page.getByText('Unrelated raw title')).toHaveCount(0);
   } finally { await app.close(); await fixture.close(); }
 });

@@ -11,7 +11,7 @@ export type TextBlock = { type: 'text'; text: string; startedAtMs?: number; item
 export type ImageBlock = { type: 'image'; mimeType: string } & ({ data: string } | { attachment: string });
 export type ActivityTiming = { startedAtMs?: number; completedAtMs?: number; durationMs?: number };
 export type ThinkingSource = 'reasoning' | 'plan' | 'hookPrompt';
-export type ThinkingBlock = ActivityTiming & { type: 'thinking'; thinking: string; source?: ThinkingSource };
+export type ThinkingBlock = ActivityTiming & { type: 'thinking'; thinking: string; source?: ThinkingSource; summaryParts?: string[] };
 export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; arguments: unknown };
 export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: ProgressStep[]; stepIntervals?: ProgressStepInterval[]; completionBatches?: ProgressCompletionBatch[] };
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock | ProgressBlock;
@@ -51,12 +51,12 @@ export type CanvasAgentEvent =
 export type AssistantMessageEvent =
   | { type: 'progress'; contentIndex: number; progress: ProgressBlock }
   | { type: 'text_start'; contentIndex: number; startedAtMs?: number; itemId?: string }
-  | { type: 'thinking_start'; contentIndex: number; startedAtMs?: number; source?: ThinkingSource }
+  | { type: 'thinking_start'; contentIndex: number; startedAtMs?: number; source?: ThinkingSource; summaryParts?: string[] }
   | { type: 'text_delta'; contentIndex: number; delta: string }
   | { type: 'thinking_delta'; contentIndex: number; delta: string }
   | { type: 'text_end'; contentIndex: number; content: string; itemId?: string }
-  | { type: 'thinking_replace'; contentIndex: number; content: string }
-  | { type: 'thinking_end'; contentIndex: number; content: string; completedAtMs?: number }
+  | { type: 'thinking_replace'; contentIndex: number; content: string; summaryParts?: string[] }
+  | { type: 'thinking_end'; contentIndex: number; content: string; completedAtMs?: number; summaryParts?: string[] }
   | { type: 'toolcall_start'; contentIndex: number; id: string; toolName: string }
   | { type: 'toolcall_delta'; contentIndex: number; delta: string }
   | { type: 'toolcall_end'; contentIndex: number; toolCall: ToolCallBlock };
@@ -234,12 +234,12 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
       switch (update.type) {
         case 'progress': content[i] = update.progress; break;
         case 'text_start': content[i] = { type: 'text', text: '', ...(update.itemId ? { itemId: update.itemId } : {}), ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
-        case 'thinking_start': content[i] = { type: 'thinking', thinking: '', ...(update.source ? { source: update.source } : {}), ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
+        case 'thinking_start': content[i] = { type: 'thinking', thinking: '', ...(update.summaryParts ? { summaryParts: update.summaryParts } : {}), ...(update.source ? { source: update.source } : {}), ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
         case 'text_delta': content[i] = { ...(block?.type === 'text' ? block : {}), type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;
         case 'thinking_delta': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: (block?.type === 'thinking' ? block.thinking : '') + update.delta }; break;
         case 'text_end': content[i] = { ...(block?.type === 'text' ? block : {}), type: 'text', text: update.content, ...(update.itemId ? { itemId: update.itemId } : {}) }; break;
         case 'thinking_replace':
-        case 'thinking_end': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: update.content, ...(update.type === 'thinking_end' && update.completedAtMs !== undefined ? { completedAtMs: update.completedAtMs } : {}) }; break;
+        case 'thinking_end': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: update.content, ...(update.summaryParts ? { summaryParts: update.summaryParts } : {}), ...(update.type === 'thinking_end' && update.completedAtMs !== undefined ? { completedAtMs: update.completedAtMs } : {}) }; break;
         case 'toolcall_start':
           content[i] = { type: 'toolCall', id: update.id, name: update.toolName, arguments: {} };
           argumentText = { ...argumentText, [update.id]: '' };

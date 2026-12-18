@@ -517,11 +517,25 @@ export class FakeCodex implements CodexRpc {
       notify('item/reasoning/summaryTextDelta', { summaryIndex: 1, delta: '**Evaluating the updated layout across a deliberately narrow viewport with a long summary title**' });
       notify('item/reasoning/summaryTextDelta', { summaryIndex: 0, delta: ' More body text in an earlier part.' });
       notify('item/reasoning/textDelta', { contentIndex: 1, delta: 'Another content fragment.' });
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Untitled summary should stay hidden.\n\n**Emphasis in body** is not a title.'], content: ['**Unrelated raw title**'] });
       return;
     }
     if (prompt === 'body-only-reasoning') {
-      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Untitled summary should stay hidden.\n\n**Emphasis in body** is not a title.'], content: ['**Unrelated raw title**'] });
+      this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['Checking an unformatted summary.\n\nContinuing to inspect the issue.'], content: ['**Unrelated raw title**'] });
+      this.held.set(thread.id, { thread, turn });
+      if (this.releaseRequested.delete(thread.id)) this.release();
+      return;
+    }
+    if (prompt === 'mixed-reasoning-summary') {
+      const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: ['unrelated private reasoning'] };
+      turn.items.push(reasoning);
+      this.emit('item/started', { threadId: thread.id, turnId: turn.id, item: copy(reasoning) });
+      for (const [summaryIndex, delta] of [[0, '**Reading files**\n\nDetails'], [1, 'Checking the test'], [1, ' results.']] as const)
+        this.emit('item/reasoning/summaryTextDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, summaryIndex, delta });
+      this.emit('item/reasoning/textDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, contentIndex: 0, delta: 'unrelated private reasoning' });
+      reasoning.summary = ['**Reading files**\n\nDetails', 'Checking the test results.'];
+      this.emit('item/completed', { threadId: thread.id, turnId: turn.id, item: copy(reasoning) });
+      this.held.set(thread.id, { thread, turn });
+      if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
     if (/slow|thinking-live/i.test(prompt)) {

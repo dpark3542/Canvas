@@ -14,18 +14,16 @@ import { ExitNotifications, exitCallbackId, exitCallbackInput, exitSessionId, ex
 import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
 import { expandPath, Sessions, validatePreferences, workingDirectory } from './sessions.ts';
-import { boundedCodexRequest, CodexAppServer, type CodexNotification, type CodexRpc } from './codex.ts';
+import { boundedCodexRequest, type CodexNotification, type CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
 import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
 import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
 import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
 import { attachmentType, openCanvasAttachment } from './attachments.ts';
-import { TurnDiagnostics, interruptionSummary, nativeErrorCategory } from './interrupt-diagnostics.ts';
-import { nativeInterruptLogSummary } from './interrupt-log-client.ts';
 
 // Codex 0.172+ does not register update_plan by default. Opt in for Canvas
 // conversations, not the user's other clients or Canvas background workers.
-const progressToolConfig = { 'tools.update_plan.enabled': true };
+const progressToolConfig = { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto' };
 
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
 // Canvas only reads fields it displays and leaves unknown fields owned by Codex.
@@ -64,9 +62,6 @@ type Run = {
   activeTurns: Set<string>;
   lifecycleRevision: number;
   idleObservation?: { revision: number; at: number };
-  lifecycleReadError?: string;
-  lastNativeActivityAt?: number;
-  diagnosedSilentTurn?: string;
   terminalErrors: Map<string, Native>;
   completedItems: Set<string>;
   finishedTurns: Set<string>;
@@ -169,8 +164,11 @@ function itemTime(item: Native, fallback = Date.now()) {
 function indexedReasoning(value: unknown) {
   return new Map(array(value).flatMap((part, index) => typeof part === 'string' ? [[index, part] as const] : []));
 }
+function orderedSummaries(parts: Map<number, string>) {
+  return [...parts].sort(([a], [b]) => a - b).map(([, part]) => part).filter(part => part.trim());
+}
 function joinReasoning(parts: Map<number, string>) {
-  return [...parts].sort(([a], [b]) => a - b).map(([, part]) => part).filter(part => part.trim()).join('\n\n');
+  return orderedSummaries(parts).join('\n\n');
 }
 function reasoningStream(item?: NativeItem): ReasoningStream {
   return indexedReasoning(item?.summary);
@@ -213,11 +211,10 @@ export class Agent {
   private readonly attachmentsDir: string;
   private readonly textWorker: CanvasBackground;
   private readonly exitNotifications = new ExitNotifications();
-  private readonly interruptSources = new WeakMap<Run, Map<string, string>>();
+  private readonly requestedInterrupts = new WeakMap<Run, Set<string>>();
   private readonly lifecycleChecks = new WeakSet<Run>();
   private nativeActivityRevision = 0;
   private transportEpoch = 0;
-  private readonly turnDiagnostics = new TurnDiagnostics();
   private readonly lifecycleTimer: ReturnType<typeof setInterval>;
   private readonly exitChecks = new WeakSet<Run>();
   private readonly exitCheckAgain = new WeakSet<Run>();
@@ -234,7 +231,6 @@ export class Agent {
   private preloadDisabled = false;
   private stopped = false;
   private readonly unsubscribeNotification: () => void;
-  private readonly unsubscribeDiagnostic?: () => void;
   private readonly unsubscribeNotice: () => void;
   private readonly unsubscribeDisconnect: () => void;
   private models?: Model[];
@@ -251,11 +247,6 @@ export class Agent {
     this.view = this.blank(sessions.cwd);
     this.usage = new CodexUsageService(codex, lines => this.publish('usage', lines ?? null), sessions.cwd);
     this.unsubscribeNotification = codex.onNotification(notification => this.notification(notification));
-    this.unsubscribeDiagnostic = codex.onDiagnostic?.(notification => {
-      const threadId = text(notification.params.threadId);
-      if (threadId && (this.runs.has(threadId) || this.openingNative?.id === threadId))
-        this.turnDiagnostics.observe(notification, this.transportEpoch);
-    });
     this.unsubscribeNotice = codex.onNotice(message => this.error(message));
     this.unsubscribeDisconnect = codex.onDisconnect(error => this.disconnected(error));
     this.stopPreloadWatch = sessions.watch(() => this.queuePreloads());
@@ -815,7 +806,7 @@ export class Agent {
     const status = record(run.thread.status)?.type;
     const latestTurn = turns.at(-1);
     const active = latestTurn && !isInactiveThreadStatus(status) && isActiveStatus(latestTurn.status) ? latestTurn : undefined;
-    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); run.lastNativeActivityAt = Date.now(); this.trackProgressTurn(run, active); this.turnDiagnostics.start(run.thread.id, active.id, this.transportEpoch, turnTime(active.startedAt) ?? Date.now()); }
+    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); this.trackProgressTurn(run, active); }
     // A thread-level active flag can outlive the actual turn. A hydrated
     // conversation is Working only if its latest native turn is active.
     if (active) run.view.transcript = { ...run.view.transcript, busy: true, activity: 'Working', runStartedAt: turnTime(active.startedAt) };
@@ -889,7 +880,7 @@ export class Agent {
           const thinking = thinkingText(item);
           assistant.thinkingBlocks.set(item.id, assistant.message.content.length);
           if (item.type === 'reasoning' && !end) assistant.reasoning.set(item.id, reasoningStream(item));
-          assistant.message.content.push({ type: 'thinking', thinking, source: item.type, startedAtMs: start ?? undefined, completedAtMs: end ?? undefined });
+          assistant.message.content.push({ type: 'thinking', thinking, source: item.type, ...(item.type === 'reasoning' ? { summaryParts: orderedSummaries(reasoningStream(item)) } : {}), startedAtMs: start ?? undefined, completedAtMs: end ?? undefined });
           continue;
         }
         if (item.type === 'agentMessage') {
@@ -1033,19 +1024,19 @@ export class Agent {
     this.active = undefined;
     this.publishRuns();
   }
-  private interruptTurn(run: Run, turnId: string, source: string) {
-    const sources = this.interruptSources.get(run) ?? new Map<string, string>();
-    sources.set(turnId, source);
-    this.interruptSources.set(run, sources);
-    console.info(`Canvas requested interrupt (${source}) for turn ${turnId}.`);
+  private interruptTurn(run: Run, turnId: string) {
+    const requested = this.requestedInterrupts.get(run) ?? new Set<string>();
+    requested.add(turnId);
+    this.requestedInterrupts.set(run, requested);
     return this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId });
   }
+
   private async disposeRun(run: Run, abort = false) {
     if (run.disposed) return;
     run.disposed = true;
     this.exitNotifications.cancel(run.thread.id);
     this.clearQueuedTurnWait(run);
-    if (abort && run.activeTurnId) await this.interruptTurn(run, run.activeTurnId, 'discarded edit candidate').catch(() => {});
+    if (abort && run.activeTurnId) await this.interruptTurn(run, run.activeTurnId).catch(() => {});
     this.runs.delete(run.thread.id);
     this.background.delete(run.thread.id);
     this.publishWakes();
@@ -1377,7 +1368,7 @@ export class Agent {
         }
         const next = run.queued.length ? undefined : this.nextTurnSettings.get(run.key);
         const response = await this.codex.request<{ turn?: unknown }>('turn/start', {
-          threadId: run.thread.id, input: value.input, clientUserMessageId,
+          threadId: run.thread.id, input: value.input, clientUserMessageId, summary: 'auto',
           ...(next?.model ? { model: next.model.id } : {}), ...(next?.effort ? { effort: next.effort } : {}),
         });
         const turn = nativeTurn(response.turn);
@@ -1397,7 +1388,7 @@ export class Agent {
       } finally {
         run.submittingPromptEvents = undefined;
         for (const notification of deferred) this.handleNotification(run, notification);
-        if (admittedTurn && isTerminalStatus(admittedTurn.status)) this.recoverTerminalTurn(run, admittedTurn, 'admission');
+        if (admittedTurn && isTerminalStatus(admittedTurn.status)) this.recoverTerminalTurn(run, admittedTurn);
       }
     } finally {
       this.submitting.delete(run);
@@ -1537,7 +1528,7 @@ export class Agent {
         this.exitNotifications.cancel(run.thread.id);
         this.publishWakes();
         await this.clearQueue(run);
-        if (run.activeTurnId) await this.interruptTurn(run, run.activeTurnId, command.source ? `browser stop: ${command.source}` : 'browser stop');
+        if (run.activeTurnId) await this.interruptTurn(run, run.activeTurnId);
         return;
       case 'get_available_models': {
         const models = await this.modelSnapshot();
@@ -1981,8 +1972,6 @@ export class Agent {
     if (/^(turn\/(started|completed)|item\/(started|completed)|thread\/(started|closed|deleted|compacted|status\/changed|queue\/changed|goal\/(updated|cleared)))$/.test(notification.method)) this.nativeActivityRevision++;
     const threadId = text(notification.params.threadId);
     if (!threadId || this.textWorker.owns(threadId)) return;
-    if (this.runs.has(threadId) || this.openingNative?.id === threadId)
-      this.turnDiagnostics.observe(notification, this.transportEpoch);
     if (/^(turn\/|item\/|thread\/(deleted|compacted|settings\/updated))/.test(notification.method)) {
       const invalidated = new Set<string>();
       for (const cache of [this.preloads, this.previousPreviews]) {
@@ -2010,7 +1999,6 @@ export class Agent {
   }
   private handleNotification(run: Run, notification: CodexNotification) {
     const params = notification.params;
-    if ((notification.method.startsWith('item/') || notification.method === 'error') && run.activeTurns.has(text(params.turnId) ?? '')) run.lastNativeActivityAt = Date.now();
     if (notification.method.startsWith('item/') && run.view.transcript.activity.startsWith('Retrying') &&
         run.activeTurns.has(text(params.turnId) ?? '')) this.dispatch(run, { type: 'auto_retry_end' });
     switch (notification.method) {
@@ -2047,7 +2035,6 @@ export class Agent {
         } else if (params.willRetry === false) {
           if (run.view.transcript.activity.startsWith('Retrying')) this.dispatch(run, { type: 'auto_retry_end' });
           run.terminalErrors.set(turnId, error);
-          console.info(`Codex reported a non-retrying error for turn ${turnId}: ${nativeErrorCategory(error.codexErrorInfo)}.`);
           if (run === this.active) this.error(text(error.message) ?? 'Codex reported a generation error.');
           void this.reconcileLifecycle(run);
         }
@@ -2074,7 +2061,7 @@ export class Agent {
         // A native follow-up can cross the stop boundary just as Codex starts
         // it. Interrupt that newly reported turn too; otherwise a stop could
         // leave one last follow-up running after its queue entry disappeared.
-        if (turn && run.preventQueueStart) void this.interruptTurn(run, turn.id, 'queued turn crossed stop').catch(() => { /* It may already have completed. */ });
+        if (turn && run.preventQueueStart) void this.interruptTurn(run, turn.id).catch(() => { /* It may already have completed. */ });
         break;
       }
       case 'turn/plan/updated': this.progressUpdated(run, params); break;
@@ -2181,8 +2168,9 @@ export class Agent {
       if (item.type === 'reasoning') assistant.reasoning.set(item.id, reasoningStream(item));
       const supplied = thinkingText(item);
       const startedAtMs = run.itemTimes.get(item.id);
-      assistant.message.content.push({ type: 'thinking', thinking: supplied, source: item.type, startedAtMs });
-      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index, startedAtMs, source: item.type });
+      const summaryParts = item.type === 'reasoning' ? orderedSummaries(reasoningStream(item)) : undefined;
+      assistant.message.content.push({ type: 'thinking', thinking: supplied, source: item.type, startedAtMs, ...(summaryParts ? { summaryParts } : {}) });
+      this.updateAssistant(run, assistant, { type: 'thinking_start', contentIndex: index, startedAtMs, source: item.type, ...(summaryParts ? { summaryParts } : {}) });
       if (supplied.trim()) this.updateAssistant(run, assistant, { type: 'thinking_delta', contentIndex: index, delta: supplied });
       return;
     }
@@ -2225,12 +2213,15 @@ export class Agent {
       const index = assistant.thinkingBlocks.get(item.id) ?? 0;
       const previous = assistant.message.content[index];
       // Some native backends stream the summary but omit it from item/completed.
-      const finished = thinkingText(item, assistant.reasoning.get(item.id));
+      const streamed = assistant.reasoning.get(item.id);
+      const finished = thinkingText(item, streamed);
+      const nativeParts = item.type === 'reasoning' ? orderedSummaries(reasoningStream(item)) : undefined;
+      const summaryParts = nativeParts?.length ? nativeParts : streamed ? orderedSummaries(streamed) : previous?.type === 'thinking' ? previous.summaryParts : undefined;
       assistant.reasoning.delete(item.id);
       const content = finished.trim() ? finished : previous?.type === 'thinking' ? previous.thinking : '';
       const completedAtMs = number(params.completedAtMs) ?? number(item.completedAtMs) ?? Date.now();
-      assistant.message.content[index] = { ...(previous?.type === 'thinking' ? previous : {}), type: 'thinking', thinking: content, completedAtMs };
-      this.updateAssistant(run, assistant, { type: 'thinking_end', contentIndex: index, content, completedAtMs });
+      assistant.message.content[index] = { ...(previous?.type === 'thinking' ? previous : {}), type: 'thinking', thinking: content, completedAtMs, ...(summaryParts ? { summaryParts } : {}) };
+      this.updateAssistant(run, assistant, { type: 'thinking_end', contentIndex: index, content, completedAtMs, ...(summaryParts ? { summaryParts } : {}) });
       return;
     }
     if (item.type === 'agentMessage') {
@@ -2288,7 +2279,12 @@ export class Agent {
       if (!streamed) { streamed = reasoningStream(); assistant.reasoning.set(itemId, streamed); }
       const part = number(params.summaryIndex) ?? 0;
       streamed.set(part, (streamed.get(part) ?? '') + delta);
-      next = joinReasoning(streamed);
+      const summaryParts = orderedSummaries(streamed);
+      next = summaryParts.join('\n\n');
+      if (previous === next && old?.type === 'thinking' && JSON.stringify(old.summaryParts) === JSON.stringify(summaryParts)) return;
+      assistant.message.content[index] = { ...(old?.type === 'thinking' ? old : {}), type: 'thinking', thinking: next, summaryParts };
+      this.updateAssistant(run, assistant, { type: 'thinking_replace', contentIndex: index, content: next, summaryParts });
+      return;
     }
     if (previous === next) return;
     assistant.message.content[index] = { ...(old?.type === 'thinking' ? old : {}), type: 'thinking', thinking: next };
@@ -2321,10 +2317,7 @@ export class Agent {
     run.lifecycleRevision++;
     run.activeTurnId = turn.id;
     run.activeTurns.add(turn.id);
-    run.lastNativeActivityAt = Date.now();
-    run.diagnosedSilentTurn = undefined;
     this.trackProgressTurn(run, turn);
-    this.turnDiagnostics.start(run.thread.id, turn.id, this.transportEpoch, turnTime(turn.startedAt) ?? Date.now());
     this.dispatch(run, { type: 'agent_start', startedAtMs: turnTime(turn.startedAt) ?? Date.now() });
   }
 
@@ -2437,14 +2430,6 @@ export class Agent {
       const native = statusResult.status === 'fulfilled' ? record(statusResult.value.thread) : undefined;
       const status = native?.id === run.thread.id ? record(native.status)?.type : undefined;
       const turns = turnResult.status === 'fulfilled' ? turnResult.value : [];
-      if (turnResult.status === 'rejected') {
-        const message = String(turnResult.reason instanceof Error ? turnResult.reason.message : turnResult.reason).split('\n')[0];
-        if (run.lifecycleReadError !== message) {
-          run.lifecycleReadError = message;
-          console.warn(`Canvas could not verify the native turn state: ${message}`);
-        }
-      } else run.lifecycleReadError = undefined;
-
       const priorIdle = run.idleObservation;
       const persistentIdle = isInactiveThreadStatus(status) && priorIdle?.revision === revision && Date.now() - priorIdle.at >= 1000;
       run.idleObservation = isInactiveThreadStatus(status) ? priorIdle?.revision === revision ? priorIdle : { revision, at: Date.now() } : undefined;
@@ -2460,14 +2445,6 @@ export class Agent {
       // Preserve the exact terminal status even if loading its items fails.
       // A failure to load details must never keep a finished turn Working.
       const terminal: NativeTurn[] = [];
-      const observed = turns.find(turn => turn.id === run.activeTurnId);
-      if (run.activeTurnId && run.diagnosedSilentTurn !== run.activeTurnId && run.lastNativeActivityAt !== undefined &&
-          Date.now() - run.lastNativeActivityAt >= 60_000 && !isTerminalStatus(observed?.status) &&
-          ![...run.toolsByItem].some(([id, tool]) => tool.turnId === run.activeTurnId && run.view.transcript.tools[id]?.running)) {
-        run.diagnosedSilentTurn = run.activeTurnId;
-        const flags = array(record(native?.status)?.activeFlags).filter(value => typeof value === 'string').join(', ');
-        console.info(`Canvas: no native activity for 60s+ on turn ${run.activeTurnId}; thread=${status ?? 'unknown'}, turn=${observed?.status ?? 'unavailable'}${flags ? `, flags=${flags}` : ''}.`);
-      }
       for (const id of run.activeTurns) {
         const turn = turns.find(candidate => candidate.id === id);
         if (turn && confirmedHistoryTerminal(turn, persistentIdle === true)) {
@@ -2491,13 +2468,13 @@ export class Agent {
     finally { this.lifecycleChecks.delete(run); }
   }
 
-  private recoverTerminalTurn(run: Run, turn: NativeTurn, source: 'history' | 'admission' = 'history') {
+  private recoverTerminalTurn(run: Run, turn: NativeTurn) {
     if (run.disposed || run.finishedTurns.has(turn.id)) return;
     for (const raw of array(turn.items)) {
       const item = nativeItem(raw);
       if (item && !run.completedItems.has(item.id)) this.itemCompleted(run, { turnId: turn.id, item });
     }
-    return this.turnCompleted(run, { turn }, source);
+    return this.turnCompleted(run, { turn });
   }
 
   private trackProgressTurn(run: Run, turn: NativeTurn) {
@@ -2521,11 +2498,9 @@ export class Agent {
     queueMicrotask(() => {
       if (run.disposed || run.preventQueueStart || run.progressTurn !== turn || turn.block ||
           run.activeTurnId !== turnId || !run.activeTurns.has(turnId)) return;
-      this.turnDiagnostics.checkpoint(run.thread.id, turnId, 'requested');
       void this.codex.request('thread/inject_items', { threadId: run.thread.id, items: [{
         type: 'message', role: 'developer', content: [{ type: 'input_text', text: progressInstruction }],
-      }] }).then(() => this.turnDiagnostics.checkpoint(run.thread.id, turnId, 'accepted'),
-        () => this.turnDiagnostics.checkpoint(run.thread.id, turnId, 'failed'));
+      }] }).catch(() => {});
     });
   }
 
@@ -2551,26 +2526,16 @@ export class Agent {
     this.updateAssistant(run, assistant, { type: 'progress', contentIndex: index, progress });
   }
 
-  private turnCompleted(run: Run, params: Native, detectedBy: 'notification' | 'history' | 'admission' = 'notification') {
+  private turnCompleted(run: Run, params: Native) {
     const turn = nativeTurn(params.turn);
     if (!turn || !isTerminalStatus(turn.status) || run.finishedTurns.has(turn.id)) return;
     if (!turn.error && run.terminalErrors.has(turn.id)) turn.error = run.terminalErrors.get(turn.id);
     run.terminalErrors.delete(turn.id);
     run.finishedTurns.add(turn.id);
-    const trace = this.turnDiagnostics.finish(run.thread.id, turn.id);
-    if (turn.status === 'interrupted' || turn.status === 'failed') {
-      const source = this.interruptSources.get(run)?.get(turn.id);
-      const errorInfo = record(turn.error)?.codexErrorInfo;
-      console.info(`Codex reported ${turn.status} turn ${turn.id} (${source ?? 'no recorded Canvas interrupt request'}${errorInfo ? '; native error=' + nativeErrorCategory(errorInfo) : ''}).`);
-      if (!source) {
-        const now = Date.now();
-        console.info(interruptionSummary(trace, this.transportEpoch, now, errorInfo, detectedBy));
-        if (this.codex instanceof CodexAppServer) void nativeInterruptLogSummary(this.sessions.cwd, run.thread.id, turn.id, turnTime(turn.startedAt) ?? trace?.startedAt, now)
-          .then(summary => console.info(`Codex turn ${turn.id}: ${summary}`), () => console.info(`Codex turn ${turn.id}: Native logs unavailable.`));
-      }
-      if (!source && (run.activeTurnId === turn.id || run.activeTurns.has(turn.id) && run.activeTurns.size === 1)) run.nativeDetached = true;
-    }
-    this.interruptSources.get(run)?.delete(turn.id);
+    const requested = this.requestedInterrupts.get(run);
+    if ((turn.status === 'interrupted' || turn.status === 'failed') && !requested?.has(turn.id) &&
+        (run.activeTurnId === turn.id || run.activeTurns.has(turn.id) && run.activeTurns.size === 1)) run.nativeDetached = true;
+    requested?.delete(turn.id);
     run.lifecycleRevision++;
     run.activeTurns.delete(turn.id);
     if (run.progressTurn?.id === turn.id) {
@@ -2641,7 +2606,7 @@ export class Agent {
       ? [this.codex.request('thread/queue/delete', { threadId: run.thread.id, queuedSubmissionId: submission.id }).catch(() => {})] : []));
   }
 
-  async stop(reason = 'server shutdown') {
+  async stop(_reason = 'server shutdown') {
     this.stopped = true;
     clearTimeout(this.preloadTimer);
     clearInterval(this.lifecycleTimer);
@@ -2655,14 +2620,14 @@ export class Agent {
     this.textWorker.close();
     this.exitNotifications.clear();
     this.stopExitTool?.();
-    this.unsubscribeNotification(); this.unsubscribeDiagnostic?.(); this.unsubscribeNotice(); this.unsubscribeDisconnect();
+    this.unsubscribeNotification(); this.unsubscribeNotice(); this.unsubscribeDisconnect();
     const runs = [...new Set([this.active, ...this.background.values()].filter((run): run is Run => !!run))];
     this.active = undefined; this.background.clear(); this.runs.clear();
     await Promise.all(runs.map(async run => {
       run.disposed = true;
       this.clearQueuedTurnWait(run);
       await this.deleteExitSubmissions(run, run.queued);
-      if (run.activeTurnId) await this.interruptTurn(run, run.activeTurnId, reason).catch(error => this.error(error));
+      if (run.activeTurnId) await this.interruptTurn(run, run.activeTurnId).catch(error => this.error(error));
     }));
   }
 }

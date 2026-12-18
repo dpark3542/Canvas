@@ -51,17 +51,13 @@ test('unexpected permission requests fail closed and are not forwarded as notice
   const events: unknown[] = [];
   rpc.onNotice(value => events.push(value));
   rpc.onNotification(value => events.push(value));
-  const diagnostics: unknown[] = [];
-  rpc.onDiagnostic(value => diagnostics.push(value));
   for (const method of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'execCommandApproval', 'item/tool/requestUserInput']) {
     const reply = await rpc.request('test/callback', { method, data: { availableDecisions: ['accept'], request: 'not forwarded' } });
     assert.deepEqual(reply, { id: 'server-callback', error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
   }
   await rpc.request('test/callback', { method: 'item/permissions/requestApproval', data: { threadId: 'thread', turnId: 'turn', request: 'secret' } });
   assert.deepEqual(events, []);
-  assert.deepEqual(diagnostics, [{ method: 'canvas/unsupportedClientRequest', params: {
-    threadId: 'thread', turnId: 'turn', requestMethod: 'item/permissions/requestApproval',
-  } }]);
+
 });
 
 test('only the exact Canvas notification registration receives a tool result', async t => {
@@ -112,14 +108,12 @@ test('malformed notifications and a projection exception cannot kill the live ap
 });
 
 
-test('native stderr reports useful failure categories without leaking its contents', async t => {
+test('native stderr is drained without printing interruption diagnostics or its contents', async t => {
   const rpc = startFixture(t);
   const logs: string[] = [];
   const log = t.mock.method(console, 'info', (...args: unknown[]) => { logs.push(args.join(' ')); });
   assert.equal(await rpc.request('test/diagnostic'), 'logged');
-  const deadline = Date.now() + 1000;
-  while (!logs.some(line => line.includes('authentication rejected')) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
-  assert(logs.some(line => line.includes('authentication rejected')));
-  assert(!logs.some(line => line.includes('fixture-secret')));
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert.deepEqual(logs, []);
   log.mock.restore();
 });

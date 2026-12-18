@@ -1,3 +1,4 @@
+import { reasoningSummaryRows } from './reasoning.ts';
 import { workspaceFileLink } from './workspaceFileLink';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Streamdown, defaultRehypePlugins, type Components } from 'streamdown';
@@ -333,29 +334,9 @@ function reasoningParts(text: string) {
   return parts;
 }
 
-// A native summary has numbered parts but no title field. A leading
-// Markdown strong span or heading is the provider's title convention.
-function reasoningTitle(part: string) {
-  const first = part.trim().split(/\r?\n/, 1)[0];
-  const heading = /^(?:#{1,6}\s+(.+?)\s*#*|\*\*(\S[^*]*?)\*\*:?|__(\S[^_]*?)__:?)$/u.exec(first);
-  return (heading?.[1] ?? heading?.[2] ?? heading?.[3])?.trim().replace(/`([^`]+)`/g, '$1');
-}
-function reasoningRows(content: string, titlesOnly: boolean) {
+function reasoningRows(content: string, titlesOnly: boolean, summaryParts?: string[]) {
   if (!titlesOnly) return reasoningParts(content).map(text => ({ text, title: false }));
-  const titles: { text: string; title: true }[] = [];
-  let fence: string | undefined;
-  for (const line of content.split(/\r?\n/)) {
-    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
-    if (marker) {
-      if (!fence) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = undefined;
-      continue;
-    }
-    if (fence) continue;
-    const title = reasoningTitle(line);
-    if (title) titles.push({ text: title, title: true });
-  }
-  return titles;
+  return reasoningSummaryRows(content, summaryParts).map(text => ({ text, title: true }));
 }
 
 function ActivityLine({ step, messages, offset, tools, argumentText, busy, active, showAll, onInspect }: ActivityProps) {
@@ -370,7 +351,7 @@ function ActivityLine({ step, messages, offset, tools, argumentText, busy, activ
       <ToolBlock id={block.id} name={block.name} args={block.arguments} raw={busy ? argumentText[block.id] : undefined} tools={tools} busy={busy} sourceKey={sourceKey} showAll={showAll} activeId={isActive ? lastChild ?? block.id : undefined} onInspect={() => onInspect(step.key)} />
     </div>;
   }
-  const parts = reasoningRows(block.thinking, block.source === 'reasoning');
+  const parts = reasoningRows(block.thinking, block.source === 'reasoning', block.summaryParts);
   if (!parts.length) return null;
   return parts.map(({ text, title }, index) => {
     const latest = isActive && index === parts.length - 1;
@@ -403,8 +384,8 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
     </div></div>;
   }
   const reasoning = block.source === 'reasoning';
-  const latest = reasoning ? reasoningRows(block.thinking, true).at(-1) : undefined;
-  const label = latest?.text.split(/\r?\n/, 1)[0].replace(/\*\*|__/g, '').trim();
+  const latest = reasoning ? reasoningRows(block.thinking, true, block.summaryParts).at(-1) : undefined;
+  const label = latest?.text.replace(/\s+/g, ' ').trim();
   if (reasoning && !label) return null;
   return <div className="live-work-preview activity-row reasoning-preview" data-activity-key={step.key} aria-live="polite"><div className="reasoning-item live-reasoning">
     <span className="reasoning-icon" title="Reasoning"><Icon name="brain" size={16} /></span>
@@ -435,7 +416,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const steps = group.steps.filter(step => {
     const block = activityBlock(step, messages);
     if (block?.type === 'progress') return false;
-    return block?.type !== 'thinking' || block.source !== 'reasoning' || reasoningRows(block.thinking, true).length > 0;
+    return block?.type !== 'thinking' || block.source !== 'reasoning' || reasoningRows(block.thinking, true, block.summaryParts).length > 0;
   });
   const checklist = group.checklist;
   const disclosed = (steps.length > 0 || !!checklist?.length) && (expanded || steps.some(step => pins.has(step.key)));

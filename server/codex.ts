@@ -13,7 +13,6 @@ export interface CodexRpc {
   request<T = unknown>(method: string, params?: unknown, signal?: AbortSignal): Promise<T>;
   notify(method: string, params?: unknown): void;
   onNotification(listener: CodexNotificationListener): () => void;
-  onDiagnostic?(listener: CodexNotificationListener): () => void;
   onNotice(listener: CodexNoticeListener): () => void;
   onDisconnect(listener: CodexDisconnectListener): () => void;
   onExitTool?(handler: CodexExitToolHandler): () => void;
@@ -48,18 +47,6 @@ export async function boundedCodexRequest<T>(codex: CodexRpc, method: string, pa
   }
 }
 
-// Native stderr can contain prompts, paths, credential strings and command
-// output. Surface only known diagnostic categories, never raw stderr.
-function nativeDiagnostic(line: string): string | undefined {
-  if (/refresh_token_invalidated|refresh token (?:was )?(?:invalid|expired|revoked)|missing bearer or basic authentication|invalid api key|(?:http(?: status)?|unexpected status|response status(?: code)?)[ :="]+401\b/i.test(line)) return 'authentication rejected';
-  if (/(?:http(?: status)?|unexpected status|response status(?: code)?)[ :="]+403\b/i.test(line)) return 'provider authorization rejected (HTTP 403)';
-  if (/(?:http(?: status)?|unexpected status|response status(?: code)?)[ :="]+429\b|rate limit exceeded/i.test(line)) return 'provider rate limit (HTTP 429)';
-  if (/thread already has an active writer|already has an active writer/i.test(line)) return 'conversation already has an active native writer';
-  if (/thread .*panicked at|fatal runtime error/i.test(line)) return 'native runtime panic';
-  if (/response stream disconnected|websocket.*connection.*(?:lost|failed|closed)|failed to connect to the response/i.test(line)) return 'native response connection failure';
-  return;
-}
-
 type Pending = { resolve: (value: unknown) => void; reject: (reason: unknown) => void };
 type RpcMessage = { id?: number | string; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { code?: number; message?: string; data?: unknown } };
 
@@ -82,7 +69,6 @@ export class CodexAppServer implements CodexRpc {
   private startPromise?: Promise<void>;
   private readonly pending = new Map<number, Pending>();
   private readonly notifications = new Set<CodexNotificationListener>();
-  private readonly diagnostics = new Set<CodexNotificationListener>();
   private readonly notices = new Set<CodexNoticeListener>();
   private readonly disconnects = new Set<CodexDisconnectListener>();
   private exitToolHandler?: CodexExitToolHandler;
@@ -103,11 +89,6 @@ export class CodexAppServer implements CodexRpc {
     this.notifications.add(listener);
     return () => this.notifications.delete(listener);
   }
-  onDiagnostic(listener: CodexNotificationListener) {
-    this.diagnostics.add(listener);
-    return () => this.diagnostics.delete(listener);
-  }
-
   onNotice(listener: CodexNoticeListener) {
     this.notices.add(listener);
     return () => this.notices.delete(listener);
@@ -151,22 +132,8 @@ export class CodexAppServer implements CodexRpc {
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => { if (this.child === child) this.receive(String(chunk)); });
-    // Drain stderr and classify a small bounded line buffer. Never print
-    // native stderr or copy credentials, prompts, or command content.
-    let diagnosticTail = '';
-    const diagnostics = new Set<string>();
-    child.stderr.on('data', chunk => {
-      if (this.child !== child) return;
-      const lines = (diagnosticTail + String(chunk)).split('\n');
-      diagnosticTail = (lines.pop() ?? '').slice(-4096);
-      for (const line of lines) {
-        const diagnostic = nativeDiagnostic(line.slice(0, 4096));
-        if (diagnostic && !diagnostics.has(diagnostic)) {
-          diagnostics.add(diagnostic);
-          console.info(`Codex app-server (pid ${child.pid ?? 'unknown'}): ${diagnostic}.`);
-        }
-      }
-    });
+    // Drain native stderr; do not log its contents or diagnose interruptions.
+    child.stderr.resume();
     child.stdin.on('error', error => this.fail(child, error));
     child.stdout.on('error', error => this.fail(child, error));
     child.stderr.on('error', error => this.fail(child, error));
@@ -285,14 +252,6 @@ export class CodexAppServer implements CodexRpc {
       if (!this.unsupportedRequests.has(message.method)) {
         this.unsupportedRequests.add(message.method);
         console.info(`Canvas rejected unsupported Codex client request: ${message.method}.`);
-      }
-      // Diagnostic metadata only: no callback arguments or browser approval.
-      if (typeof params?.threadId === 'string' && typeof params.turnId === 'string') {
-        for (const listener of this.diagnostics) {
-          try { listener({ method: 'canvas/unsupportedClientRequest', params: {
-            threadId: params.threadId, turnId: params.turnId, requestMethod: message.method,
-          } }); } catch { /* Optional terminal diagnostics never affect the callback response. */ }
-        }
       }
       this.send({ id: message.id, error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
       return;
