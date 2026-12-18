@@ -52,8 +52,8 @@ export function Disclosure({ summary, summaryClassName, children, initialOpen = 
   }}><summary className={summaryClassName}>{summary}</summary>{(open || keepMounted) && <MotionExpand native>{children()}</MotionExpand>}</details>;
 }
 
-export function ToolIcon({ kind, server }: { kind: Parameters<typeof Icon>[0]['name']; server?: string }) {
-  return <span className="tool-symbol" data-tool-icon={server ? "mcp" : kind} aria-hidden="true">{server ? <McpServerIcon server={server} /> : <Icon name={kind} size={16} />}</span>;
+export function ToolIcon({ kind, server }: { kind: Parameters<typeof Icon>[0]['name'] | 'sleep'; server?: string }) {
+  return <span className="tool-symbol" data-tool-icon={server ? "mcp" : kind} aria-hidden="true">{server ? <McpServerIcon server={server} /> : kind === 'sleep' ? <span className="sleep-tool-icon">💤</span> : <Icon name={kind} size={16} />}</span>;
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {

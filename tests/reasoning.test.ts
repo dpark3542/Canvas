@@ -7,9 +7,12 @@ test('preserves plain summaries and uses an actual title only when it heads a na
     '**Checking layout**\n\nSummary body.',
     'Working on the source.\n\n**Emphasis in body** is not a separate thought.',
     '## Validating tests\nMore detail',
-  ]), ['Checking layout', 'Working on the source.\n\nEmphasis in body is not a separate thought.', 'Validating tests']);
+  ]), ['Checking layout', 'Working on the source.', 'Validating tests']);
   assert.deepEqual(reasoningSummaryRows('Plain summary'), ['Plain summary']);
-  assert.deepEqual(reasoningSummaryRows('', [' ', '', '**Inspecting']), ['Inspecting']);
+  assert.deepEqual(reasoningSummaryRows('', [' ', '', '**Inspecting']), []);
+  assert.deepEqual(reasoningSummaryRows('Reading files\nRunning tests'), ['Reading files', 'Running tests']);
+  assert.deepEqual(reasoningSummaryRows('**Inspecting** and explaining unnecessary details'), ['Inspecting']);
+  assert.deepEqual(reasoningSummaryRows('<!-- no public update -->\nPreparing response'), ['Preparing response']);
   assert.deepEqual(reasoningSummaryRows('', []), []);
 });
 
@@ -35,6 +38,8 @@ test('native reasoning parts survive streaming, completion and reopening, includ
   assert.deepEqual(rows(), ['Reading files', 'Checking the test results.']);
   assert(!JSON.stringify(blocks()).includes('unrelated private reasoning'));
   assert.equal((fixture.requests.find(r => r.method === 'turn/start')?.params as { summary?: string }).summary, 'auto');
+  const start = fixture.requests.find(r => r.method === 'thread/start')?.params as { config: Record<string, unknown> };
+  assert.equal(start.config['features.concurrent_reasoning_summaries'], false);
   fixture.releaseThoughts();
   await app.agent.open({ cwd: fixture.otherCwd });
   await app.agent.open({ path: sessionId });

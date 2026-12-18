@@ -29,6 +29,7 @@ export class FakeCodex implements CodexRpc {
   private readonly threads = new Map<string, Thread>();
   private readonly goals = new Map<string, ThreadGoal>();
   private readonly planEnabled = new Set<string>();
+  private readonly incrementalSummaries = new Set<string>();
   private readonly held = new Map<string, Held>();
   private readonly detached = new Set<string>();
   private readonly releaseRequested = new Set<string>();
@@ -174,6 +175,7 @@ export class FakeCodex implements CodexRpc {
           reasoningEffort: typeof config.model_reasoning_effort === 'string' ? config.model_reasoning_effort : 'medium', createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' }, turns: [], queue: [], forkedFromId: null };
         this.threads.set(thread.id, thread);
         if (config['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
+        if (config['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
         this.emit('thread/started', { thread: this.publicThread(thread) });
         return this.response(thread) as T;
       }
@@ -199,6 +201,7 @@ export class FakeCodex implements CodexRpc {
         const thread = this.requireThread(params);
         this.detached.delete(thread.id);
         if (record(params.config)['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
+        if (record(params.config)['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
         if (this.updateTimestampOnResume) thread.recencyAt = thread.updatedAt = this.now();
         return this.response(thread, params.excludeTurns === true) as T;
       }
@@ -276,6 +279,7 @@ export class FakeCodex implements CodexRpc {
         };
         this.threads.set(thread.id, thread);
         if (config['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
+        if (config['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
         const goal = this.goals.get(source.id);
         if (goal && params.deferGoalContinuation === true) this.goals.set(thread.id, { ...copy(goal), threadId: thread.id });
         this.emit('thread/started', { thread: this.publicThread(thread), threadId: thread.id });
@@ -525,6 +529,23 @@ export class FakeCodex implements CodexRpc {
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
+    if (prompt === 'native-sleep-held') {
+      const item: Item = { type: 'sleep', id: this.id('sleep'), durationMs: 30_000, startedAtMs: this.now() };
+      turn.items.push(item);
+      this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: item.startedAtMs, item: copy(item) });
+      this.held.set(thread.id, { thread, turn });
+      return;
+    }
+    if (prompt === 'live-title-before-section-done') {
+      const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
+      turn.items.push(reasoning);
+      this.emit('item/started', { threadId: thread.id, turnId: turn.id, item: copy(reasoning) });
+      this.held.set(thread.id, { thread, turn });
+      // Codex 0.179 forwards incremental deltas only outside sequential-cutoff mode.
+      if (this.incrementalSummaries.has(thread.id))
+        this.emit('item/reasoning/summaryTextDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, summaryIndex: 0, delta: 'Inspecting files' });
+      return;
+    }
     if (prompt === 'mixed-reasoning-summary') {
       const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: ['unrelated private reasoning'] };
       turn.items.push(reasoning);
@@ -656,6 +677,27 @@ export class FakeCodex implements CodexRpc {
   addProgressCommand(command: string) {
     for (const { thread, turn } of this.held.values()) {
       this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput: 'Checked.', exitCode: 0 });
+    }
+  }
+  finishNativeSleep() {
+    for (const { thread, turn } of this.held.values()) {
+      const item = turn.items.findLast(item => item.type === 'sleep');
+      if (!item) continue;
+      // It can return early, so native requested duration differs from elapsed time.
+      item.completedAtMs = item.startedAtMs! + 1200;
+      this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'sleep 3', commandActions: [], aggregatedOutput: '', exitCode: 0 });
+    }
+  }
+  finishLiveReasoning() {
+    for (const { thread, turn } of this.held.values()) {
+      const item = turn.items.findLast(item => item.type === 'reasoning');
+      if (!item) continue;
+      const summary = ['Inspecting files\nRunning tests\n\nSummary body not a title.'];
+      if (this.incrementalSummaries.has(thread.id))
+        this.emit('item/reasoning/summaryTextDelta', { threadId: thread.id, turnId: turn.id, itemId: item.id, summaryIndex: 0, delta: '\nRunning tests\n\nSummary body not a title.' });
+      item.summary = summary;
+      this.emit('item/completed', { threadId: thread.id, turnId: turn.id, item: copy(item) });
     }
   }
   addProgressProse(message: string) {

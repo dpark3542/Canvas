@@ -5,8 +5,8 @@ import type { ActivityTiming, Block, ToolExecution, Transcript } from '../shared
 
 export type ToolCall = Extract<Block, { type: 'toolCall' }>;
 export type ToolState = 'pending' | 'running' | 'complete' | 'error' | 'incomplete';
-type Kind = 'read' | 'search' | 'list' | 'edit' | 'write' | 'command' | 'other';
-const kinds: Record<string, Kind> = { read: 'read', search: 'search', grep: 'search', find: 'search', list: 'list', ls: 'list', edit: 'edit', write: 'write', bash: 'command', powershell: 'command' };
+type Kind = 'read' | 'search' | 'list' | 'edit' | 'write' | 'command' | 'sleep' | 'other';
+const kinds: Record<string, Kind> = { read: 'read', search: 'search', grep: 'search', find: 'search', list: 'list', ls: 'list', edit: 'edit', write: 'write', bash: 'command', powershell: 'command', sleep: 'sleep', 'clock.sleep': 'sleep' };
 export function toolKind(name: string): Kind { return Object.hasOwn(kinds, name) ? kinds[name] : 'other'; }
 export function toolState(execution: ToolExecution | undefined, busy: boolean): ToolState {
   // A settled/aborted run must not leave a stale execution looking animated forever.
@@ -19,6 +19,18 @@ export function toolState(execution: ToolExecution | undefined, busy: boolean): 
 export function toolArguments(args: unknown, execution?: ToolExecution) {
   return execution?.args && typeof execution.args === 'object' && Object.keys(execution.args).length ? execution.args : args;
 }
+// Recognize only a single literal sleep, not commands with extra effects.
+function shellSleepDuration(command: string) {
+  const inner = shellCommandLabel(command);
+  const unix = /^(?:(?:\/usr\/bin\/|\/bin\/)?sleep)\s+(\d+(?:\.\d+)?|\.\d+)([smhd]?)$/.exec(inner);
+  if (unix) return Number(unix[1]) * ({ s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000, '': 1_000 }[unix[2]]!);
+  const powershell = /^(?:Start-Sleep|sleep)\s+-(Seconds|Milliseconds)\s+(\d+(?:\.\d+)?|\.\d+)$/i.exec(inner);
+  if (powershell) return Number(powershell[2]) * (powershell[1].toLowerCase() === 'milliseconds' ? 1 : 1_000);
+}
+function requestedSleep(durationMs: unknown) {
+  if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return '';
+  return durationMs < 1000 ? `${durationMs}ms` : `${durationMs / 1000}s`;
+}
 export function toolPresentation(name: string, args: unknown, state: ToolState) {
   const values = args && typeof args === 'object' ? args as Record<string, unknown> : {};
   // Extension tools that expose a command use the same compact terminal treatment.
@@ -27,7 +39,7 @@ export function toolPresentation(name: string, args: unknown, state: ToolState) 
   const working = state === 'running' || state === 'pending';
   const verbs: Record<Kind, [string, string, string]> = {
     read: ['Reading', 'Read', 'Read'], search: ['Searching', 'Searched', 'Search'], list: ['Listing', 'Listed', 'Directory listing'],
-    edit: ['Editing', 'Edited', 'Edit'], write: ['Writing', 'Wrote', 'Write'], command: ['Running', 'Ran', 'Command'], other: ['Running', 'Called', 'Tool'],
+    edit: ['Editing', 'Edited', 'Edit'], write: ['Writing', 'Wrote', 'Write'], command: ['Running', 'Ran', 'Command'], sleep: ['Sleeping', 'Sleep', 'Sleep'], other: ['Running', 'Called', 'Tool'],
   };
   let label = verbs[kind][working ? 0 : 1];
   if (state === 'error') label = `${verbs[kind][2]} failed`;
@@ -36,6 +48,14 @@ export function toolPresentation(name: string, args: unknown, state: ToolState) 
   const path = typeof values.path === 'string' ? values.path : typeof changes[0]?.path === 'string' ? changes[0].path : '';
   const pattern = typeof values.pattern === 'string' ? values.pattern : typeof values.query === 'string' ? values.query : '';
   const command = typeof values.command === 'string' ? values.command : '';
+  const duration = kind === 'sleep' ? values.durationMs ?? values.duration_ms : kind === 'command' ? shellSleepDuration(command) : undefined;
+  const sleep = kind === 'sleep' || duration !== undefined && Number.isFinite(duration);
+  if (sleep) {
+    const hint = requestedSleep(duration);
+    // The right-hand tool timer remains measured elapsed time, even if
+    // the interruptible native sleep returned earlier than requested.
+    return { kind, label: state === 'error' ? 'Sleep failed' : state === 'incomplete' ? 'Sleep not completed' : working ? 'Sleeping' : 'Sleep', hint, target: kind === 'command' ? command : hint, icon: 'sleep' as const, working };
+  }
   const target = kind === 'command' ? command : kind === 'search' ? pattern || path : kind === 'other' ? name : path;
   const basename = path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
   const hint = kind === 'edit' && changes.length > 1 ? `${changes.length} files` : kind === 'read' || kind === 'edit' || kind === 'write' ? basename || path : kind === 'command' ? shellCommandLabel(command) : target;

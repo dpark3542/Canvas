@@ -96,3 +96,27 @@ test('Python commands use the Python icon in every state without changing labels
     assert.equal(toolPresentation('bash', { command: 'echo python' }, state).icon, 'terminal');
   }
 });
+
+test('sleep calls show the sleep emoji semantic and requested duration without hiding commands or guessing from compound expressions', () => {
+  for (const [name, args, hint] of [
+    ['sleep', { durationMs: 30_000 }, '30s'],
+    ['clock.sleep', { duration_ms: 1500 }, '1.5s'],
+    ['bash', { command: "/bin/zsh -lc 'sleep 20'" }, '20s'],
+    ['bash', { command: 'sleep .5' }, '500ms'],
+    ['powershell', { command: 'Start-Sleep -Milliseconds 250' }, '250ms'],
+    ['powershell', { command: 'Start-Sleep -Seconds 3' }, '3s'],
+  ] as const) {
+    for (const state of ['running', 'complete', 'error', 'incomplete'] as const) {
+      const presentation = toolPresentation(name, args, state);
+      assert.equal(presentation.icon, 'sleep');
+      assert.equal(presentation.hint, hint);
+      if ('command' in args) {
+        assert.equal(presentation.kind, 'command');
+        assert.equal(presentation.target, args.command);
+      }
+    }
+  }
+  for (const command of ['sleep 1 && echo done', 'sleep "$duration"', 'echo sleep 1', 'sleep 1; rm -i file', 'sleep 1 > log']) {
+    assert.equal(toolPresentation('bash', { command }, 'running').icon, 'terminal');
+  }
+});

@@ -348,6 +348,7 @@ summary:hover > .disclosure-chevron { opacity: 1; }
 .activity-surface .tool-block { font-size: inherit; line-height: inherit; }
 .tool-block > summary { line-height: 1.6; padding: 3px 0; }
 .tool-symbol { display: inline-flex; align-self: center; flex-shrink: 0; }
+.sleep-tool-icon { width: 16px; height: 16px; display: grid; place-items: center; font-size: 15px; line-height: 1; }
 .tool-label, .tool-hint, .tool-cluster-label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .tool-hint { color: var(--text); }
 .command-hint { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; }

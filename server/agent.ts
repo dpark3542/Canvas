@@ -23,7 +23,10 @@ import { attachmentType, openCanvasAttachment } from './attachments.ts';
 
 // Codex 0.172+ does not register update_plan by default. Opt in for Canvas
 // conversations, not the user's other clients or Canvas background workers.
-const progressToolConfig = { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto' };
+// Codex 0.179 uses sequential-cutoff delivery by default: it drops summary
+// deltas and forwards a section only when the provider reports it complete.
+// Canvas needs the ordinary incremental summary stream for its live titles.
+const progressToolConfig = { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto', 'features.concurrent_reasoning_summaries': false };
 
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
 // Canvas only reads fields it displays and leaves unknown fields owned by Codex.
@@ -1001,6 +1004,11 @@ export class Agent {
         return text(content?.text) ?? safeJson(value);
       }).join('\n');
       return { name: namespace ? `${namespace}.${tool}` : tool, args: item.arguments ?? {}, output, details: item, status, durationMs: duration, isError: status === 'failed' || item.success === false };
+    }
+    if (item.type === 'sleep') {
+      // The native SleepItem's durationMs is the requested delay, not the
+      // measured execution time. Lifecycle timestamps already time the call.
+      return { name: 'sleep', args: { durationMs: duration }, output: '', details: item, isError: false };
     }
     if (item.type === 'webSearch') return { name: 'search', args: item, output: safeJson(item), details: item, isError: false };
     if (item.type === 'imageView') return { name: 'read', args: { path: text(item.path) ?? '' }, output: '', details: item, isError: false };

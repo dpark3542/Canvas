@@ -1,17 +1,39 @@
-/** One readable row per native reasoning summary section. A provider may
- * format the first line as a title, but it need not do so. Plain summaries
- * must remain visible, including while an initial title is still streaming. */
+/** Match the native reasoning-heading convention, not the summary body.
+ * A new section is a native summary part. Plain heading lines are also
+ * valid; blank lines separate their heading run from explanatory prose. */
 export function reasoningSummaryRows(content: string, summaryParts?: string[]): string[] {
   const parts = summaryParts ?? (content.trim() ? [content] : []);
   return parts.flatMap(part => {
-    const trimmed = part.trim();
-    if (!trimmed) return [];
-    const first = trimmed.split(/\r?\n/, 1)[0];
-    const heading = /^(?:#{1,6}\s+(.+?)\s*#*|\*\*(\S[^*]*?)\*\*:?|__(\S[^_]*?)__:?)$/u.exec(first);
-    const title = heading?.[1] ?? heading?.[2] ?? heading?.[3];
-    // Render the actual plain summary when no title exists. An unfinished
-    // opening strong marker is presentation, not an excuse to hide the row.
-    const label = title?.trim() ?? trimmed.replace(/^\*\*|^__/, '').replace(/\*\*|__/g, '');
-    return label.trim() ? [label.replace(/\x60([^\x60]+)\x60/g, '$1').trim()] : [];
+    const lines = part.trim().split(/\r?\n/);
+    const titles: string[] = [];
+    let comment = false;
+    for (const raw of lines) {
+      const line = raw.trim();
+      if (comment || line.startsWith('<!--')) {
+        comment = !line.includes('-->');
+        continue;
+      }
+      if (!line) {
+        if (titles.length) break;
+        continue;
+      }
+      if (/^(?:\*|_|<|<!|<!-)$/.test(line)) continue;
+      const leadingStrong = /^(?:\*\*(.+?)\*\*|__(.+?)__)/u.exec(line);
+      if (leadingStrong) {
+        const title = (leadingStrong[1] ?? leadingStrong[2]).trim();
+        if (title) titles.push(title);
+        // A formatted title denotes this section; its surplus prose is not a title.
+        break;
+      }
+      // Wait for a split Markdown strong opener instead of rendering markup.
+      if (/^(?:\*\*|__)/.test(line)) break;
+      const heading = /^#{1,6}\s+(.+?)\s*#*$/u.exec(line);
+      if (heading) {
+        titles.push(heading[1].trim());
+        break;
+      }
+      titles.push(line);
+    }
+    return titles.map(title => title.replace(/\x60([^\x60]+)\x60/g, '$1').trim()).filter(Boolean);
   });
 }
