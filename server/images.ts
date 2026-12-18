@@ -1,6 +1,6 @@
 import { constants } from 'node:fs';
 import { open, realpath, stat } from 'node:fs/promises';
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
+import { extname, isAbsolute, parse, relative, resolve, sep } from 'node:path';
 
 const maxBytes = 12 * 1024 * 1024;
 const png = Buffer.from('89504e470d0a1a0a', 'hex');
@@ -18,24 +18,27 @@ function inside(root: string, file: string) {
   const path = relative(root, file);
   return !isAbsolute(path) && path !== '..' && !path.startsWith(`..${sep}`);
 }
-function visibleImagePath(root: string, file: string) {
-  return inside(root, file) && !relative(root, file).split(sep).some(segment =>
-    segment.includes(':') || /^\.(?:canvas|codex|git)(?:[ .]*)$/i.test(segment));
+function visibleImagePath(file: string) {
+  // The active working directory is a resolution base, not a file-visibility
+  // boundary. Continue excluding private application and repository metadata
+  // anywhere on the local filesystem, including canonical symlink targets.
+  return isAbsolute(file) && !/^[\\/]{2}/.test(file) &&
+    !relative(parse(file).root, file).split(sep).some(segment =>
+      segment.includes(':') || /^\.(?:canvas|codex|git)(?:[ .]*)$/i.test(segment));
 }
 
-/** Read only a bounded raster image from the active chat's working directory. */
+/** Read a bounded local raster image; resolve relative paths against the chat cwd. */
 export async function workspaceImage(cwd: string, path: string, privateDataDir: string) {
   if (!path || path.length > 4096 || path.includes('\0') || /^[\\/]{2}/.test(path)) return;
   if (/^[a-z][a-z\d+.-]*:/i.test(path) && !(process.platform === 'win32' && /^[a-z]:[\\/]/i.test(path))) return;
   const identify = signatures[extname(path).toLowerCase()];
   if (!identify) return;
   try {
-    const root = await realpath(cwd);
-    const candidate = resolve(root, path);
-    if (!visibleImagePath(root, candidate) || inside(privateDataDir, candidate)) return;
+    const candidate = isAbsolute(path) ? resolve(path) : resolve(await realpath(cwd), path);
+    if (!visibleImagePath(candidate) || inside(privateDataDir, candidate)) return;
     const file = await realpath(candidate);
     const privateRoot = await realpath(privateDataDir).catch(() => privateDataDir);
-    if (!visibleImagePath(root, file) || inside(privateRoot, file)) return;
+    if (!visibleImagePath(file) || inside(privateRoot, file)) return;
     const flags = constants.O_RDONLY | (process.platform === 'win32' ? 0 : constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const handle = await open(file, flags);
     try {

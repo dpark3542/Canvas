@@ -76,3 +76,12 @@ test('shows the inner command for familiar shell launchers without changing quot
   assert.equal(shellCommandLabel('powershell.exe -File test.ps1'), 'powershell.exe -File test.ps1');
   assert.equal(shellCommandLabel(`python -c 'print("hi")'`), `python -c 'print("hi")'`);
 });
+
+test('observed work boundaries count quiet gaps without adding tool runtimes', () => {
+  const call = { startedAtMs: 15_000, completedAtMs: 16_000 };
+  assert.equal(activityDuration([call], undefined, { startedAtMs: 0, endedAtMs: 50_000 }), 50_000);
+  assert.equal(activityDuration([], 62_000, { startedAtMs: 50_000 }), 12_000);
+  assert.equal(activityDuration([{ startedAtMs: 50_100, completedAtMs: 60_000 }], undefined, { startedAtMs: 50_000, endedAtMs: 62_000 }), 12_000);
+  assert.equal(activityDuration([], undefined, { endedAtMs: 50_000 }), undefined);
+  assert.equal(activityDuration([{ startedAtMs: 50_300, completedAtMs: 50_800 }], undefined, { startedAtMs: 50_200, endedAtMs: 50_000 }), 600);
+});

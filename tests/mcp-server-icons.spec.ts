@@ -38,12 +38,12 @@ test('an MCP server icon is shared by its tools without changing native icons or
     const shell = page.locator('.tool-block > summary').filter({ hasText: 'npm test' });
     await expect(shell.locator('img')).toHaveCount(0);
     await expect(shell.locator('.tool-symbol svg')).toHaveCount(1);
-    expect(fixture.requests.filter(request => request.method === 'mcpServerStatus/list')).toHaveLength(1);
+    expect(fixture.requests.filter(request => request.method === 'mcpServerStatus/list' && !!(request.params as { serverName?: string }).serverName)).toHaveLength(1);
     expect(new Set(remoteAssets)).toEqual(new Set([src]));
 
     const response = await page.request.get(app.url + '/api/mcp-icon?session=wrong&server=openai_developer_docs');
     expect(response.status()).toBe(404);
-    expect(fixture.requests.filter(request => request.method === 'mcpServerStatus/list')).toHaveLength(1);
+    expect(fixture.requests.filter(request => request.method === 'mcpServerStatus/list' && !!(request.params as { serverName?: string }).serverName)).toHaveLength(1);
   } finally {
     await page.close();
     await app.close();
@@ -96,6 +96,84 @@ test('MCP menu sets and resets a shared icon for a listed server without editing
     await panel.getByRole('button', { name: 'Reset icon for openai_developer_docs' }).click();
     await expect(panel.locator('img')).toHaveCount(0);
     expect(fixture.requests.filter(request => request.method.startsWith('mcp') && request.method !== 'mcpServerStatus/list')).toHaveLength(0);
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('MCP inventory warms before opening and reopens without waiting for another native request', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    fixture.codex.mcpServerStatuses = [{ name: 'openai_developer_docs', tools: {} }, { name: 'project_tools', tools: {} }];
+    let requests = 0;
+    let release!: () => void;
+    const barrier = new Promise<void>(resolve => { release = resolve; });
+    await page.route('**/api/mcp-servers?*', async route => {
+      requests++;
+      await barrier;
+      await route.continue();
+    });
+    await page.goto(`${app.url}/#${app.token}`);
+    const menu = page.getByRole('button', { name: 'MCP', exact: true });
+    await expect(menu.locator('svg')).toHaveAttribute('viewBox', '0 0 180 180');
+    await expect.poll(() => requests).toBe(1);
+    const panel = page.locator('.mcp-popover');
+    await expect(panel).toBeHidden();
+    await menu.click();
+    await expect(panel.getByText('Loading…')).toBeVisible();
+    await panel.getByRole('button', { name: 'Close MCP' }).click();
+    release();
+    // The closed panel should still receive the warm inventory.
+    await expect(panel.locator('.mcp-server-row')).toHaveCount(2);
+    await menu.click();
+    await expect(panel.getByLabel('Choose icon for project_tools')).toBeVisible();
+    await expect(panel.getByText('Loading…')).toHaveCount(0);
+    expect(requests).toBe(1);
+    if (process.env.CANVAS_MCP_SCREENSHOT) await page.screenshot({ path: process.env.CANVAS_MCP_SCREENSHOT, clip: { x: 0, y: 665, width: 570, height: 235 } });
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('MCP inventory caches each chat separately and reuses its warm list when switching back', async ({ page }) => {
+  const fixture = await createFixture();
+  const a = fixture.codex.seedHistory(fixture.cwd, 1), b = fixture.codex.seedHistory(fixture.cwd, 2);
+  const request = fixture.codex.request.bind(fixture.codex);
+  const loaded: string[] = [];
+  fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+    if (method === 'mcpServerStatus/list') {
+      const { threadId } = params as { threadId: string };
+      loaded.push(threadId);
+      return { data: [{ name: threadId === a.id ? 'server_a' : 'server_b', tools: {} }], nextCursor: null } as T;
+    }
+    return request<T>(method, params);
+  };
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.agent.open({ path: a.id });
+    await page.goto(`${app.url}/#${app.token}`);
+    const menu = page.getByRole('button', { name: 'MCP', exact: true });
+    const panel = page.locator('.mcp-popover');
+    await expect(panel.getByLabel('Choose icon for server_a')).toHaveCount(1);
+    await menu.click();
+    await expect(panel.getByLabel('Choose icon for server_a')).toBeVisible();
+    await panel.getByRole('button', { name: 'Close MCP' }).click();
+    await page.locator(`[data-session-path="${b.id}"]`).click();
+    await expect(panel.getByLabel('Choose icon for server_b')).toHaveCount(1);
+    await menu.click();
+    await expect(panel.getByLabel('Choose icon for server_b')).toBeVisible();
+    await expect(panel.getByLabel('Choose icon for server_a')).toHaveCount(0);
+    await panel.getByRole('button', { name: 'Close MCP' }).click();
+    await page.locator(`[data-session-path="${a.id}"]`).click();
+    await expect(panel.getByLabel('Choose icon for server_a')).toHaveCount(1);
+    await menu.click();
+    await expect(panel.getByLabel('Choose icon for server_a')).toBeVisible();
+    expect(loaded).toEqual([a.id, b.id]);
   } finally {
     await page.close();
     await app.close();

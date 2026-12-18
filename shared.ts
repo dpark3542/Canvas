@@ -7,8 +7,8 @@ export type ToolGroupInfo = { integration?: string };
 
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
-export type TextBlock = { type: 'text'; text: string };
-export type ImageBlock = { type: 'image'; mimeType: string; data: string };
+export type TextBlock = { type: 'text'; text: string; startedAtMs?: number };
+export type ImageBlock = { type: 'image'; mimeType: string } & ({ data: string } | { attachment: string });
 export type ActivityTiming = { startedAtMs?: number; completedAtMs?: number; durationMs?: number };
 export type ThinkingSource = 'reasoning' | 'plan' | 'hookPrompt';
 export type ThinkingBlock = ActivityTiming & { type: 'thinking'; thinking: string; source?: ThinkingSource };
@@ -17,8 +17,8 @@ export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: Progress
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock | ProgressBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
 
-export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; annotations?: PromptAnnotation[]; capabilities?: CapabilityTag[]; timestamp: number; entryId?: string };
-export type Assistant = { role: 'assistant'; content: Block[]; timestamp: number; stopReason: 'pending' | 'stop' | 'aborted' | 'error' | 'toolUse'; usage?: unknown; errorMessage?: string; entryId?: string; edited?: boolean; api?: string; provider?: string; model?: string };
+export type UserMessage = { role: 'user'; content: string | DisplayBlock[]; annotations?: PromptAnnotation[]; capabilities?: CapabilityTag[]; timestamp: number; entryId?: string; workStartedAtMs?: number; workSteered?: boolean };
+export type Assistant = { role: 'assistant'; content: Block[]; timestamp: number; workEndedAtMs?: number; stopReason: 'pending' | 'stop' | 'aborted' | 'error' | 'toolUse'; usage?: unknown; errorMessage?: string; entryId?: string; edited?: boolean; api?: string; provider?: string; model?: string };
 export type NestedToolCall = { id: string; name: string; arguments?: unknown; status?: 'ok' | 'error' | 'unfinished'; durationMs?: number; error?: string; argumentsBytes?: number };
 export type ToolResult = {
   role: 'toolResult'; toolCallId: string; toolName: string; content: DisplayBlock[]; details?: unknown; isError?: boolean; durationMs?: number;
@@ -50,7 +50,7 @@ export type CanvasAgentEvent =
 
 export type AssistantMessageEvent =
   | { type: 'progress'; contentIndex: number; progress: ProgressBlock }
-  | { type: 'text_start'; contentIndex: number }
+  | { type: 'text_start'; contentIndex: number; startedAtMs?: number }
   | { type: 'thinking_start'; contentIndex: number; startedAtMs?: number; source?: ThinkingSource }
   | { type: 'text_delta'; contentIndex: number; delta: string }
   | { type: 'thinking_delta'; contentIndex: number; delta: string }
@@ -233,11 +233,11 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
       let argumentText = value.argumentText;
       switch (update.type) {
         case 'progress': content[i] = update.progress; break;
-        case 'text_start': content[i] = { type: 'text', text: '' }; break;
+        case 'text_start': content[i] = { type: 'text', text: '', ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
         case 'thinking_start': content[i] = { type: 'thinking', thinking: '', ...(update.source ? { source: update.source } : {}), ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
-        case 'text_delta': content[i] = { type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;
+        case 'text_delta': content[i] = { ...(block?.type === 'text' ? block : {}), type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;
         case 'thinking_delta': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: (block?.type === 'thinking' ? block.thinking : '') + update.delta }; break;
-        case 'text_end': content[i] = { type: 'text', text: update.content }; break;
+        case 'text_end': content[i] = { ...(block?.type === 'text' ? block : {}), type: 'text', text: update.content }; break;
         case 'thinking_replace':
         case 'thinking_end': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: update.content, ...(update.type === 'thinking_end' && update.completedAtMs !== undefined ? { completedAtMs: update.completedAtMs } : {}) }; break;
         case 'toolcall_start':

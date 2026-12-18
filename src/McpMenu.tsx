@@ -1,20 +1,57 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Icon } from './Icon.tsx';
 import { McpIconImage } from './McpServerIcon.tsx';
 
 export type McpServerRow = { name: string; src: string | null };
+type Inventory = { servers: McpServerRow[]; fetchedAt: number };
+// The menu remounts on chat switches. Keep a small in-memory cache keyed by
+// the chat, not a cross-chat fallback that could show the wrong servers.
+const inventories = new Map<string | undefined, Inventory>();
+function rememberInventory(sessionId: string | undefined, servers: McpServerRow[]) {
+  const value = { servers, fetchedAt: Date.now() };
+  inventories.delete(sessionId);
+  inventories.set(sessionId, value);
+  if (inventories.size > 16) inventories.delete(inventories.keys().next().value);
+  return value;
+}
 
-export function McpMenu({ overrides, load, save }: {
+export function McpMenu({ sessionId, overrides, load, save }: {
+  sessionId?: string;
   overrides?: Record<string, string>;
-  load: () => Promise<{ servers: McpServerRow[] }>;
+  load: (sessionId: string | undefined, signal?: AbortSignal) => Promise<{ servers: McpServerRow[] }>;
   save: (server: string, src: string | null) => Promise<void>;
 }) {
   const menu = useRef<HTMLDetailsElement>(null);
-  const generation = useRef(0);
-  const [servers, setServers] = useState<McpServerRow[]>();
+  const inFlight = useRef<AbortController | undefined>(undefined);
+  const fetchedAt = useRef(inventories.get(sessionId)?.fetchedAt ?? 0);
+  const [servers, setServers] = useState<McpServerRow[] | undefined>(() => inventories.get(sessionId)?.servers);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  useEffect(() => () => { ++generation.current; }, []);
+  // Inventory is read-only, scoped to this mounted session, and often waits
+  // for native MCP startup. Warm it without blocking the chat or the popover.
+  // Reopening presents the last successful inventory immediately.
+  const refresh = useCallback(() => {
+    if (inFlight.current || (fetchedAt.current && Date.now() - fetchedAt.current < 60_000)) return;
+    const controller = new AbortController();
+    inFlight.current = controller;
+    setError('');
+    void load(sessionId, controller.signal).then(({ servers }) => {
+      if (controller.signal.aborted) return;
+      fetchedAt.current = rememberInventory(sessionId, servers).fetchedAt;
+      setServers(servers);
+    }, failure => {
+      if (!controller.signal.aborted && menu.current?.open)
+        setError(failure instanceof Error ? failure.message : 'Couldn’t load MCP servers.');
+    }).finally(() => { if (inFlight.current === controller) inFlight.current = undefined; });
+  }, [load, sessionId]);
+  useEffect(() => {
+    const timer = setTimeout(refresh, 150);
+    return () => {
+      clearTimeout(timer);
+      inFlight.current?.abort();
+      inFlight.current = undefined;
+    };
+  }, [refresh]);
 
   function close() {
     if (!menu.current) return;
@@ -42,19 +79,14 @@ export function McpMenu({ overrides, load, save }: {
     if (event.key === 'Escape' && menu.current?.open) { event.preventDefault(); event.stopPropagation(); close(); }
   }} onToggle={event => {
     const details = event.currentTarget;
-    const id = ++generation.current;
     if (!details.open) return;
     const trigger = details.querySelector('summary')!.getBoundingClientRect();
     const panel = details.querySelector<HTMLElement>('.hooks-popover')!;
     panel.style.left = `${Math.max(8, Math.min(trigger.left, innerWidth - panel.offsetWidth - 8))}px`;
     panel.style.bottom = `${innerHeight - trigger.top + 5}px`;
-    setError('');
-    setServers(undefined);
-    void load().then(({ servers }) => { if (id === generation.current) setServers(servers); }, failure => {
-      if (id === generation.current) setError(failure instanceof Error ? failure.message : 'Couldn’t load MCP servers.');
-    });
+    refresh();
   }}>
-    <summary role="button" aria-label="MCP" title="MCP"><Icon name="tool" /></summary>
+    <summary role="button" aria-label="MCP" title="MCP"><Icon name="mcp" /></summary>
     <div className="hooks-popover mcp-popover" aria-label="MCP servers">
       <header><strong>MCP</strong><button type="button" aria-label="Close MCP" onClick={close}>×</button></header>
       <div className="hooks-rows">

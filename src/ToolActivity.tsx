@@ -18,7 +18,7 @@ export function ToolOutput({ content, mcp }: { content: unknown; mcp?: boolean }
         ? <ToolCode className="tool-output" key={index} source={json ?? block.text} language="json" />
         : <pre className="tool-output" key={index}>{block.text}</pre>;
     }
-    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <span key={index} className="embedded-image-block"><img className="message-image" src={`data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" loading="lazy" decoding="async" /></span>;
+    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <span key={index} className="embedded-image-block"><img className="message-image" src={typeof block.attachment === 'string' ? '/api/chat-attachment?name=' + encodeURIComponent(block.attachment) : `data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" loading="lazy" decoding="async" /></span>;
     return mcp ? <ToolCode className="tool-output" key={index} source={JSON.stringify(block, null, 2)} language="json" /> : null;
   });
 }

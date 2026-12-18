@@ -330,7 +330,7 @@ export class FakeCodex implements CodexRpc {
         if (inputText(Array.isArray(params.input) ? params.input : []) === 'fixture-reject-edit') throw new Error('Fixture rejected the replacement.');
         const input = Array.isArray(params.input) ? copy(params.input) : [];
         const prompt = inputText(input);
-        const backdate = /^long-progress-(checklist|already-planned|ending)$/.test(prompt) ? 100_000 : prompt === 'no-tool-held' ? 65_000 : 0;
+        const backdate = /^long-progress-(checklist|already-planned|ending)$/.test(prompt) ? 100_000 : prompt === 'no-tool-held' ? 65_000 : prompt === 'activity-clock-split' ? 50_000 : 0;
         const turn: Turn = { id: this.id('turn'), items: [], status: 'inProgress', startedAt: (this.now() - backdate) / 1000, model: thread.model, reasoningEffort: thread.reasoningEffort };
         thread.turns.push(turn); thread.status = { type: 'active' }; thread.updatedAt = this.now();
         const clientId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client');
@@ -413,7 +413,7 @@ export class FakeCodex implements CodexRpc {
     if (prompt === 'activity-clock-split') {
       const now = this.now();
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**First work segment.**'], content: [], startedAtMs: now - 50_000, completedAtMs: now - 42_000 });
-      this.emitAgent(thread, turn, 'An update between work segments.');
+      this.emitAgent(thread, turn, 'An update between work segments.', now - 42_000);
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Second work segment.**'], content: [], startedAtMs: now - 2_000, completedAtMs: now - 500 });
       this.held.set(thread.id, { thread, turn });
       if (this.releaseRequested.delete(thread.id)) this.release();
@@ -569,13 +569,13 @@ export class FakeCodex implements CodexRpc {
     this.emitAgent(thread, turn, answer);
     this.finish(thread, turn, 'completed');
   }
-  private emitAgent(thread: Thread, turn: Turn, answer: string) {
+  private emitAgent(thread: Thread, turn: Turn, answer: string, at?: number) {
     if (turn.status !== 'inProgress') return;
-    const item: Item = { type: 'agentMessage', id: this.id('message'), text: '' };
-    turn.items.push(item); const now = this.now();
+    const item: Item = { type: 'agentMessage', id: this.id('message'), text: '', ...(at !== undefined ? { startedAtMs: at } : {}) };
+    turn.items.push(item); const now = at ?? this.now();
     this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: now, item: copy(item) });
     this.emit('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: item.id, delta: answer.slice(0, Math.max(1, Math.ceil(answer.length / 2))) });
-    item.text = answer; item.completedAtMs = this.now();
+    item.text = answer; item.completedAtMs = at ?? this.now();
     this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
   }
   private finish(thread: Thread, turn: Turn, status: 'completed' | 'interrupted' | 'failed', omitCompletion = false, omitIdle = false) {
@@ -592,6 +592,14 @@ export class FakeCodex implements CodexRpc {
   startOutsideCanvas(threadId: string, message: string) {
     const thread = this.requireThread({ threadId });
     this.startQueued(thread, { id: this.id('queued'), input: [{ type: 'text', text: message }], clientUserMessageId: this.id('external') });
+  }
+  reportInterruptionEvidence() {
+    for (const { thread, turn } of this.held.values()) {
+      this.emit('hook/completed', { threadId: thread.id, turnId: 'unrelated-turn', run: { eventName: 'stop', status: 'blocked' } });
+      this.emit('hook/completed', { threadId: thread.id, turnId: turn.id, run: { eventName: 'preToolUse', status: 'blocked', entries: ['secret hook output'] } });
+      this.emit('item/autoApprovalReview/completed', { threadId: thread.id, turnId: turn.id, review: { status: 'aborted', rationale: 'secret rationale' } });
+      this.finish(thread, turn, 'interrupted');
+    }
   }
   retryNativeTurn(message = 'Reconnecting... 2/5') {
     for (const { thread, turn } of this.held.values()) this.emit('error', {

@@ -39,7 +39,7 @@ export async function api<T>(path: string, input?: unknown, signal?: AbortSignal
     return value;
   } finally { if (writes) pendingWrites--; }
 }
-const loadMcpServers = () => api<{ servers: { name: string; src: string | null }[] }>('/api/mcp-servers');
+const loadMcpServers = (sessionId: string | undefined, signal?: AbortSignal) => api<{ servers: { name: string; src: string | null }[] }>('/api/mcp-servers?' + new URLSearchParams({ session: sessionId ?? '' }), undefined, signal);
 const loadHooks = () => api<HooksView>('/api/hooks');
 const changeHook = (action: HookAction, hook: CanvasHook, sessionId: string | null) =>
   api<HooksView>('/api/hooks', { action, sessionId, key: hook.key, hash: hook.currentHash });

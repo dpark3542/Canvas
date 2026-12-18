@@ -51,11 +51,17 @@ test('unexpected permission requests fail closed and are not forwarded as notice
   const events: unknown[] = [];
   rpc.onNotice(value => events.push(value));
   rpc.onNotification(value => events.push(value));
+  const diagnostics: unknown[] = [];
+  rpc.onDiagnostic(value => diagnostics.push(value));
   for (const method of ['item/commandExecution/requestApproval', 'item/fileChange/requestApproval', 'item/permissions/requestApproval', 'execCommandApproval', 'item/tool/requestUserInput']) {
     const reply = await rpc.request('test/callback', { method, data: { availableDecisions: ['accept'], request: 'not forwarded' } });
     assert.deepEqual(reply, { id: 'server-callback', error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
   }
+  await rpc.request('test/callback', { method: 'item/permissions/requestApproval', data: { threadId: 'thread', turnId: 'turn', request: 'secret' } });
   assert.deepEqual(events, []);
+  assert.deepEqual(diagnostics, [{ method: 'canvas/unsupportedClientRequest', params: {
+    threadId: 'thread', turnId: 'turn', requestMethod: 'item/permissions/requestApproval',
+  } }]);
 });
 
 test('only the exact Canvas notification registration receives a tool result', async t => {

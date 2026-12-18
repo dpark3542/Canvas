@@ -1,6 +1,5 @@
-import { progressChecklistRows } from '../progress.ts';
 import { workspaceFileLink } from './workspaceFileLink';
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Streamdown, defaultRehypePlugins, type Components } from 'streamdown';
 import type { Root, RootContent } from 'hast';
 import { code } from '@streamdown/code';
@@ -15,7 +14,7 @@ import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
 import { Annotations } from './Annotations.tsx';
 import { AnnotationMath } from './AnnotationMath.tsx';
 import type { Annotation } from './annotations.ts';
-import { assistantStatus, conversationTurns, messageKey, planStepForActivity, rendersToolResult, workState, type ActivityGroup, type ActivityStep, type AssistantEntry, type ConversationWork, type WorkState } from './turns.ts';
+import { assistantStatus, conversationTurns, messageKey, checklistActivityRows, rendersToolResult, workState, type ActivityGroup, type ActivityStep, type AssistantEntry, type ConversationWork, type WorkState } from './turns.ts';
 import { Icon } from './Icon.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 import { McpIconScope, McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
@@ -148,11 +147,11 @@ function remoteMedia(src?: string) {
   return url?.protocol === 'https:' ? url : undefined;
 }
 function EmbeddedImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
-  const [failed, setFailed] = useState(false);
+  const [failedSrc, setFailedSrc] = useState<string>();
   return <span className="embedded-image-block" data-image-label={alt || title}>
-    {failed
-      ? <span className="image-unavailable" title={remoteMedia(src) ? 'Image could not be loaded' : 'Image not available in this workspace'}>{alt || 'Image unavailable'}</span>
-      : <img className="embedded-image" src={src} alt={alt} title={title} referrerPolicy="no-referrer" decoding="async" loading="lazy" onError={() => setFailed(true)} />}
+    {failedSrc === src
+      ? <span className="image-unavailable" title="Image could not be loaded">{alt || 'Image unavailable'}</span>
+      : <img className="embedded-image" src={src} alt={alt} title={title} referrerPolicy="no-referrer" decoding="async" loading="lazy" onError={() => setFailedSrc(src)} />}
   </span>;
 }
 function imagePath(src: string | undefined) {
@@ -443,12 +442,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
     const block = activityBlock(step, messages);
     return block?.type === 'toolCall' ? tools[block.id] : block?.type === 'thinking' || block?.type === 'progress' ? block : undefined;
   });
-  // A waiting first group uses the server's turn clock. Later groups use
-  // their own item times; never invent a start time when mounting the UI.
-  const start = state.kind === 'working' ? state.startedAtMs : undefined;
-  const itemElapsed = activityDuration(timings, live ? now : undefined);
-  const turnElapsed = start !== undefined ? Math.max(0, now - start) : undefined;
-  const duration = toolDuration(itemElapsed === undefined ? turnElapsed : turnElapsed === undefined ? itemElapsed : Math.max(itemElapsed, turnElapsed));
+  const duration = toolDuration(activityDuration(timings, live ? now : undefined, group));
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
   const activityRows = (rows: ActivityStep[]) => groupActivity(rows, messages, tools).map(cluster => {
@@ -463,19 +457,10 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
       </Disclosure>;
   });
   const intervals = group.stepIntervals ?? [];
-  const orderedChecklist = progressChecklistRows(checklist ?? [], group.completionBatches ?? []);
-  const ownerRows = new Map(orderedChecklist.flatMap(item => item.names.map(name => [name, item.index] as const)));
-  const attributed = new Map<number, ActivityStep[]>();
-  const unassigned: ActivityStep[] = [];
-  if (checklist?.length) for (const step of steps) {
-    const owner = planStepForActivity(step, group, messages, tools);
-    const index = owner === undefined ? undefined : ownerRows.get(owner);
-    if (index === undefined) { unassigned.push(step); continue; }
-    const bucket = attributed.get(index);
-    if (bucket) bucket.push(step); else attributed.set(index, [step]);
-  }
-  const activeIndex = live && checklist?.filter(item => item.status === 'inProgress').length === 1
-    ? checklist.findIndex(item => item.status === 'inProgress') : -1;
+  const orderedChecklist = checklistActivityRows(group, steps, messages, tools);
+  const activeRows = orderedChecklist.filter(item => item.status === 'inProgress');
+  const previewRow = live && activeRows.length === 1 ? activeRows[0] :
+    orderedChecklist.find(item => item.activity.some(step => step.key === latest?.key));
   const rootTools = new Set(steps.flatMap(step => {
     const block = activityBlock(step, messages);
     return block?.type === 'toolCall' ? [block.id] : [];
@@ -484,9 +469,9 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const workMotion = useLiveWorkMotion(live, [...rootTools, ...nestedTools].sort(), disclosed);
   const preview = !note && latest && !disclosed ? <LiveActivityPreview step={latest} messages={messages} tools={tools} /> : undefined;
   const checklistView = (live || disclosed) && <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
-    {orderedChecklist.map(({ names, status, index, batch }) => {
+    {orderedChecklist.map(item => {
+      const { names, status, index, batch, activity: rows, shared } = item;
       const active = status === 'inProgress' && live;
-      const rows = attributed.get(index) ?? [];
       const step = names[0];
       const grouped = names.length > 1;
       const elapsed = grouped ? (batch?.startedAtMs === undefined ? [] : [Math.max(0, batch.completedAtMs - batch.startedAtMs)]) :
@@ -496,9 +481,9 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
           return end === undefined ? [] : [Math.max(0, end - interval.startedAtMs)];
         });
       const duration = elapsed.length ? toolDuration(elapsed.reduce((sum, value) => sum + value, 0)) || '0s' : '';
-      const nestedPreview = index === activeIndex ? preview : undefined;
+      const nestedPreview = item === previewRow ? preview : undefined;
       return <li key={index} data-step-status={status}>
-        <div className="activity-row progress-step-row">
+        <div className="activity-row progress-step-row" title={shared ? 'Shared activity; individual step attribution unavailable' : undefined}>
           <StatusBadge state={status === 'completed' ? 'read' : active ? 'working' : 'open'} />
           <span><span className="sr-only">{status === 'completed' ? 'Completed: ' : active ? 'In progress: ' : 'Not completed: '}</span>{names.join('; ')}</span>
           {duration && <span className="progress-step-duration" aria-label={`${grouped ? 'Observed batch window' : 'Time on step'}: ${duration}`}>{duration}</span>}
@@ -514,8 +499,6 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
     </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
     {checklist?.length ? <>
       {(live || disclosed) && checklistView}
-      {!disclosed && activeIndex < 0 && preview}
-      {disclosed && !!unassigned.length && <ActivityStack className="work-log-details" role="group" aria-label="Unassigned activity">{activityRows(unassigned)}</ActivityStack>}
       {note && <div className="activity-row live-work-preview" role="status">{note}</div>}
     </> : <>
       {note && !disclosed && <div className="activity-row live-work-preview" role="status">{note}</div>}
@@ -890,7 +873,10 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         if (message.role === 'compactionSummary' && visible[index - 1]?.role === 'compactionSummary') return null;
         const turn = plan.byMessage.get(index)!;
         const isCurrent = turn === current;
-        return <MessageView key={messageKey(message, offset + index)} sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} />;
+        const preceding = plan.beforeUser.get(index);
+        return <Fragment key={messageKey(message, offset + index)}>
+          {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
+          <MessageView sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}

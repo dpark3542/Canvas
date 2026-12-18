@@ -27,7 +27,7 @@ type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' }
 type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
 export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, shutdownDeadline, saveShutdownHook, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
-  loadMcpServers: () => Promise<{ servers: McpServerRow[] }>; saveMcpIcon: (server: string, src: string | null) => Promise<void>;
+  loadMcpServers: (sessionId: string | undefined, signal?: AbortSignal) => Promise<{ servers: McpServerRow[] }>; saveMcpIcon: (server: string, src: string | null) => Promise<void>;
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
   metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownDeadline?: number; saveShutdownHook?: (path: string) => Promise<void>; sessionDiscovery: SessionDiscoveryStatus; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
   onNew: (folderId: string) => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
@@ -363,7 +363,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
           </div>
         </details>
         <HooksMenu autoShutdownEnabled={autoShutdownEnabled && !!(saveShutdownHook || shutdownHook)} shutdownHook={shutdownHook} saveShutdownHook={saveShutdownHook} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
-        <McpMenu key={sessionId} overrides={metadata.mcpIconOverrides} load={loadMcpServers} save={saveMcpIcon} />
+        <McpMenu key={sessionId} sessionId={sessionId} overrides={metadata.mcpIconOverrides} load={loadMcpServers} save={saveMcpIcon} />
         {autoShutdownEnabled && shutdownDeadline !== undefined && <ShutdownCountdown key={shutdownDeadline} deadline={shutdownDeadline} />}
         </div>
       </div>

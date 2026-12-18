@@ -2,8 +2,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { promptImages, promptInput, splitAnnotatedPrompt } from '../server/input.ts';
 import { locateQuote } from '../src/annotations.ts';
-import { conversationTurns, messageKey, workState } from '../src/turns.ts';
-import { annotatedPrompt, annotationHeader, type Assistant, type Message } from '../shared.ts';
+import { checklistActivityRows, conversationTurns, messageKey, workState } from '../src/turns.ts';
+import { annotatedPrompt, annotationHeader, type Assistant, type Message, type Transcript } from '../shared.ts';
 import { testPng as png } from './image.ts';
 const assistant: Assistant = { role: 'assistant', content: [], timestamp: 2, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
 
@@ -165,4 +165,51 @@ test('activity rendering rules hold across message boundaries and runtime states
       assert.equal(working, busy ? 1 : 0, 'The rendered model has exactly one Working row iff busy.');
     }
   }
+});
+
+test('the checklist is a total partition: early, untimed and late calls are nested exactly once', () => {
+  const activity = [10, 110, 160, undefined, 300].map((time, i) => ({
+    key: String(i), message: 0, block: i, time,
+  }));
+  const messages: Message[] = [{ ...assistant, content: activity.map(step => ({
+    type: 'toolCall' as const, id: step.key, name: 'bash', arguments: {},
+  })) }];
+  const tools: Transcript['tools'] = Object.fromEntries(activity.map(step => [step.key, {
+    toolName: 'bash', args: {}, running: false, startedAtMs: step.time,
+  }]));
+  const done = [{ step: 'A', status: 'completed' as const }, { step: 'B', status: 'completed' as const }];
+  const group = { id: 'test', steps: activity, checklist: done,
+    completionBatches: [{ steps: ['A'], startedAtMs: 100, completedAtMs: 125 }, { steps: ['B'], startedAtMs: 125, completedAtMs: 200 }] };
+  const known = checklistActivityRows(group, activity.slice(0, 3), messages, tools);
+  assert.deepEqual(known.map(row => row.activity.map(step => step.key)), [['0', '1'], ['2']]);
+  const ambiguous = checklistActivityRows(group, activity, messages, tools);
+  assert.deepEqual(ambiguous.map(row => row.names), [['A', 'B']]);
+  assert.deepEqual(ambiguous[0].activity.map(step => step.key), ['0', '1', '2', '3', '4']);
+  assert.equal(ambiguous[0].shared, true);
+  assert.equal(ambiguous[0].batch, undefined, 'Never fabricate a duration for a merged batch.');
+  for (const status of ['pending', 'inProgress', 'completed'] as const) {
+    const rows = checklistActivityRows({ ...group, completionBatches: [], checklist: [
+      { step: 'Duplicate', status }, { step: 'Duplicate', status }, { step: 'Future', status: 'pending' },
+    ] }, activity, messages, tools);
+    assert.equal(rows.flatMap(row => row.activity).length, activity.length);
+    assert.equal(new Set(rows.flatMap(row => row.activity.map(step => step.key))).size, activity.length);
+    assert.equal(rows.flatMap(row => row.names).length, 3, 'Every plan label remains visible.');
+    assert.equal(rows.find(row => row.activity.length)?.status, status);
+  }
+});
+
+test('a steer after tool-free work closes the waiting slot at acceptance', () => {
+  const user: Message = { role: 'user', content: 'first', timestamp: 1_000, workStartedAtMs: 1_000 };
+  const steer: Message = { role: 'user', content: 'steer', timestamp: 49_000, workStartedAtMs: 51_000, workSteered: true };
+  const progress = { busy: true, activity: 'Working', runStartedAt: 1_000 };
+  const before = conversationTurns([user], 0, progress, new Map());
+  const after = conversationTurns([user, steer], 0, progress, before.membership);
+  assert.equal(before.work.kind, 'footer');
+  assert.equal(after.work.kind, 'footer');
+  if (before.work.kind === 'footer' && after.work.kind === 'footer') {
+    assert.deepEqual(after.beforeUser.get(1), { ...before.work.group, endedAtMs: 51_000 });
+    assert.equal(after.work.group.startedAtMs, 51_000);
+  }
+  const incompleteHistory = conversationTurns([user, { ...steer, workStartedAtMs: undefined }], 0, progress, new Map());
+  assert.equal(incompleteHistory.work.kind === 'footer' ? incompleteHistory.work.group.startedAtMs : 'wrong-kind', undefined);
 });

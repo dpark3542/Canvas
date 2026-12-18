@@ -12,6 +12,7 @@ import { boundedCodexRequest, CodexAppServer, type CodexRpc } from './codex.ts';
 import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts, workingDirectory } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
 import { workspaceImage } from './images.ts';
+import { openCanvasAttachment } from './attachments.ts';
 import { openWorkspaceVideo, videoRange } from './videos.ts';
 import { customMcpIcon, mcpServerRows, mcpToolTitles, selectMcpServerIcon, validMcpServerName } from './mcp-icons.ts';
 import { pipeline } from 'node:stream/promises';
@@ -260,6 +261,15 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             ...(supervisor?.shutdownHookConfig ? { shutdownHookEditable: true } : {}),
           });
         }
+        if (path === '/api/chat-attachment' && req.method === 'GET') {
+          const file = await openCanvasAttachment(resolve(dataDir, 'attachments'), url.searchParams.get('name') ?? '');
+          if (!file) return json(res, 404, { error: 'Image not available.' });
+          try {
+            res.writeHead(200, { 'Content-Type': file.contentType, 'Content-Length': file.size, 'Cross-Origin-Resource-Policy': 'same-origin' });
+            await pipeline(file.handle.createReadStream(), res).catch(() => {});
+            return;
+          } finally { await file.handle.close().catch(() => {}); }
+        }
         if (path === '/api/chat-image' && req.method === 'GET') {
           const session = agent.view.state?.sessionId;
           if (!session || url.searchParams.get('session') !== session) return json(res, 404, { error: 'Image not available.' });
@@ -299,25 +309,33 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           } finally { await video.handle.close().catch(() => {}); }
         }
         if (path === '/api/mcp-servers' && req.method === 'GET') {
-          const session = agent.view.state?.sessionFile;
-          const threadId = agent.activeNativeThreadId(session);
-          const names = new Set<string>();
-          const inventories: unknown[] = [];
-          let cursor: string | undefined;
-          const seen = new Set<string>();
-          do {
-            const inventory = await boundedCodexRequest<{ nextCursor?: string | null; data: unknown[] }>(codex, 'mcpServerStatus/list',
-              { ...(threadId ? { threadId } : {}), cursor, limit: 100, detail: 'toolsAndAuthOnly' }, 4000).catch(() => null);
-            if (!inventory || !Array.isArray(inventory.data)) return json(res, 503, { error: 'Couldn’t load MCP servers.' });
-            inventories.push(...inventory.data);
-            for (const name of mcpServerRows(inventory)) names.add(name);
-            cursor = typeof inventory.nextCursor === 'string' ? inventory.nextCursor : undefined;
-            if (cursor && (seen.has(cursor) || seen.size >= 20)) return json(res, 503, { error: 'Couldn’t load the complete MCP server list.' });
-            if (cursor) seen.add(cursor);
-          } while (cursor);
-          if (session !== agent.view.state?.sessionFile) return json(res, 409, { error: 'The active session changed. Reopen MCP to retry.' });
-          return json(res, 200, { servers: [...names].sort((a, b) => a.localeCompare(b)).map(name =>
-            ({ name, src: selectMcpServerIcon({ data: inventories }, name) })) });
+          const controller = new AbortController();
+          const close = () => controller.abort();
+          res.once('close', close);
+          try {
+            const session = agent.view.state?.sessionFile;
+            if (url.searchParams.has('session') && url.searchParams.get('session') !== (session ?? ''))
+              return json(res, 409, { error: 'The active session changed. Reopen MCP to retry.' });
+            const threadId = agent.activeNativeThreadId(session);
+            const names = new Set<string>();
+            const inventories: unknown[] = [];
+            let cursor: string | undefined;
+            const seen = new Set<string>();
+            do {
+              const inventory = await boundedCodexRequest<{ nextCursor?: string | null; data: unknown[] }>(codex, 'mcpServerStatus/list',
+                { ...(threadId ? { threadId } : {}), cursor, limit: 100, detail: 'toolsAndAuthOnly' }, 4000, controller.signal).catch(() => null);
+              if (controller.signal.aborted) return;
+              if (!inventory || !Array.isArray(inventory.data)) return json(res, 503, { error: 'Couldn’t load MCP servers.' });
+              inventories.push(...inventory.data);
+              for (const name of mcpServerRows(inventory)) names.add(name);
+              cursor = typeof inventory.nextCursor === 'string' ? inventory.nextCursor : undefined;
+              if (cursor && (seen.has(cursor) || seen.size >= 20)) return json(res, 503, { error: 'Couldn’t load the complete MCP server list.' });
+              if (cursor) seen.add(cursor);
+            } while (cursor);
+            if (session !== agent.view.state?.sessionFile || threadId !== agent.activeNativeThreadId(session)) return json(res, 409, { error: 'The active session changed. Reopen MCP to retry.' });
+            return json(res, 200, { servers: [...names].sort((a, b) => a.localeCompare(b)).map(name =>
+              ({ name, src: selectMcpServerIcon({ data: inventories }, name) })) });
+          } finally { res.off('close', close); }
         }
         if (path === '/api/mcp-icon' && req.method === 'GET') {
           const session = url.searchParams.get('session') ?? undefined;

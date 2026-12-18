@@ -167,3 +167,28 @@ test('sending again immediately after a missed native interruption starts a fres
   assert(lastResume >= 0 && lastResume < lastStart);
   assert(app.agent.snapshot().transcript.messages.some(message => message.role === 'assistant' && message.content.some(block => block.type === 'text' && block.text.includes('Fixture reply: retry via Canvas'))));
 });
+
+test('native interruption prints only correlated hook and review diagnostics and does not interrupt or replay', { timeout: 12_000 }, async t => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const state = (await app.agent.open({ cwd: fixture.cwd })).state!;
+  await app.agent.command(state.sessionId, { type: 'prompt', message: 'no-tool-held' });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  const lines: string[] = [];
+  const mock = t.mock.method(console, 'info', (...args: unknown[]) => { lines.push(args.join(' ')); });
+  fixture.codex.reportInterruptionEvidence();
+  const deadline = Date.now() + 4000;
+  while (app.agent.view.transcript.busy) {
+    assert(Date.now() < deadline, 'Native interruption did not settle');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  mock.mock.restore();
+  const diagnostics = lines.join('\n');
+  assert.match(diagnostics, /no recorded Canvas interrupt request/);
+  assert.match(diagnostics, /preToolUse hook blocked ×1/);
+  assert.match(diagnostics, /Auto Review aborted ×1/);
+  assert.doesNotMatch(diagnostics, /secret hook output|secret rationale|stop hook blocked/);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/start').length, 1);
+});

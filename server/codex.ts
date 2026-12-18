@@ -13,6 +13,7 @@ export interface CodexRpc {
   request<T = unknown>(method: string, params?: unknown, signal?: AbortSignal): Promise<T>;
   notify(method: string, params?: unknown): void;
   onNotification(listener: CodexNotificationListener): () => void;
+  onDiagnostic?(listener: CodexNotificationListener): () => void;
   onNotice(listener: CodexNoticeListener): () => void;
   onDisconnect(listener: CodexDisconnectListener): () => void;
   onExitTool?(handler: CodexExitToolHandler): () => void;
@@ -81,6 +82,7 @@ export class CodexAppServer implements CodexRpc {
   private startPromise?: Promise<void>;
   private readonly pending = new Map<number, Pending>();
   private readonly notifications = new Set<CodexNotificationListener>();
+  private readonly diagnostics = new Set<CodexNotificationListener>();
   private readonly notices = new Set<CodexNoticeListener>();
   private readonly disconnects = new Set<CodexDisconnectListener>();
   private exitToolHandler?: CodexExitToolHandler;
@@ -101,6 +103,11 @@ export class CodexAppServer implements CodexRpc {
     this.notifications.add(listener);
     return () => this.notifications.delete(listener);
   }
+  onDiagnostic(listener: CodexNotificationListener) {
+    this.diagnostics.add(listener);
+    return () => this.diagnostics.delete(listener);
+  }
+
   onNotice(listener: CodexNoticeListener) {
     this.notices.add(listener);
     return () => this.notices.delete(listener);
@@ -279,6 +286,14 @@ export class CodexAppServer implements CodexRpc {
         this.unsupportedRequests.add(message.method);
         console.info(`Canvas rejected unsupported Codex client request: ${message.method}.`);
       }
+      // Diagnostic metadata only: no callback arguments or browser approval.
+      if (typeof params?.threadId === 'string' && typeof params.turnId === 'string') {
+        for (const listener of this.diagnostics) {
+          try { listener({ method: 'canvas/unsupportedClientRequest', params: {
+            threadId: params.threadId, turnId: params.turnId, requestMethod: message.method,
+          } }); } catch { /* Optional terminal diagnostics never affect the callback response. */ }
+        }
+      }
       this.send({ id: message.id, error: { code: -32601, message: 'Canvas does not handle Codex client requests.' } });
       return;
     }
@@ -291,14 +306,14 @@ export class CodexAppServer implements CodexRpc {
       else pending.resolve(message.result);
       return;
     }
-    if (message.method) {
-      const notification: CodexNotification = { method: message.method, params: message.params ?? {} };
-      for (const listener of this.notifications) {
-        // UI projection bugs must not crash the host and close native stdin,
-        // which would interrupt every live conversation.
-        try { listener(notification); }
-        catch { console.warn(`Canvas failed to project Codex notification ${notification.method}.`); }
-      }
+    if (message.method) this.emitNotification({ method: message.method, params: message.params ?? {} });
+  }
+
+  private emitNotification(notification: CodexNotification) {
+    for (const listener of this.notifications) {
+      // UI projection bugs must not crash the host and close native stdin.
+      try { listener(notification); }
+      catch { console.warn(`Canvas failed to project Codex notification ${notification.method}.`); }
     }
   }
 

@@ -1,7 +1,7 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { observeProgressCompletions, observeProgressStep, parseProgress, progressDelayMs, progressInstruction, type ProgressObservation, type ProgressStepInterval } from '../progress.ts';
 import { randomUUID } from 'node:crypto';
-import { extname, relative, resolve, sep } from 'node:path';
+import { basename, extname, relative, resolve, sep } from 'node:path';
 import {
   annotatedPrompt, browserPreviewLimit, emptyTranscript, messageText, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type ContextItem, type DisplayBlock, type HistoryPage, type ImageBlock, type SessionItem, type Message,
@@ -14,11 +14,14 @@ import { ExitNotifications, exitCallbackId, exitCallbackInput, exitSessionId, ex
 import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
 import { expandPath, Sessions, validatePreferences, workingDirectory } from './sessions.ts';
-import { boundedCodexRequest, type CodexNotification, type CodexRpc } from './codex.ts';
+import { boundedCodexRequest, CodexAppServer, type CodexNotification, type CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
 import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
 import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
 import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
+import { attachmentType, openCanvasAttachment } from './attachments.ts';
+import { TurnDiagnostics, interruptionSummary, nativeErrorCategory } from './interrupt-diagnostics.ts';
+import { nativeInterruptLogSummary } from './interrupt-log-client.ts';
 
 // Codex 0.172+ does not register update_plan by default. Opt in for Canvas
 // conversations, not the user's other clients or Canvas background workers.
@@ -205,6 +208,7 @@ export class Agent {
   private readonly lifecycleChecks = new WeakSet<Run>();
   private nativeActivityRevision = 0;
   private transportEpoch = 0;
+  private readonly turnDiagnostics = new TurnDiagnostics();
   private readonly lifecycleTimer: ReturnType<typeof setInterval>;
   private readonly exitChecks = new WeakSet<Run>();
   private readonly exitCheckAgain = new WeakSet<Run>();
@@ -221,6 +225,7 @@ export class Agent {
   private preloadDisabled = false;
   private stopped = false;
   private readonly unsubscribeNotification: () => void;
+  private readonly unsubscribeDiagnostic?: () => void;
   private readonly unsubscribeNotice: () => void;
   private readonly unsubscribeDisconnect: () => void;
   private models?: Model[];
@@ -237,6 +242,11 @@ export class Agent {
     this.view = this.blank(sessions.cwd);
     this.usage = new CodexUsageService(codex, lines => this.publish('usage', lines ?? null), sessions.cwd);
     this.unsubscribeNotification = codex.onNotification(notification => this.notification(notification));
+    this.unsubscribeDiagnostic = codex.onDiagnostic?.(notification => {
+      const threadId = text(notification.params.threadId);
+      if (threadId && (this.runs.has(threadId) || this.openingNative?.id === threadId))
+        this.turnDiagnostics.observe(notification, this.transportEpoch);
+    });
     this.unsubscribeNotice = codex.onNotice(message => this.error(message));
     this.unsubscribeDisconnect = codex.onDisconnect(error => this.disconnected(error));
     this.stopPreloadWatch = sessions.watch(() => this.queuePreloads());
@@ -796,7 +806,7 @@ export class Agent {
     const status = record(run.thread.status)?.type;
     const latestTurn = turns.at(-1);
     const active = latestTurn && !isInactiveThreadStatus(status) && isActiveStatus(latestTurn.status) ? latestTurn : undefined;
-    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); run.lastNativeActivityAt = Date.now(); this.trackProgressTurn(run, active); }
+    if (active) { run.activeTurnId = active.id; run.activeTurns.add(active.id); run.lastNativeActivityAt = Date.now(); this.trackProgressTurn(run, active); this.turnDiagnostics.start(run.thread.id, active.id, this.transportEpoch, turnTime(active.startedAt) ?? Date.now()); }
     // A thread-level active flag can outlive the actual turn. A hydrated
     // conversation is Working only if its latest native turn is active.
     if (active) run.view.transcript = { ...run.view.transcript, busy: true, activity: 'Working', runStartedAt: turnTime(active.startedAt) };
@@ -843,6 +853,7 @@ export class Agent {
     const tools: Record<string, ToolExecution> = {};
     let index = 0;
     for (const turn of turns) {
+      let hasUser = false;
       while (entries[index]?.turnId === turn.id) {
         const { item, turnId, startedAtMs: start, completedAtMs: end } = entries[index++];
         const timestamp = start ?? itemTime(item);
@@ -852,8 +863,12 @@ export class Agent {
           this.sealAssistant(run, turnId);
           const inputs = array(item.content);
           if (isExitCallback(item.clientId, inputs)) continue;
-          messages.push(preview ? this.projectUser(this.displayInputs(inputs), timestamp, item.id, inputs)
-            : await this.userFromItem(run, item, timestamp));
+          const user = preview ? this.projectUser(this.displayInputs(inputs), timestamp, item.id, inputs)
+            : this.userFromItem(run, item, timestamp);
+          user.workStartedAtMs ??= hasUser ? start ?? end ?? undefined : turnTime(turn.startedAt) ?? start ?? end ?? undefined;
+          user.workSteered ??= hasUser;
+          hasUser = true;
+          messages.push(user);
           continue;
         }
         if (item.type === 'contextCompaction') {
@@ -871,7 +886,7 @@ export class Agent {
         if (item.type === 'agentMessage') {
           const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
           assistant.textBlocks.set(item.id, assistant.message.content.length);
-          assistant.message.content.push({ type: 'text', text: text(item.text) ?? '' });
+          assistant.message.content.push({ type: 'text', text: text(item.text) ?? '', startedAtMs: start ?? end ?? undefined });
           continue;
         }
         const tool = this.toolShape(item);
@@ -909,8 +924,14 @@ export class Agent {
         const match = input.url.match(/^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
         if (match) blocks.push({ type: 'image', mimeType: match[1], data: match[2] });
         else blocks.push({ type: 'text', text: '[Image attachment]' });
-      } else if (type === 'localImage') blocks.push({ type: 'text', text: `[Image attachment: ${String(input?.path ?? 'local file')}]` });
-      else if (type && type !== 'skill' && type !== 'mention') blocks.push({ type: 'text', text: `[${type} attachment]` });
+      } else if (type === 'localImage') {
+        const path = text(input?.path);
+        const attachment = path ? basename(path) : '';
+        // Keep first-page JSON small and do not read pixels while projecting history.
+        const mimeType = path && relative(this.attachmentsDir, path) === attachment && attachmentType(attachment);
+        if (mimeType) blocks.push({ type: 'image', mimeType, attachment });
+        else blocks.push({ type: 'text', text: `[Image attachment: ${path ?? 'local file'}]` });
+      } else if (type && type !== 'skill' && type !== 'mention') blocks.push({ type: 'text', text: `[${type} attachment]` });
     }
     return blocks;
   }
@@ -928,7 +949,7 @@ export class Agent {
     const capabilities = firstText && firstBlock ? restoreCapabilities(firstText, firstBlock.text) : [];
     return { role: 'user', content, timestamp, entryId, ...(annotations.length ? { annotations } : {}), ...(capabilities.length ? { capabilities } : {}) };
   }
-  private async userFromItem(run: Run, item: NativeItem, timestamp: number): Promise<UserMessage> {
+  private userFromItem(run: Run, item: NativeItem, timestamp: number): UserMessage {
     const clientId = text(item.clientId);
     const local = clientId ? run.localUsers.get(clientId) : undefined;
     if (local) {
@@ -937,20 +958,20 @@ export class Agent {
       return message;
     }
     const inputs = array(item.content);
-    const display = this.displayInputs(inputs);
-    // Canvas-created attachments stay in its private data directory. Hydrate those
-    // as real images after restart; do not read arbitrary paths from other sessions.
-    for (let index = 0; index < inputs.length; index++) {
-      const input = record(inputs[index]);
-      if (text(input?.type) !== 'localImage' || typeof input?.path !== 'string' || !isInside(this.attachmentsDir, input.path)) continue;
-      const image = await this.readStoredImage(input.path).catch(() => undefined);
-      if (!image) continue;
-      const placeholder = display.findIndex(block => block.type === 'text' && block.text === `[Image attachment: ${input.path}]`);
-      if (placeholder >= 0) display[placeholder] = image;
-    }
-    return this.projectUser(display, timestamp, item.id, inputs);
+    return this.projectUser(this.displayInputs(inputs), timestamp, item.id, inputs);
   }
-  private async readStoredImage(path: string): Promise<ImageBlock | undefined> {
+  private async restoreImage(block: ImageBlock): Promise<PromptImage> {
+    if ('data' in block) return { type: 'image', mimeType: block.mimeType, data: block.data };
+    const file = await openCanvasAttachment(this.attachmentsDir, block.attachment);
+    if (!file) throw new Conflict('An image attachment is unavailable. The original message was not changed.');
+    try {
+      return { type: 'image', mimeType: file.contentType, data: (await file.handle.readFile()).toString('base64') };
+    } finally {
+      await file.handle.close();
+    }
+  }
+
+  private async readStoredImage(path: string): Promise<PromptImage | undefined> {
     const extension = extname(path).toLowerCase();
     const mimeType = extension === '.png' ? 'image/png' : extension === '.jpg' || extension === '.jpeg' ? 'image/jpeg' : extension === '.gif' ? 'image/gif' : extension === '.webp' ? 'image/webp' : undefined;
     if (!mimeType) return;
@@ -1174,7 +1195,7 @@ export class Agent {
       const path = resolve(this.attachmentsDir, `${randomUUID()}${extension}`);
       await writeFile(path, Buffer.from(image.data, 'base64'), { mode: 0o600 });
       input.push({ type: 'localImage', path });
-      display.push({ type: 'image', mimeType: image.mimeType, data: image.data });
+      display.push({ type: 'image', mimeType: image.mimeType, attachment: basename(path) });
     }
     return { input, display };
   }
@@ -1190,10 +1211,12 @@ export class Agent {
     const content: UserMessage['content'] = images.display.length ? display : message;
     return { input, message: { role: 'user', content, timestamp: Date.now(), ...(picks.tags.length ? { capabilities: picks.tags } : {}), ...(annotations?.length ? { annotations } : {}) } };
   }
-  private showLocalUser(run: Run, clientId: string, turnId?: string) {
+  private showLocalUser(run: Run, clientId: string, turnId?: string, steeredAtMs?: number) {
     const local = run.localUsers.get(clientId);
     if (!local || local.displayed) return;
     local.displayed = true;
+    local.message.workStartedAtMs = steeredAtMs ?? run.view.transcript.runStartedAt;
+    if (steeredAtMs !== undefined) local.message.workSteered = true;
     if (turnId) this.sealAssistant(run, turnId);
     this.dispatch(run, { type: 'message_start', message: local.message });
     this.dispatch(run, { type: 'message_end', message: local.message });
@@ -1335,7 +1358,11 @@ export class Agent {
           if (!run.activeTurnId) throw new Conflict('Codex has not reported the active turn yet. Try again in a moment.');
           const response = await this.codex.request<{ turnId?: string }>('turn/steer', { threadId: run.thread.id, expectedTurnId: run.activeTurnId, input: value.input, clientUserMessageId });
           run.activeTurnId = response.turnId ?? run.activeTurnId;
-          this.showLocalUser(run, clientUserMessageId, run.activeTurnId);
+          // This starts a visible work segment, not a new Codex turn. Prefer
+          // an exact native echo already buffered during admission.
+          const echo = deferred.find(event => event.method === 'item/started' && nativeItem(event.params.item)?.clientId === clientUserMessageId);
+          const acceptedAtMs = number(echo?.params.startedAtMs) ?? Date.now();
+          this.showLocalUser(run, clientUserMessageId, run.activeTurnId, acceptedAtMs);
           return { disposition: 'steered' };
         }
         const next = run.queued.length ? undefined : this.nextTurnSettings.get(run.key);
@@ -1360,7 +1387,7 @@ export class Agent {
       } finally {
         run.submittingPromptEvents = undefined;
         for (const notification of deferred) this.handleNotification(run, notification);
-        if (admittedTurn && isTerminalStatus(admittedTurn.status)) this.recoverTerminalTurn(run, admittedTurn);
+        if (admittedTurn && isTerminalStatus(admittedTurn.status)) this.recoverTerminalTurn(run, admittedTurn, 'admission');
       }
     } finally {
       this.submitting.delete(run);
@@ -1796,6 +1823,10 @@ export class Agent {
     this.sessions.beginReplacement();
     let candidate: Run | undefined, candidateId: string | undefined, committed = false;
     try {
+      const images: PromptImage[] = [];
+      if (typeof expected.content !== 'string') {
+        for (const block of expected.content) if (block.type === 'image') images.push(await this.restoreImage(block));
+      }
       const source = await this.sessions.requireKnown(key);
       // Codex owns conversation history. Prepare a new native revision, then
       // swap it under the same Canvas key only after the prompt is accepted.
@@ -1818,7 +1849,6 @@ export class Agent {
       await this.codex.request('thread/name/set', { threadId: fork.id, name });
       candidate.name = name;
       this.refreshState(candidate, false);
-      const images = typeof expected.content === 'string' ? [] : expected.content.filter((block): block is ImageBlock => block.type === 'image').map(image => ({ type: 'image' as const, mimeType: image.mimeType, data: image.data }));
       await this.submit(candidate, { type: 'prompt', message: replacement, capabilities: moveCapabilities(expected.capabilities, messageText(expected), replacement), ...(annotations?.length ? { annotations } : {}), ...(images.length ? { images } : {}) }, false);
       const next = await this.sessions.metadata.update(metadata => ({
         ...metadata, lastSession: key,
@@ -1941,6 +1971,8 @@ export class Agent {
     if (/^(turn\/(started|completed)|item\/(started|completed)|thread\/(started|closed|deleted|compacted|status\/changed|queue\/changed|goal\/(updated|cleared)))$/.test(notification.method)) this.nativeActivityRevision++;
     const threadId = text(notification.params.threadId);
     if (!threadId || this.textWorker.owns(threadId)) return;
+    if (this.runs.has(threadId) || this.openingNative?.id === threadId)
+      this.turnDiagnostics.observe(notification, this.transportEpoch);
     if (/^(turn\/|item\/|thread\/(deleted|compacted|settings\/updated))/.test(notification.method)) {
       const invalidated = new Set<string>();
       for (const cache of [this.preloads, this.previousPreviews]) {
@@ -2005,7 +2037,7 @@ export class Agent {
         } else if (params.willRetry === false) {
           if (run.view.transcript.activity.startsWith('Retrying')) this.dispatch(run, { type: 'auto_retry_end' });
           run.terminalErrors.set(turnId, error);
-          console.info(`Codex reported a non-retrying error for turn ${turnId}: ${safeJson(error.codexErrorInfo ?? 'unknown').slice(0, 400)}.`);
+          console.info(`Codex reported a non-retrying error for turn ${turnId}: ${nativeErrorCategory(error.codexErrorInfo)}.`);
           if (run === this.active) this.error(text(error.message) ?? 'Codex reported a generation error.');
           void this.reconcileLifecycle(run);
         }
@@ -2090,6 +2122,7 @@ export class Agent {
   }
   private finishAssistants(run: Run, turn: NativeTurn, history?: Message[]) {
     const stopReason = statusStop(turn.status);
+    const workEndedAtMs = !isTerminalStatus(turn.status) ? undefined : turnTime(turn.completedAt) ?? (history ? undefined : Date.now());
     const last = run.assistants.get(turn.id)?.at(-1);
     // A failed turn may have no assistant item after its latest user message.
     if ((stopReason === 'error' || stopReason === 'aborted') && (!last || last.sealed)) {
@@ -2101,6 +2134,7 @@ export class Agent {
       // Earlier segments can still receive their own late item updates while
       // the turn is active. Only the final segment owns the terminal status.
       assistant.message.stopReason = index === segments.length - 1 ? stopReason : stopReason === 'pending' ? 'pending' : 'stop';
+      if (index === segments.length - 1) assistant.message.workEndedAtMs = workEndedAtMs;
       if (assistant.message.stopReason === 'error' || assistant.message.stopReason === 'aborted') assistant.message.errorMessage = this.turnError(turn);
       if (!history) this.dispatch(run, { type: 'message_end', message: assistant.message });
     }
@@ -2147,8 +2181,9 @@ export class Agent {
       if (assistant.textBlocks.has(item.id)) return;
       const index = assistant.message.content.length;
       assistant.textBlocks.set(item.id, index);
-      assistant.message.content.push({ type: 'text', text: '' });
-      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index });
+      const startedAtMs = run.itemTimes.get(item.id);
+      assistant.message.content.push({ type: 'text', text: '', startedAtMs });
+      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index, startedAtMs });
       return;
     }
     const tool = this.toolShape(item);
@@ -2192,7 +2227,7 @@ export class Agent {
       const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
       const index = assistant.textBlocks.get(item.id) ?? 0;
       const content = text(item.text) ?? '';
-      assistant.message.content[index] = { type: 'text', text: content };
+      assistant.message.content[index] = { type: 'text', text: content, startedAtMs: run.itemTimes.get(item.id) };
       this.updateAssistant(run, assistant, { type: 'text_end', contentIndex: index, content });
       return;
     }
@@ -2213,11 +2248,14 @@ export class Agent {
     const assistant = this.assistant(run, turnId, undefined, itemId);
     let index = assistant.textBlocks.get(itemId);
     if (index === undefined) {
-      index = assistant.message.content.length; assistant.textBlocks.set(itemId, index); assistant.message.content.push({ type: 'text', text: '' });
-      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index });
+      index = assistant.message.content.length;
+      assistant.textBlocks.set(itemId, index);
+      const startedAtMs = run.itemTimes.get(itemId) ?? Date.now();
+      assistant.message.content.push({ type: 'text', text: '', startedAtMs });
+      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index, startedAtMs });
     }
     const old = assistant.message.content[index];
-    assistant.message.content[index] = { type: 'text', text: (old?.type === 'text' ? old.text : '') + delta };
+    assistant.message.content[index] = { ...(old?.type === 'text' ? old : {}), type: 'text', text: (old?.type === 'text' ? old.text : '') + delta };
     this.updateAssistant(run, assistant, { type: 'text_delta', contentIndex: index, delta });
   }
   private reasoningDelta(run: Run, params: Native, summary = false) {
@@ -2276,6 +2314,7 @@ export class Agent {
     run.lastNativeActivityAt = Date.now();
     run.diagnosedSilentTurn = undefined;
     this.trackProgressTurn(run, turn);
+    this.turnDiagnostics.start(run.thread.id, turn.id, this.transportEpoch, turnTime(turn.startedAt) ?? Date.now());
     this.dispatch(run, { type: 'agent_start', startedAtMs: turnTime(turn.startedAt) ?? Date.now() });
   }
 
@@ -2430,13 +2469,13 @@ export class Agent {
     finally { this.lifecycleChecks.delete(run); }
   }
 
-  private recoverTerminalTurn(run: Run, turn: NativeTurn) {
+  private recoverTerminalTurn(run: Run, turn: NativeTurn, source: 'history' | 'admission' = 'history') {
     if (run.disposed || run.finishedTurns.has(turn.id)) return;
     for (const raw of array(turn.items)) {
       const item = nativeItem(raw);
       if (item && !run.completedItems.has(item.id)) this.itemCompleted(run, { turnId: turn.id, item });
     }
-    return this.turnCompleted(run, { turn });
+    return this.turnCompleted(run, { turn }, source);
   }
 
   private trackProgressTurn(run: Run, turn: NativeTurn) {
@@ -2460,9 +2499,11 @@ export class Agent {
     queueMicrotask(() => {
       if (run.disposed || run.preventQueueStart || run.progressTurn !== turn || turn.block ||
           run.activeTurnId !== turnId || !run.activeTurns.has(turnId)) return;
+      this.turnDiagnostics.checkpoint(run.thread.id, turnId, 'requested');
       void this.codex.request('thread/inject_items', { threadId: run.thread.id, items: [{
         type: 'message', role: 'developer', content: [{ type: 'input_text', text: progressInstruction }],
-      }] }).catch(() => {});
+      }] }).then(() => this.turnDiagnostics.checkpoint(run.thread.id, turnId, 'accepted'),
+        () => this.turnDiagnostics.checkpoint(run.thread.id, turnId, 'failed'));
     });
   }
 
@@ -2488,16 +2529,23 @@ export class Agent {
     this.updateAssistant(run, assistant, { type: 'progress', contentIndex: index, progress });
   }
 
-  private turnCompleted(run: Run, params: Native) {
+  private turnCompleted(run: Run, params: Native, detectedBy: 'notification' | 'history' | 'admission' = 'notification') {
     const turn = nativeTurn(params.turn);
     if (!turn || !isTerminalStatus(turn.status) || run.finishedTurns.has(turn.id)) return;
     if (!turn.error && run.terminalErrors.has(turn.id)) turn.error = run.terminalErrors.get(turn.id);
     run.terminalErrors.delete(turn.id);
     run.finishedTurns.add(turn.id);
+    const trace = this.turnDiagnostics.finish(run.thread.id, turn.id);
     if (turn.status === 'interrupted' || turn.status === 'failed') {
       const source = this.interruptSources.get(run)?.get(turn.id);
       const errorInfo = record(turn.error)?.codexErrorInfo;
-      console.info(`Codex reported ${turn.status} turn ${turn.id} (${source ?? 'no recorded Canvas interrupt request'}${errorInfo ? '; native error=' + safeJson(errorInfo).slice(0, 400) : ''}).`);
+      console.info(`Codex reported ${turn.status} turn ${turn.id} (${source ?? 'no recorded Canvas interrupt request'}${errorInfo ? '; native error=' + nativeErrorCategory(errorInfo) : ''}).`);
+      if (!source) {
+        const now = Date.now();
+        console.info(interruptionSummary(trace, this.transportEpoch, now, errorInfo, detectedBy));
+        if (this.codex instanceof CodexAppServer) void nativeInterruptLogSummary(this.sessions.cwd, run.thread.id, turn.id, turnTime(turn.startedAt) ?? trace?.startedAt, now)
+          .then(summary => console.info(`Codex turn ${turn.id}: ${summary}`), () => console.info(`Codex turn ${turn.id}: Native logs unavailable.`));
+      }
       if (!source && (run.activeTurnId === turn.id || run.activeTurns.has(turn.id) && run.activeTurns.size === 1)) run.nativeDetached = true;
     }
     this.interruptSources.get(run)?.delete(turn.id);
@@ -2585,7 +2633,7 @@ export class Agent {
     this.textWorker.close();
     this.exitNotifications.clear();
     this.stopExitTool?.();
-    this.unsubscribeNotification(); this.unsubscribeNotice(); this.unsubscribeDisconnect();
+    this.unsubscribeNotification(); this.unsubscribeDiagnostic?.(); this.unsubscribeNotice(); this.unsubscribeDisconnect();
     const runs = [...new Set([this.active, ...this.background.values()].filter((run): run is Run => !!run))];
     this.active = undefined; this.background.clear(); this.runs.clear();
     await Promise.all(runs.map(async run => {

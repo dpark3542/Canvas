@@ -1,5 +1,6 @@
 import { test, expect, type Page } from '@playwright/test';
 import { join } from 'node:path';
+import { readFile, symlink } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 import { testPng } from './image.ts';
@@ -68,4 +69,56 @@ test('restoring one follow-up preserves other submissions, the draft, and the re
   await expect(rows).toHaveCount(1);
   await expect(rows.first()).toContainText('Second queued request');
   expect(fixture.requests.filter(request => request.method === 'thread/queue/delete')).toHaveLength(1);
+});
+
+test('reopened chats render text before fetching large owned attachments, without losing images on edit', async ({ page }) => {
+  // PNG decoders accept trailing bytes. This takes the transcript over its
+  // entire JSON page budget if the image were sent inline as before.
+  const png = Buffer.concat([Buffer.from(testPng, 'base64'), Buffer.alloc(400 * 1024)]);
+  await app.agent.command(sessionId, { type: 'prompt', message: 'Photo caption', images: [{ ...picture, data: png.toString('base64') }] });
+  await expect.poll(() => app.agent.snapshot().transcript.busy).toBe(false);
+  await app.agent.open({ cwd: fixture.cwd });
+  await app.agent.open({ path: sessionId });
+  const snapshot = app.agent.snapshot();
+  expect(JSON.stringify(snapshot).length).toBeLessThan(16 * 1024);
+  const message = snapshot.transcript.messages.find(message => message.role === 'user');
+  const content = message?.role === 'user' && Array.isArray(message.content) ? message.content : [];
+  const image = content.find(block => block.type === 'image');
+  expect(image).toMatchObject({ attachment: expect.stringMatching(/\.png$/) });
+  expect(image).not.toHaveProperty('data');
+  const name = image && 'attachment' in image ? image.attachment : '';
+  const endpoint = `/api/chat-attachment?name=${encodeURIComponent(name)}`;
+  expect((await fetch(app.url + endpoint)).status).toBe(401);
+
+  let unblock!: () => void;
+  const gate = new Promise<void>(resolve => { unblock = resolve; });
+  const loading = page.waitForRequest(request => request.url().endsWith(endpoint));
+  await page.route('**/api/chat-attachment?*', async route => { await gate; await route.continue(); });
+  try {
+    await connect(page);
+    await expect(conversation(page).getByText('Photo caption', { exact: true })).toBeVisible();
+    await loading;
+    const picture = conversation(page).getByAltText('Codex attachment');
+    expect(await picture.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBe(0);
+    unblock();
+    await expect.poll(() => picture.evaluate(image => (image as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    const response = await page.request.get(app.url + endpoint);
+    expect(response.status()).toBe(200);
+    expect(await response.body()).toEqual(png);
+    expect((await page.request.get(app.url + '/api/chat-attachment?name=..%2F' + name)).status()).toBe(404);
+
+    if (process.platform !== 'win32') {
+      const redirected = 'e925d260-c7ce-4e35-aa4a-5419d53ae82e.png';
+      await symlink(join(fixture.root, 'ui', 'attachments', name), join(fixture.root, 'ui', 'attachments', redirected));
+      expect((await page.request.get(app.url + '/api/chat-attachment?name=' + redirected)).status()).toBe(404);
+    }
+
+    await app.agent.rewrite(sessionId, snapshot.history.revision, snapshot.history.offset, 'Edited photo caption');
+    const input = (fixture.requests.filter(entry => entry.method === 'turn/start').at(-1)?.params as { input: { type: string; path?: string }[] }).input;
+    const copy = input.find(entry => entry.type === 'localImage');
+    expect(copy?.path).toBeTruthy();
+    expect(await readFile(copy!.path!)).toEqual(png);
+  } finally {
+    unblock();
+  }
 });

@@ -109,17 +109,17 @@ test('one checkmark owns each simultaneous completion, without dropping or dupli
     await working.getByTitle('Show activity').click();
 
     const verify = async () => {
-      await expect(batch.locator('.tool-block')).toHaveCount(2);
-      await expect(batch.locator('.tool-block > summary').nth(0)).toContainText('inspect-batch');
-      await expect(batch.locator('.tool-block > summary').nth(1)).toContainText('exercise-batch');
+      await expect(batch.locator('.tool-block')).toHaveCount(4);
+      await expect(batch.locator('.tool-block > summary').nth(0)).toContainText('check sidebar');
+      await expect(batch.locator('.tool-block > summary').nth(1)).toContainText('check browser');
+      await expect(batch.locator('.tool-block > summary').nth(2)).toContainText('inspect-batch');
+      await expect(batch.locator('.tool-block > summary').nth(3)).toContainText('exercise-batch');
       const single = checklist.getByRole('listitem').filter({ hasText: 'Verify output' });
       await expect(single.locator('.tool-block')).toHaveCount(1);
       await expect(single.locator('.tool-block > summary')).toContainText('verify-single');
       const log = page.locator('.work-log').filter({ has: checklist });
-      const unmatched = log.getByRole('group', { name: 'Unassigned activity' });
-      await expect(unmatched.locator('.tool-block')).toHaveCount(2);
-      await expect(unmatched).toContainText('check sidebar');
-      await expect(unmatched).toContainText('check browser');
+      await expect(log.getByRole('group', { name: 'Unassigned activity' })).toHaveCount(0);
+      await expect(checklist.locator('li .tool-block')).toHaveCount(5);
       const ids = await log.locator('.tool-block[data-tool-id]').evaluateAll(rows => rows.map(row => row.getAttribute('data-tool-id')));
       expect(ids).toHaveLength(5);
       expect(new Set(ids).size).toBe(ids.length);

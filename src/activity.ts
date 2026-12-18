@@ -82,7 +82,7 @@ export function executionDuration(execution: ActivityTiming | undefined): number
 }
 
 /** Wall-clock span for a batch: parallel calls do not get added together. */
-export function activityDuration<T extends ActivityTiming>(executions: Iterable<T | undefined>, now?: number): number | undefined {
+export function activityDuration<T extends ActivityTiming>(executions: Iterable<T | undefined>, now?: number, boundary?: { startedAtMs?: number; endedAtMs?: number }): number | undefined {
   let earliest = Infinity, latest = -Infinity, fallback: number | undefined, count = 0;
   for (const execution of executions) {
     count++;
@@ -92,11 +92,15 @@ export function activityDuration<T extends ActivityTiming>(executions: Iterable<
     const duration = executionDuration(execution);
     if (duration !== undefined && Number.isFinite(duration) && duration >= 0) fallback = duration;
   }
+  earliest = boundary?.startedAtMs ?? earliest;
   if (now !== undefined) return earliest === Infinity ? undefined : Math.max(0, now - earliest);
+  // Native terminal timestamps can be rounded to seconds. An end earlier
+  // than an exact start cannot bound the group; keep an observed item end.
+  if (boundary?.endedAtMs !== undefined && boundary.endedAtMs >= earliest) latest = boundary.endedAtMs;
   if (earliest !== Infinity && latest !== -Infinity && latest >= earliest) return latest - earliest;
   // A maximum/sum of several individual durations is not a reliable elapsed
   // time: the calls may have been parallel or separated by model work.
-  return count === 1 ? fallback : undefined;
+  return count === 1 && boundary?.startedAtMs === undefined && boundary?.endedAtMs === undefined ? fallback : undefined;
 }
 
 export function integrationFor(call: ToolCall, tools: Transcript['tools']) {

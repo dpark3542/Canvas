@@ -135,10 +135,12 @@ test('each work list has an independent timer and retains its own duration on re
     // The current list began two seconds ago; not at the first segment or turn start.
     await expect(rows.last()).toHaveText(/^Working for (?:[2-9]|1[0-5])s…$/);
     fixture.releaseThoughts();
-    await expect(rows).toHaveText(['Worked for 8s', 'Worked for 1s']);
+    await expect(rows.first()).toHaveText('Worked for 8s');
+    await expect(rows.last()).toHaveText(/^Worked for (?:[2-9]|1[0-5])s$/);
+    const settled = await rows.allTextContents();
     await newUnsortedChat(page);
     await page.getByRole('button', { name: /^activity-clock-split Finished/ }).click();
-    await expect(rows).toHaveText(['Worked for 8s', 'Worked for 1s']);
+    await expect(rows).toHaveText(settled);
   });
 });
 
