@@ -103,7 +103,9 @@ export function controlCommand(value: unknown): CanvasCommand {
       if (objective.length > goalObjectiveLimit) throw new Error(`Goal objective must be at most ${goalObjectiveLimit} characters.`);
       return { type: 'goal', action: 'set', objective };
     }
-    case 'abort': return { type: 'abort', ...(c.source === 'button' || c.source === 'escape' ? { source: c.source } : {}) };
+    case 'abort':
+      if (c.source !== undefined && c.source !== 'button') throw new Error('Unsupported interrupt source.');
+      return { type: 'abort', ...(c.source === 'button' ? { source: c.source } : {}) };
     case 'get_available_models': case 'get_available_thinking_levels': return { type: c.type };
     case 'set_model': return { type: 'set_model', provider: text(c.provider, 'provider'), modelId: text(c.modelId, 'modelId') };
     case 'set_thinking_level':
@@ -545,8 +547,22 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/bookmarks': {
             const path = text(input.path, 'conversation id');
             await sessions.requireKnown(path);
-            const bookmarks = validateSessionBookmarks({ [path]: input.bookmarks })[path];
-            const next = await metadata.update(m => ({ ...m, sessionBookmarks: { ...m.sessionBookmarks, [path]: bookmarks } }));
+            const operation = input.operation;
+            const next = await metadata.update(m => {
+              const current = m.sessionBookmarks[path] ?? [];
+              let bookmarks;
+              if (operation && typeof operation === 'object' && !Array.isArray(operation)) {
+                const op = operation as Record<string, unknown>;
+                if (op.type === 'add') {
+                  const bookmark = validateSessionBookmarks({ [path]: [op.bookmark] })[path][0];
+                  bookmarks = current.some(value => value.id === bookmark.id) ? current : [...current, bookmark];
+                } else if (op.type === 'remove') {
+                  const id = text(op.id, 'bookmark id');
+                  bookmarks = current.filter(value => value.id !== id);
+                } else throw new Error('Invalid bookmark operation.');
+              } else bookmarks = validateSessionBookmarks({ [path]: input.bookmarks })[path];
+              return { ...m, sessionBookmarks: { ...m.sessionBookmarks, [path]: bookmarks } };
+            });
             publish('metadata', next);
             return json(res, 200, next);
           }

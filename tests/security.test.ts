@@ -59,6 +59,8 @@ test('command validation strips unrelated fields; secret comparison handles uneq
   assert.throws(() => controlCommand({ type: 'prompt', message: [] }), /Missing message/);
   assert.throws(() => controlCommand({ type: 'prompt', message: 'hi', images: 'bad' }), /images/);
   assert.throws(() => controlCommand({ type: 'set_thinking_level', level: 'invented' }), /Invalid thinking/);
+  assert.throws(() => controlCommand({ type: 'abort', source: 'escape' }), /Unsupported interrupt source/);
+  assert.deepEqual(controlCommand({ type: 'abort', source: 'button' }), { type: 'abort', source: 'button' });
   assert.throws(() => controlCommand({ type: 'switch_session', sessionPath: '/unvalidated' }), /Unsupported/);
   assert(sameSecret('abc', 'abc'));
   assert(!sameSecret(undefined, 'abc'));

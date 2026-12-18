@@ -4,7 +4,7 @@ export const shortcuts = {
   shrink: { key: 'ArrowDown', alt: true, shift: true, label: 'Ctrl/⌘+Shift+. / Alt+Shift+↓' },
   sidebar: { key: 'b', mod: true, label: 'Ctrl/⌘ B' },
   send: { key: 'Enter', label: 'Enter' },
-  interrupt: { key: 'Escape', label: 'Escape' },
+  dismiss: { key: 'Escape', label: 'Escape' },
 } satisfies Record<string, { key: string; alt?: boolean; shift?: boolean; mod?: boolean; label: string }>;
 
 type KeyEvent = Pick<KeyboardEvent, 'key' | 'altKey' | 'shiftKey' | 'ctrlKey' | 'metaKey' | 'isComposing'> & Partial<Pick<KeyboardEvent, 'code'>>;

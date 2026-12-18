@@ -6,7 +6,7 @@ import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
-import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type Transcript } from '../shared.ts';
+import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type TextBlock, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
@@ -38,7 +38,7 @@ const textPlugins = { code, math: createMathPlugin({ singleDollarTextMath: true 
 const plugins = { ...textPlugins, mermaid: createMermaidPlugin({ config: mermaidConfig }), renderers: [{ language: 'tikz', component: Tikz }, { language: 'jsxgraph', component: JsxGraph }] };
 const mermaidOptions = { config: mermaidConfig };
 const markdownControls = { code: false, table: false, image: false, mermaid: { copy: false, download: false, fullscreen: false, panZoom: true } } as const;
-export type BookmarkControl = { source: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
+export type BookmarkControl = { source: string; legacySource?: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
 
 function escaped(value: string, index: number) {
   let count = 0;
@@ -256,7 +256,10 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
       blocks.forEach(block => {
         const kind = bookmarkKind(block);
         const index = kind === 'image' ? imageIndex++ : kind === 'table' ? tableIndex++ : legacyIndex++;
-        const id = `${bookmark.source}|bookmark:${kind}:${index}`;
+        const suffix = `|bookmark:${kind}:${index}`;
+        const legacy = bookmark.legacySource && bookmark.legacySource + suffix;
+        const useLegacy = legacy && bookmark.marked.has(legacy);
+        const id = useLegacy ? legacy : bookmark.source + suffix;
         block.dataset.bookmarkId = id;
         const existing = block.querySelector<HTMLButtonElement>(':scope > .block-bookmark');
         const marked = bookmark.marked.has(id);
@@ -277,7 +280,8 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
         button.title = marked ? 'Remove bookmark' : 'Bookmark'; button.textContent = marked ? '★' : '☆';
         button.addEventListener('click', event => {
           event.preventDefault(); event.stopPropagation();
-          bookmark.onToggle({ id: block.dataset.bookmarkId ?? id, source: bookmark.source, kind, label: bookmarkLabel(block, kind), updated: Date.now() });
+          const currentId = block.dataset.bookmarkId ?? id;
+          bookmark.onToggle({ id: currentId, source: currentId.slice(0, currentId.lastIndexOf('|bookmark:')), kind, label: bookmarkLabel(block, kind), updated: Date.now() });
         });
         block.append(button); buttons.add(button);
       });
@@ -523,8 +527,14 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
   const finalText = assistant ? entries.flatMap(entry => entry.kind === 'prose' ? [entry.text] : []).join('\n\n') : '';
   const lastAnswer = entries.findLast(entry => entry.kind === 'prose');
   const activityOnly = (assistant && !finalText) || ['branchSummary', 'compactionSummary', 'bashExecution'].includes(message.role);
-  const bookmarkSource = `message:${message.role}:${message.timestamp}`;
-  function bookmarkFor(source: string): BookmarkControl | undefined { return bookmark ? { ...bookmark, source: `${bookmarkSource}|${source}` } : undefined; }
+  const legacySource = `message:${message.role}:${message.timestamp}`;
+  function bookmarkFor(source: string, itemId?: string): BookmarkControl | undefined {
+    if (!bookmark || (!message.entryId && !itemId)) return;
+    // Native item identity survives replay, absent timestamps, and changes to
+    // the grouping or index of the surrounding assistant activity.
+    const stableSource = itemId ? `item:${encodeURIComponent(itemId)}` : `message:${key}|${source}`;
+    return { ...bookmark, source: stableSource, legacySource: `${legacySource}|${source}` };
+  }
   if ((assistant && !entries.length && !status) || (message.role === 'toolResult' && !rendersToolResult(message))) return null;
   return <article data-message data-message-key={key} data-position={position} className={`message ${message.role}${activityOnly ? ' activity-only' : ''}${sentNotes?.length ? ' has-annotations' : ''}`} aria-label={`${label} message`}>
     {!!sentNotes?.length && <ul className="sent-annotations" role="list" aria-label="Sent annotations">
@@ -540,7 +550,7 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
     {message.role === 'assistant' ? <>
       {entries.map(entry => entry.kind === 'work'
         ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
-        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`)} />
+        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`, assistant?.content[entry.block]?.type === 'text' ? (assistant.content[entry.block] as TextBlock).itemId : undefined)} />
           {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
         </div>)}
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}

@@ -145,6 +145,15 @@ function statusStop(status: unknown): Assistant['stopReason'] {
 }
 function isActiveStatus(status: unknown) { return status === 'inProgress' || status === 'active'; }
 function isTerminalStatus(status: unknown) { return status === 'completed' || status === 'failed' || status === 'interrupted'; }
+// Codex can normalize an in-progress history row to "interrupted" based
+// solely on a stale live-status projection. It isn't proof of a turn ending.
+function unrecordedInterruption(turn: NativeTurn) {
+  return turn.status === 'interrupted' && number(turn.completedAt) === undefined &&
+    number(turn.durationMs) === undefined && turn.error == null;
+}
+function confirmedHistoryTerminal(turn: NativeTurn, nativeIdle: boolean) {
+  return isTerminalStatus(turn.status) && (!unrecordedInterruption(turn) || nativeIdle);
+}
 function isInactiveThreadStatus(status: unknown) { return status === 'idle' || status === 'notLoaded' || status === 'systemError'; }
 function unavailablePagination(error: unknown) {
   return error instanceof Error && /method not found|unknown method|does not implement|unsupported method|invalid params|unknown variant|notLoaded/i.test(error.message);
@@ -886,7 +895,7 @@ export class Agent {
         if (item.type === 'agentMessage') {
           const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
           assistant.textBlocks.set(item.id, assistant.message.content.length);
-          assistant.message.content.push({ type: 'text', text: text(item.text) ?? '', startedAtMs: start ?? end ?? undefined });
+          assistant.message.content.push({ type: 'text', text: text(item.text) ?? '', itemId: item.id, startedAtMs: start ?? end ?? undefined });
           continue;
         }
         const tool = this.toolShape(item);
@@ -1294,12 +1303,13 @@ export class Agent {
     const turns = await this.lifecycleTurns(run);
     if (run.disposed || epoch !== this.transportEpoch) throw new Conflict('Codex connection changed while checking the conversation.');
     const latest = turns[0];
-    if (isActiveStatus(record(thread.status)?.type) && !latest) {
+    const nativeStatus = record(thread.status)?.type;
+    if ((!latest && isActiveStatus(nativeStatus)) || (latest && unrecordedInterruption(latest) && !isInactiveThreadStatus(nativeStatus))) {
       throw new Conflict('Codex reports active work but has not identified its turn. The message was not sent.');
     }
     if (latest && isActiveStatus(latest.status) && !isInactiveThreadStatus(record(thread.status)?.type)) this.startTurn(run, latest);
     const prior = turns.find(turn => turn.id === run.disconnectedTurnId);
-    if (prior && isTerminalStatus(prior.status)) await this.recoverTerminalTurn(run, await this.terminalItems(run, prior).catch(() => prior));
+    if (prior && confirmedHistoryTerminal(prior, isInactiveThreadStatus(nativeStatus))) await this.recoverTerminalTurn(run, await this.terminalItems(run, prior).catch(() => prior));
     if (epoch !== this.transportEpoch || run.disposed) throw new Conflict('Codex connection changed before sending the message.');
     run.thread = thread;
     run.modelId = text(response.model) ?? run.modelId;
@@ -2182,8 +2192,8 @@ export class Agent {
       const index = assistant.message.content.length;
       assistant.textBlocks.set(item.id, index);
       const startedAtMs = run.itemTimes.get(item.id);
-      assistant.message.content.push({ type: 'text', text: '', startedAtMs });
-      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index, startedAtMs });
+      assistant.message.content.push({ type: 'text', text: '', startedAtMs, itemId: item.id });
+      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index, startedAtMs, itemId: item.id });
       return;
     }
     const tool = this.toolShape(item);
@@ -2227,8 +2237,8 @@ export class Agent {
       const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
       const index = assistant.textBlocks.get(item.id) ?? 0;
       const content = text(item.text) ?? '';
-      assistant.message.content[index] = { type: 'text', text: content, startedAtMs: run.itemTimes.get(item.id) };
-      this.updateAssistant(run, assistant, { type: 'text_end', contentIndex: index, content });
+      assistant.message.content[index] = { type: 'text', text: content, itemId: item.id, startedAtMs: run.itemTimes.get(item.id) };
+      this.updateAssistant(run, assistant, { type: 'text_end', contentIndex: index, content, itemId: item.id });
       return;
     }
     const tool = this.toolShape(item);
@@ -2251,8 +2261,8 @@ export class Agent {
       index = assistant.message.content.length;
       assistant.textBlocks.set(itemId, index);
       const startedAtMs = run.itemTimes.get(itemId) ?? Date.now();
-      assistant.message.content.push({ type: 'text', text: '', startedAtMs });
-      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index, startedAtMs });
+      assistant.message.content.push({ type: 'text', text: '', startedAtMs, itemId });
+      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index, startedAtMs, itemId });
     }
     const old = assistant.message.content[index];
     assistant.message.content[index] = { ...(old?.type === 'text' ? old : {}), type: 'text', text: (old?.type === 'text' ? old.text : '') + delta };
@@ -2329,16 +2339,28 @@ export class Agent {
     catch { return; } // No unverified retry or inferred interruption.
     if (run.disposed || revision !== run.lifecycleRevision) return;
     const latest = turns[0];
+    let nativeIdle = false;
+    if (turns.some(turn => (run.activeTurns.has(turn.id) || turn === latest) && unrecordedInterruption(turn))) {
+      try {
+        const result = await boundedCodexRequest<{ thread?: unknown }>(this.codex, 'thread/read',
+          { threadId: run.thread.id, includeTurns: false }, 4_000);
+        const native = record(result.thread);
+        nativeIdle = native?.id === run.thread.id && isInactiveThreadStatus(record(native.status)?.type);
+      } catch { /* A failed status read cannot prove a turn ended. */ }
+      if (run.disposed || revision !== run.lifecycleRevision) return;
+    }
     if (latest && isActiveStatus(latest.status) && !run.activeTurns.has(latest.id)) this.startTurn(run, latest);
+    const recoveryRevision = run.lifecycleRevision;
     const terminal = [...run.activeTurns].flatMap(id => {
       const turn = turns.find(value => value.id === id);
-      return turn && isTerminalStatus(turn.status) ? [turn] : [];
+      return turn && confirmedHistoryTerminal(turn, nativeIdle) ? [turn] : [];
     });
     const ended = await Promise.all(terminal.map(turn => this.terminalItems(run, turn).catch(() => turn)));
     // A turn that completed while loading its items is already reconciled.
     // Never replay the user prompt; only correct the admission decision.
+    if (run.disposed || recoveryRevision !== run.lifecycleRevision) return;
     for (const turn of ended) await this.recoverTerminalTurn(run, turn);
-    if (!run.activeTurns.size && run.view.transcript.busy && latest && isTerminalStatus(latest.status)) {
+    if (!run.activeTurns.size && run.view.transcript.busy && latest && confirmedHistoryTerminal(latest, nativeIdle)) {
       await this.continueOrSettle(run, latest.status === 'interrupted');
     }
   }
@@ -2448,7 +2470,7 @@ export class Agent {
       }
       for (const id of run.activeTurns) {
         const turn = turns.find(candidate => candidate.id === id);
-        if (turn && isTerminalStatus(turn.status)) {
+        if (turn && confirmedHistoryTerminal(turn, persistentIdle === true)) {
           try { terminal.push(await this.terminalItems(run, turn)); }
           catch {
             terminal.push(turn);

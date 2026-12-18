@@ -320,7 +320,7 @@ export function App() {
       if (event.defaultPrevented) return;
       if (matches(event, 'expand') || matches(event, 'shrink')) { if (selection.current.change(matches(event, 'expand') ? 'expand' : 'shrink')) event.preventDefault(); return; }
       if (document.querySelector('dialog[open]')) return;
-      if (matches(event, 'interrupt')) {
+      if (matches(event, 'dismiss')) {
         // Sidebar's own document listener also dismisses menus. Check the
         // event target/focus rather than only `[open]`, whose attribute may
         // already have been removed by the time this listener runs.
@@ -333,7 +333,6 @@ export function App() {
           if (drawer === 'sidebar') setMobileSidebarOpen(false); else setRightPaneOpen(false);
           return;
         }
-        if (view.transcript.busy) { event.preventDefault(); stop('escape'); }
       } else if (matches(event, 'sidebar') && metadata) { event.preventDefault(); toggleSidebar(); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
@@ -578,7 +577,7 @@ export function App() {
       } finally { sending.current = false; }
     });
   }
-  function stop(source: 'button' | 'escape') { if (view.state) void api('/api/command', { sessionId: view.state.sessionId, command: { type: 'abort', source } }).catch(report); }
+  function stop() { if (view.state) void api('/api/command', { sessionId: view.state.sessionId, command: { type: 'abort', source: 'button' } }).catch(report); }
   const dequeueDisabled = draft.text || draft.images.length || draft.annotations.length
     ? 'Clear or send your draft before restoring a follow-up.'
     : attachmentReads ? 'Wait for the attachment to finish loading.'
@@ -624,12 +623,22 @@ export function App() {
   const sessionBookmarks = active ? metadata?.sessionBookmarks[active] ?? [] : [];
   const toggleBookmark = useCallback((bookmark: Bookmark) => {
     if (!active || !metadata) return;
-    const previous = metadata;
-    const current = previous.sessionBookmarks[active] ?? [];
-    const bookmarks = current.some(value => value.id === bookmark.id) ? current.filter(value => value.id !== bookmark.id) : [...current, bookmark];
-    const next = { ...previous, sessionBookmarks: { ...previous.sessionBookmarks, [active]: bookmarks } };
-    setMetadata(next);
-    void api<Metadata>('/api/bookmarks', { path: active, bookmarks }).then(setMetadata, error => { setMetadata(previous); report(error); });
+    const existing = metadata.sessionBookmarks[active]?.find(value => value.id === bookmark.id);
+    const operation = existing ? { type: 'remove', id: bookmark.id } : { type: 'add', bookmark };
+    const change = (current: Metadata | undefined, remove: boolean, entry: Bookmark) => {
+      if (!current) return current;
+      const list = current.sessionBookmarks[active] ?? [];
+      const bookmarks = remove ? list.filter(value => value.id !== entry.id) : list.some(value => value.id === entry.id) ? list : [...list, entry];
+      return { ...current, sessionBookmarks: { ...current.sessionBookmarks, [active]: bookmarks } };
+    };
+    setMetadata(current => change(current, !!existing, bookmark));
+    // The server applies one operation to its latest durable list. SSE sends
+    // authoritative metadata in write order; don't overwrite it with an older
+    // full API response or roll back unrelated saves on failure.
+    void api<Metadata>('/api/bookmarks', { path: active, operation }).catch(error => {
+      setMetadata(current => change(current, !existing, existing ?? bookmark));
+      report(error);
+    });
   }, [active, metadata]);
   async function changeContext(operation: { id: string; type: 'remove' } | { id: string; type: 'replace'; text: string }) {
     if (!active || !metadata) return false;
@@ -701,7 +710,7 @@ export function App() {
         <Composer key={draftKey} statusRows={(view.goal || pendingWake) && <>
           {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
           {pendingWake && <BackgroundWakeCard wake={pendingWake} activeGoal={view.goal?.status === 'active'} />}
-        </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={() => stop('button')} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
+        </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>
     </main>
     {metadata && !narrow && !rightPaneOpen && <div className="sidebar-rail sidebar-rail-right">

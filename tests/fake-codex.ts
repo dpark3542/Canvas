@@ -47,6 +47,8 @@ export class FakeCodex implements CodexRpc {
     this.emit('thread/compacted', { threadId });
   }
   rejectFullThreadRead = false;
+  normalizeActiveHistoryAsInterrupted = false;
+  omitHistoryItemTimes = false;
   ignoreForkSettings = false;
   updateTimestampOnResume = false;
   config: Record<string, unknown> = {};
@@ -204,7 +206,9 @@ export class FakeCodex implements CodexRpc {
         const turns = [...this.requireThread(params).turns].reverse();
         const start = typeof params.cursor === 'string' ? turns.findIndex(turn => turn.id === params.cursor) + 1 : 0;
         const data = turns.slice(start, start + Number(params.limit ?? 20));
-        const view = params.itemsView === 'notLoaded' ? data.map(turn => ({ ...turn, items: [], itemsView: 'notLoaded' })) : data;
+        const history = this.normalizeActiveHistoryAsInterrupted ? data.map(turn => turn.status === 'inProgress' ? { ...turn, status: 'interrupted', completedAt: undefined } : turn) : data;
+        const view = params.itemsView === 'notLoaded' ? history.map(turn => ({ ...turn, items: [], itemsView: 'notLoaded' })) :
+          this.omitHistoryItemTimes ? history.map(turn => ({ ...turn, items: turn.items.map(item => ({ ...item, startedAtMs: undefined, completedAtMs: undefined })) })) : history;
         return { data: copy(view), nextCursor: start + data.length < turns.length ? data.at(-1)?.id : null } as T;
       }
       case 'thread/items/list': {
@@ -212,7 +216,7 @@ export class FakeCodex implements CodexRpc {
         if (!turn) throw new Error('Fixture turn not found.');
         const start = typeof params.cursor === 'string' ? Number(params.cursor) : 0;
         const data = turn.items.slice(start, start + Number(params.limit ?? 50)).map(item => ({
-          turnId: turn.id, item, startedAtMs: item.startedAtMs ?? null, completedAtMs: item.completedAtMs ?? null, outputDeferred: false,
+          turnId: turn.id, item: this.omitHistoryItemTimes ? { ...item, startedAtMs: undefined, completedAtMs: undefined } : item, startedAtMs: this.omitHistoryItemTimes ? null : item.startedAtMs ?? null, completedAtMs: this.omitHistoryItemTimes ? null : item.completedAtMs ?? null, outputDeferred: false,
         }));
         return { data: copy(data), nextCursor: start + data.length < turn.items.length ? String(start + data.length) : null } as T;
       }
@@ -622,6 +626,12 @@ export class FakeCodex implements CodexRpc {
       this.finish(thread, turn, 'interrupted', true, omitIdle);
       if (staleActive) thread.status = { type: 'active' };
       if (requireRejoin) this.detached.add(thread.id);
+    }
+  }
+  interruptWithoutRecordedBoundary() {
+    for (const { thread, turn } of this.held.values()) {
+      this.finish(thread, turn, 'interrupted', true, true);
+      delete turn.completedAt;
     }
   }
   updateProgress(plan: unknown) {

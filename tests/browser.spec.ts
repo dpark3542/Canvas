@@ -337,6 +337,13 @@ test('bookmarks images and tables without changing code bookmark IDs', async ({ 
     await reply.getByRole('button', { name: `Bookmark ${label}`, exact: true }).click();
     await expect.poll(() => app.metadata.get().sessionBookmarks[id]?.find(bookmark => bookmark.kind === kind)?.id).toMatch(new RegExp(`bookmark:${kind}:0$`));
   }
+  const savedIds = app.metadata.get().sessionBookmarks[id].map(bookmark => bookmark.id);
+  fixture.codex.omitHistoryItemTimes = true;
+  await app.agent.open({ cwd: fixture.otherCwd });
+  await app.agent.open({ path: id });
+  for (const savedId of savedIds) {
+    await expect(reply.locator(`[data-bookmark-id="${savedId}"] .block-bookmark`)).toHaveText('★');
+  }
   await page.reload();
   await page.getByRole('button', { name: 'Open conversation details' }).click();
   const details = page.getByRole('complementary', { name: 'Conversation details' });
@@ -350,4 +357,5 @@ test('bookmarks images and tables without changing code bookmark IDs', async ({ 
     await expect.poll(() => app.metadata.get().sessionBookmarks[id]?.some(bookmark => bookmark.kind === kind)).toBe(false);
   }
   await expect(reply.getByRole('button', { name: 'Remove code block', exact: true })).toBeVisible();
+  fixture.codex.omitHistoryItemTimes = false;
 });

@@ -192,3 +192,46 @@ test('native interruption prints only correlated hook and review diagnostics and
   assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
   assert.equal(fixture.requests.filter(r => r.method === 'turn/start').length, 1);
 });
+
+test('untimed history interruption cannot terminate or duplicate a live native turn', { timeout: 25_000 }, async t => {
+  const fixture = await createFixture();
+  fixture.codex.normalizeActiveHistoryAsInterrupted = true;
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const session = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.command(session, { type: 'prompt', message: 'no-tool-held' });
+  // Exercise the periodic reconciliation before explicit admission.
+  const queries = () => fixture.requests.filter(r => r.method === 'thread/turns/list').length;
+  const initial = queries();
+  const deadline = Date.now() + 12_000;
+  while (queries() < initial + 2) {
+    assert(Date.now() < deadline, 'Periodic reconciliation did not run.');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  await new Promise(resolve => setTimeout(resolve, 100));
+  assert(app.agent.snapshot().transcript.busy);
+  await app.agent.command(session, { type: 'prompt', message: 'steer live turn', streamingBehavior: 'steer' });
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/start').length, 1);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/steer').length, 1);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+  fixture.releaseThoughts();
+});
+
+test('untimed interruption is accepted when the native thread remains idle', { timeout: 25_000 }, async t => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const session = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.command(session, { type: 'prompt', message: 'no-tool-held' });
+  await new Promise(resolve => setTimeout(resolve, 150));
+  fixture.codex.interruptWithoutRecordedBoundary();
+  const deadline = Date.now() + 18_000;
+  while (app.agent.snapshot().transcript.busy) {
+    assert(Date.now() < deadline, 'Native idle never corroborated the interruption.');
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  assert(app.agent.snapshot().transcript.messages.some(message => message.role === 'assistant' && message.stopReason === 'aborted'));
+  await app.agent.command(session, { type: 'prompt', message: 'after interruption' });
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/start').length, 2);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+});

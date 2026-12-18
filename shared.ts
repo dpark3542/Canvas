@@ -7,7 +7,7 @@ export type ToolGroupInfo = { integration?: string };
 
 export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
 
-export type TextBlock = { type: 'text'; text: string; startedAtMs?: number };
+export type TextBlock = { type: 'text'; text: string; startedAtMs?: number; itemId?: string };
 export type ImageBlock = { type: 'image'; mimeType: string } & ({ data: string } | { attachment: string });
 export type ActivityTiming = { startedAtMs?: number; completedAtMs?: number; durationMs?: number };
 export type ThinkingSource = 'reasoning' | 'plan' | 'hookPrompt';
@@ -50,11 +50,11 @@ export type CanvasAgentEvent =
 
 export type AssistantMessageEvent =
   | { type: 'progress'; contentIndex: number; progress: ProgressBlock }
-  | { type: 'text_start'; contentIndex: number; startedAtMs?: number }
+  | { type: 'text_start'; contentIndex: number; startedAtMs?: number; itemId?: string }
   | { type: 'thinking_start'; contentIndex: number; startedAtMs?: number; source?: ThinkingSource }
   | { type: 'text_delta'; contentIndex: number; delta: string }
   | { type: 'thinking_delta'; contentIndex: number; delta: string }
-  | { type: 'text_end'; contentIndex: number; content: string }
+  | { type: 'text_end'; contentIndex: number; content: string; itemId?: string }
   | { type: 'thinking_replace'; contentIndex: number; content: string }
   | { type: 'thinking_end'; contentIndex: number; content: string; completedAtMs?: number }
   | { type: 'toolcall_start'; contentIndex: number; id: string; toolName: string }
@@ -123,7 +123,7 @@ export type Bootstrap = { homeDirectory: string; metadata: Metadata; sessions: S
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
   | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; capabilities?: CapabilitySelection[]; streamingBehavior?: 'steer' | 'followUp' }
-  | { type: 'abort'; source?: 'button' | 'escape' }
+  | { type: 'abort'; source?: 'button' }
   | ({ type: 'goal' } & GoalAction)
   | { type: 'get_available_models' }
   | { type: 'get_available_thinking_levels' }
@@ -233,11 +233,11 @@ export function reduceTranscript(value: Transcript, event: CanvasAgentEvent): Tr
       let argumentText = value.argumentText;
       switch (update.type) {
         case 'progress': content[i] = update.progress; break;
-        case 'text_start': content[i] = { type: 'text', text: '', ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
+        case 'text_start': content[i] = { type: 'text', text: '', ...(update.itemId ? { itemId: update.itemId } : {}), ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
         case 'thinking_start': content[i] = { type: 'thinking', thinking: '', ...(update.source ? { source: update.source } : {}), ...(update.startedAtMs !== undefined ? { startedAtMs: update.startedAtMs } : {}) }; break;
         case 'text_delta': content[i] = { ...(block?.type === 'text' ? block : {}), type: 'text', text: (block?.type === 'text' ? block.text : '') + update.delta }; break;
         case 'thinking_delta': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: (block?.type === 'thinking' ? block.thinking : '') + update.delta }; break;
-        case 'text_end': content[i] = { ...(block?.type === 'text' ? block : {}), type: 'text', text: update.content }; break;
+        case 'text_end': content[i] = { ...(block?.type === 'text' ? block : {}), type: 'text', text: update.content, ...(update.itemId ? { itemId: update.itemId } : {}) }; break;
         case 'thinking_replace':
         case 'thinking_end': content[i] = { ...(block?.type === 'thinking' ? block : {}), type: 'thinking', thinking: update.content, ...(update.type === 'thinking_end' && update.completedAtMs !== undefined ? { completedAtMs: update.completedAtMs } : {}) }; break;
         case 'toolcall_start':

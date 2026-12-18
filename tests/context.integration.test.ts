@@ -185,3 +185,44 @@ test('startup probes background models in order without blocking chats or sendin
   assert.deepEqual(fixture.codex.backgroundRequests.filter(r => r.method === 'turn/start').map(r => (r.params as { model: string }).model),
     ['fixture', 'fixture-text', 'fixture-text']);
 });
+
+test('individual bookmark saves merge and survive metadata reload; native text IDs survive history replay without timestamps', async t => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const { sessionId } = (await app.agent.open({ cwd: fixture.cwd })).state!;
+  await app.agent.command(sessionId, { type: 'prompt', message: 'Example code' });
+  const deadline = Date.now() + 4000;
+  while (app.agent.snapshot().transcript.busy) {
+    assert(Date.now() < deadline);
+    await new Promise(resolve => setTimeout(resolve, 20));
+  }
+  const first = () => app.agent.snapshot().transcript.messages.flatMap(m => m.role === 'assistant' ? m.content : []).find(b => b.type === 'text');
+  const nativeId = first()?.itemId;
+  const liveTime = first()?.startedAtMs;
+  assert(nativeId, 'Live projection should carry the native text item ID.');
+  const connected = await fetch(app.url + '/api/connect', { method: 'POST', headers: { Authorization: 'Bearer ' + app.token, 'X-Canvas-Request': '1', Origin: app.url } });
+  const cookie = connected.headers.get('set-cookie')!.split(';', 1)[0];
+  const post = (operation: object) => fetch(app.url + '/api/bookmarks', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1', Origin: app.url, Cookie: cookie },
+    body: JSON.stringify({ path: sessionId, operation }),
+  });
+  const source = 'item:' + encodeURIComponent(nativeId);
+  const make = (kind: 'code' | 'table') => ({ id: source + '|bookmark:' + kind + ':0', source, kind, label: kind, updated: Date.now() });
+  const a = make('code'), b = make('table');
+  const results = await Promise.all([a, b].map(bookmark => post({ type: 'add', bookmark })));
+  assert.deepEqual(results.map(r => r.status), [200, 200]);
+  assert.equal((await post({ type: 'add', bookmark: a })).status, 200);
+  const disk = new MetadataStore(app.metadata.path);
+  await disk.load();
+  assert.deepEqual(disk.get().sessionBookmarks[sessionId].map(b => b.id).sort(), [a.id, b.id].sort());
+  fixture.codex.omitHistoryItemTimes = true;
+  await app.agent.open({ cwd: fixture.otherCwd });
+  await app.agent.open({ path: sessionId });
+  assert.equal(first()?.itemId, nativeId);
+  assert.equal(typeof liveTime, 'number');
+  assert.equal(first()?.startedAtMs, undefined, 'Replayed native item has no timestamp.');
+  assert.equal((await post({ type: 'remove', id: a.id })).status, 200);
+  await disk.load();
+  assert.deepEqual(disk.get().sessionBookmarks[sessionId].map(b => b.id), [b.id]);
+});

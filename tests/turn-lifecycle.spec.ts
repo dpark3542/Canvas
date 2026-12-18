@@ -153,3 +153,27 @@ for (const withTool of [true, false]) test(`an accepted steer freezes the preced
     await fixture.close();
   }
 });
+
+test('Escape never interrupts a live conversation; Stop still works', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    const working = page.locator('.work-log[data-work-state="working"]');
+    await prompt.fill('no-tool-held');
+    await prompt.press('Enter');
+    await expect(working).toBeVisible();
+    await prompt.press('Escape');
+    await page.keyboard.press('Escape');
+    await expect(working).toBeVisible();
+    expect(fixture.requests.filter(r => r.method === 'turn/interrupt')).toHaveLength(0);
+    await page.getByRole('button', { name: 'Interrupt generation' }).click();
+    await expect(working).toHaveCount(0);
+    expect(fixture.requests.filter(r => r.method === 'turn/interrupt')).toHaveLength(1);
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});
