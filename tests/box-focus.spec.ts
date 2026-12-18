@@ -269,8 +269,12 @@ test('expanded Python matches regular code blocks and copies the original shell 
     await prompt.fill('python-tool-overlay');
     await prompt.press('Enter');
     await page.getByTitle('Show activity').click();
-    await page.locator('.tool-block > summary').filter({ hasText: 'python3 -' }).click();
+    const rows = page.locator('.tool-block > summary');
+    await expect(rows.filter({ hasText: 'python3 -' }).locator('[data-tool-icon="python"]')).toHaveCount(1);
+    await expect(rows.filter({ hasText: 'python demo.py' }).locator('[data-tool-icon="python"]')).toHaveCount(1);
+    await rows.filter({ hasText: 'python3 -' }).click();
     const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(overlay.locator('[data-tool-icon="python"]')).toHaveCount(1);
     const python = overlay.locator('pre[data-language="python"]');
     const source = 'def f(x):\n    return x + 1\n\nprint(f(4))';
     await expect(python).toHaveJSProperty('textContent', source);

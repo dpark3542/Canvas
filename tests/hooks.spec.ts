@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
-import { readFile, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
@@ -24,14 +24,22 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     }
     return request<T>(method, params);
   };
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  const dataDir = join(fixture.root, 'ui');
+  await mkdir(dataDir);
+  await writeFile(join(dataDir, 'ui.json'), JSON.stringify({ version: 1, groups: [], sessionGroups: {}, sessionDirs: [], sidebarCollapsed: false, ungroupedCollapsed: false, autoShutdownEnabled: true }));
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir, dev: true, codex: fixture.codex });
   try {
     const sessionId = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
     await page.goto(`${app.url}/#${app.token}`);
     const trigger = page.getByRole('button', { name: 'Hooks, 1 needs review', exact: true });
     await expect(trigger.locator('svg')).toBeVisible();
     await expect(trigger).toHaveText('1');
-    const settings = page.getByRole('button', { name: 'Settings', exact: true }).locator('svg');
+    const settingsButton = page.getByRole('button', { name: 'Settings', exact: true });
+    await settingsButton.click();
+    await expect(page.getByRole('switch', { name: 'Context', exact: true })).toBeVisible();
+    await expect(page.getByRole('switch', { name: 'Auto shutdown', exact: true })).toHaveCount(0);
+    await settingsButton.click();
+    const settings = settingsButton.locator('svg');
     const hookIcon = trigger.locator('svg');
     for (const colorScheme of ['light', 'dark'] as const) {
       await page.emulateMedia({ colorScheme });
@@ -42,10 +50,10 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     }
     await trigger.focus();
     await trigger.press('Enter');
-    const panel = page.locator('.hooks-popover');
+    const panel = page.locator('.sidebar-hooks .hooks-popover');
     await expect(panel.getByText('Codex Hooks', { exact: true })).toBeVisible();
     await expect(panel.getByText('Canvas Hooks', { exact: true })).toHaveCount(0);
-    await expect(panel.getByRole('region', { name: 'Auto shutdown hook' })).toHaveCount(0);
+    await expect(page.getByRole('timer', { name: 'Time until shutdown' })).toHaveCount(0);
     const row = panel.getByRole('region', { name: 'Stop hook' });
     await expect(row.getByText('Needs review · Skipped')).toBeVisible();
     await expect(row.getByText(project.command, { exact: true })).toBeVisible();
@@ -73,60 +81,5 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     expect(writes[1]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.enabled`, mergeStrategy: 'upsert', value: false }], reloadUserConfig: true });
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
-  } finally { await app.close(); await fixture.close(); }
-});
-
-test('Canvas Hooks only appears when auto-shutdown is enabled, even without Codex hooks', async ({ page }) => {
-  const fixture = await createFixture();
-  const shutdownHook = join(fixture.root, 'idle check.mjs');
-  const shutdownHookConfig = join(fixture.root, 'hooks.json');
-  await writeFile(shutdownHook, 'process.exit(1)');
-  await writeFile(shutdownHookConfig, JSON.stringify({ unrelated: true }));
-  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true,
-    codex: fixture.codex, supervisor: { token: 'a'.repeat(64), launchToken: 'b'.repeat(64), shutdownHookConfig, updates: false, shutdown() {} } });
-  try {
-    await page.route('**/api/hooks', route => route.fulfill({ json: { available: false, hooks: [] } }));
-    await page.goto(`${app.url}/#${app.token}`);
-    const hooks = page.getByRole('button', { name: 'Hooks', exact: true });
-    const settings = page.getByRole('button', { name: 'Settings', exact: true });
-    const toggle = page.getByRole('switch', { name: 'Auto shutdown' });
-    const panel = page.locator('.hooks-popover');
-    await hooks.click();
-    await expect(panel.getByText('Unavailable', { exact: true })).toBeVisible();
-    await expect(panel.getByText('Canvas Hooks', { exact: true })).toHaveCount(0);
-    await settings.click();
-    await expect(toggle).not.toBeChecked();
-    await toggle.click();
-    await expect(toggle).toBeChecked();
-    await hooks.click();
-    await expect(panel.getByText('Canvas Hooks', { exact: true })).toBeVisible();
-    const hook = panel.getByRole('region', { name: 'Auto shutdown hook' });
-    const path = hook.getByRole('textbox', { name: 'Script path' });
-    const save = hook.getByRole('button', { name: 'Save', exact: true });
-    await expect(hook.getByText('Not configured', { exact: true })).toBeVisible();
-    await path.fill('./relative.mjs');
-    await save.click();
-    await expect(hook.getByRole('alert')).toContainText('absolute path');
-
-    await path.fill(shutdownHook);
-    await path.press('Enter');
-    await expect(hook.getByText('Configured', { exact: true })).toBeVisible();
-    expect(JSON.parse(await readFile(shutdownHookConfig, 'utf8'))).toEqual({ unrelated: true, autoShutdown: shutdownHook });
-    await page.reload();
-    await hooks.click();
-    await expect(path).toHaveValue(shutdownHook);
-    await settings.click();
-    await toggle.click();
-    await expect(toggle).not.toBeChecked();
-    await hooks.click();
-    await expect(panel.getByText('Canvas Hooks', { exact: true })).toHaveCount(0);
-    await settings.click();
-    await toggle.click();
-    await hooks.click();
-    await expect(path).toHaveValue(shutdownHook);
-    await path.clear();
-    await save.click();
-    await expect(hook.getByText('Not configured', { exact: true })).toBeVisible();
-    expect(JSON.parse(await readFile(shutdownHookConfig, 'utf8'))).toEqual({ unrelated: true });
   } finally { await app.close(); await fixture.close(); }
 });

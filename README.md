@@ -25,16 +25,6 @@ For development:
 npm run dev
 ```
 
-### Auto shutdown hook
-
-Auto shutdown defaults to off. Turn it on in **Settings → Auto shutdown**, then set the absolute path to a trusted local script in **Hooks → Canvas Hooks**. Turning the setting off hides Canvas Hooks and stops scheduling without clearing the saved path. The path is stored in `~/.canvas/hooks.json` (on Windows, `%USERPROFILE%/.canvas/hooks.json`). There are no launch flags and saving does not require a restart.
-
-On success, the script should print one timezone-qualified timestamp (for example, `2026-12-11T23:00:00Z`) or `null` for no scheduled shutdown. Canvas checks again one minute before the reported deadline, or on the next check if the deadline is already less than a minute away. A later timestamp moves the cutoff. If the timestamp is unchanged, Canvas stops at that deadline without calling the script again. The countdown appears beside Hooks. A confirmed deadline interrupts active work instead of waiting for chats, the queue, or browser tabs to become idle. While the countdown is active, a visible, supported browser tab requests a screen wake lock. Hidden tabs and remote hosts are not kept awake by this API.
-
-A missing, invalid, or earlier timestamp, a nonzero exit, or a ten-second timeout keeps Canvas running. Canvas retries after one minute. An exit code alone no longer schedules shutdown. This closes Canvas and its Codex connection, not the machine.
-
-JavaScript scripts run with the same Node executable as Canvas. Shell scripts (`.sh`) use Bash if available; Windows PowerShell scripts (`.ps1`) use the installed Windows PowerShell and its normal execution policy. Other executable files run directly. The script runs from Canvas's launch directory with your local account permissions. Use a script you trust, ideally outside directories your agents can edit.
-
 ## Behavior
 
 - Create, list, resume, rename, branch, archive, and delete Codex conversations in a working directory. Archive chat only hides an idle chat in Canvas; it does not change native Codex history. Canvas has no archive view. Delete chat removes Codex history (and may remove spawned subagent chats) without another prompt. Right-click empty space in the session list and choose **New folder** to create a top-level folder immediately. Right-click a folder to create a **New chat** there or edit its **Working directory** in place. In **Working directory**, type an absolute path or a path starting with `~` to see matching folders. Right-click **Unsorted** to start a chat in your home directory. A folder’s working directory applies only to new chats. Editing that directory or moving an existing chat leaves the existing chat’s working directory unchanged.

@@ -82,7 +82,7 @@ export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumptio
 export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram' | 'image' | 'table'; label: string; updated: number };
 export const sidebarSizes = { min: 220, max: 480, left: 284, right: 276 } as const;
 export type Preferences = {
-  groups: Folder[]; sessionGroups: Record<string, string>; sessionOrder?: string[]; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean; autoShutdownEnabled?: boolean;
+  groups: Folder[]; sessionGroups: Record<string, string>; sessionOrder?: string[]; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean;
 };
 export type Metadata = Preferences & {
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;
@@ -119,7 +119,7 @@ export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: UsageReadout; error?: string;
   runningSessions: string[]; wakePendingSessions?: PendingCommandWake[]; goal?: ThreadGoal | null;
 };
-export type Bootstrap = { homeDirectory: string; metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownHookEditable?: boolean };
+export type Bootstrap = { homeDirectory: string; metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
   | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; capabilities?: CapabilitySelection[]; streamingBehavior?: 'steer' | 'followUp' }

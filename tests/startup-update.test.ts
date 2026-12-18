@@ -57,7 +57,6 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
   const workerFile = 'scripts/update-supervisor.mjs';
   const worker = await readFile(workerFile, 'utf8');
   await writeFile(join(checkout, workerFile), worker);
-  await writeFile(join(checkout, 'scripts/shutdown-hook.mjs'), await readFile('scripts/shutdown-hook.mjs'));
   await writeFile(join(checkout, '.gitignore'), '.cache/\nnode_modules/\n');
   await writeFile(join(checkout, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', type: 'module', scripts: { build: 'node --check server/index.ts' } }));
   await writeFile(join(checkout, 'package-lock.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'fixture', version: '1.0.0' } } }));

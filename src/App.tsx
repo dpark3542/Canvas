@@ -11,7 +11,7 @@ import { hasUnsentNoteDraft, removeNote } from './Notes.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
 import { Composer } from './Composer.tsx';
 import { getDraft, loadDraft, saveDraft, type Draft } from './drafts.ts';
-import { hasUnsavedPromptDraft, hasUnsentPromptDraft, takeUpdateResume, Updater } from './Updater.tsx';
+import { hasUnsavedPromptDraft, takeUpdateResume, Updater } from './Updater.tsx';
 import { GoalCard, GoalDialog } from './Goal.tsx';
 import { BackgroundWakeCard } from './ComposerStatus.tsx';
 import { goalSlashCommand, type GoalAction, type ThreadGoal } from '../goals.ts';
@@ -20,7 +20,6 @@ import { Icon } from './Icon.tsx';
 import { SelectionExpansion } from './selection.ts';
 import { matches, shortcuts } from './shortcuts.ts';
 import { SessionHeaderTitle } from './SessionHeaderTitle.tsx';
-import { useShutdownWakeLock } from './useShutdownWakeLock.ts';
 import { useUnreadNotifications } from './unreadNotifications.ts';
 import { listenForSessionMouseButtons, SessionHistory } from './sessionHistory.ts';
 
@@ -54,9 +53,6 @@ const mobileLayout = '(max-width: 760px)';
 export function App() {
   const [boot, setBoot] = useState<Bootstrap>();
   const [metadata, setMetadata] = useState<Metadata>();
-  const [shutdownDeadline, setShutdownDeadline] = useState<number>();
-  const scheduledShutdown = metadata?.autoShutdownEnabled === true ? shutdownDeadline : undefined;
-  useShutdownWakeLock(scheduledShutdown !== undefined);
   const [vscodeSSHHost, setVSCodeSSHHost] = useState(loadVSCodeSSHHost);
   useEffect(() => {
     const sync = (event: StorageEvent) => {
@@ -680,11 +676,7 @@ export function App() {
       {metadata && <Sidebar metadata={metadata} loadMcpServers={loadMcpServers} saveMcpIcon={async (server, src) => {
         const saved = await api<Metadata>('/api/mcp-icon', { server, src });
         setMetadata(current => current && { ...current, mcpIconOverrides: saved.mcpIconOverrides });
-      }} homeDirectory={boot?.homeDirectory ?? ''} vscodeSSHHost={vscodeSSHHost} saveVSCodeSSHHost={saveVSCodeSSHHost} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} shutdownHook={boot?.shutdownHook} shutdownDeadline={scheduledShutdown} saveShutdownHook={boot?.shutdownHookEditable ? async path => {
-        const { shutdownHook } = await api<{ shutdownHook: string | null }>('/api/shutdown-hook', { path });
-        setShutdownDeadline(undefined);
-        setBoot(current => current && { ...current, shutdownHook: shutdownHook ?? undefined });
-      } : undefined} sessionDiscovery={sessionDiscovery} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={deleteChat} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      }} homeDirectory={boot?.homeDirectory ?? ''} vscodeSSHHost={vscodeSSHHost} saveVSCodeSSHHost={saveVSCodeSSHHost} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} sessionDiscovery={sessionDiscovery} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={deleteChat} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>
@@ -732,11 +724,11 @@ export function App() {
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
   </div>
     {searchOpen && <SearchAll sessions={allSessions} metadata={metadata} onClose={() => setSearchOpen(false)} onChoose={openSearchResult} />}
-    <Updater enabled={!!boot} onShutdownDeadline={setShutdownDeadline} sessionId={sessionId} promptText={draft.text} isBlocked={shutdown =>
-    !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.annotation-editor, .session-header-edit, .sidebar-hooks[open] .hook-path[data-unsaved], .sidebar-settings[open] .inline-preference-edit, .sidebar-row-context:popover-open .inline-preference-edit') ||
+    <Updater enabled={!!boot} sessionId={sessionId} promptText={draft.text} isBlocked={() =>
+    !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.annotation-editor, .session-header-edit, .sidebar-settings[open] .inline-preference-edit, .sidebar-row-context:popover-open .inline-preference-edit') ||
     view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' ||
     !!view.state?.pendingMessageCount || hasUnsentNoteDraft(undefined, metadata?.archivedSessions) ||
-    (shutdown ? hasUnsentPromptDraft(draft, drafts) : hasUnsavedPromptDraft(draftKey, draft, drafts))
+    hasUnsavedPromptDraft(draftKey, draft, drafts)
   } />
   </>;
 }

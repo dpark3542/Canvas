@@ -1,16 +1,21 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 import { homedir } from 'node:os';
 import { resolve } from 'node:path';
 import type { LogSummary } from './interrupt-logs.ts';
 
-export async function nativeInterruptLogSummary(appCwd: string, threadId: string, turnId: string, startedAt: number | undefined, detectedAt: number): Promise<string> {
+// Codex state/src/log_db.rs batches entries on a 10-second timer.
+export const NATIVE_LOG_FLUSH_WAIT_MS = 12_000;
+
+export async function nativeInterruptLogSummary(appCwd: string, threadId: string, turnId: string, startedAt: number | undefined, detectedAt: number, waitForFlush = () => delay(NATIVE_LOG_FLUSH_WAIT_MS, undefined, { ref: false })): Promise<string> {
   const home = resolve(appCwd, process.env.CODEX_HOME || resolve(homedir(), '.codex'));
   // Diagnostics must never start, restart, or otherwise contact the native
   // app-server. The standard CODEX_HOME (including its log subdir) is read
   // directly; a custom log database path may be unavailable.
   const dirs = [home, resolve(home, 'log')];
-  // Allow the native writer to flush terminal logs; this never delays the UI.
-  await new Promise(resolve => setTimeout(resolve, 350));
+  // Keep the query interval anchored to the interrupted turn, but allow the
+  // delayed write to commit before reading. This does not delay chat or exit.
+  await waitForFlush();
   const summary = await new Promise<LogSummary>(resolveResult => {
     let worker: Worker;
     try {

@@ -32,7 +32,7 @@ export function summarizeRows(rows: Row[]): Evidence[] {
     if (!/^codex_(?:core|app_server_protocol|app_server|thread_store|rollout|hooks|state|api|client|exec)(?:::|$)/.test(row.target)) continue;
     const exact = row.exact === 1;
     // Same-thread is not same-turn; skip records explicitly naming another turn.
-    if (!exact && /(?:turn[._ ]id|turn id)[=:\s`"']+[0-9a-f]{8}-[0-9a-f-]{27,}/i.test(row.body)) continue;
+    if (!exact && /(?:turn[._ ]id|sub[._ ]id|turn id)[=:\s`"']+[0-9a-f]{8}-[0-9a-f-]{27,}/i.test(row.body)) continue;
     for (const [category, pattern] of patterns) {
       if (!pattern.test(row.body)) continue;
       if (!exact && category === 'unknown turn history item') continue;

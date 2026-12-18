@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { inlinePython } from '../src/python-command.ts';
+import { inlinePython, isPythonCommand } from '../src/python-command.ts';
 
 test('extracts literal Python from launcher wrappers, inline flags, and script input', () => {
   const script = 'def f(x):\n    return x + 1\n\nprint(f(4))';
@@ -19,4 +19,21 @@ test('leaves file invocations, shell expansion, and mixed commands unchanged', (
     "python - <<PY\nprint('$HOME')\nPY", "python - <<'PY'\nprint(2)\nPY\necho done",
     "python - <<'PY'\nprint(2)\nPY\necho done\nPY", "cat <<'PY'\nprint(2)\nPY",
   ]) assert.equal(inlinePython(command), undefined, command);
+});
+
+test('recognizes Python invocations independently of extractable inline source', () => {
+  for (const command of [
+    'python demo.py', 'python3 -m pytest', 'python3.13 -V', 'py -3.12 demo.py',
+    '/home/user/.venv/bin/python -c "print(2)"',
+    String.raw`& 'C:\Program Files\Python\python.exe' demo.py`,
+    String.raw`"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -Command py -3 demo.py`,
+    String.raw`cmd.exe /c "python.exe -m pytest"`,
+    "/bin/zsh -lc 'python3 -m pytest'", "python - <<'PY'\nprint(2)\nPY",
+    "@'\r\nprint(2)\r\n'@ | py -3 -",
+  ]) assert.equal(isPythonCommand(command), true, command);
+  for (const command of [
+    'echo python', 'grep python requirements.txt', 'python-config --version', 'python3.12-config',
+    'pip install python', 'pythonista demo.py', './python_script.py', 'npm run python',
+    'cat python.py | head', 'notpython -m pytest',
+  ]) assert.equal(isPythonCommand(command), false, command);
 });

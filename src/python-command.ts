@@ -1,10 +1,21 @@
-import { shellCommandLabel } from './activity.ts';
+import { shellCommandLabel } from './shell-command.ts';
 
 const executable = String.raw`python(?:3(?:\.\d+)?)?(?:\.exe)?`;
-const launcher = String.raw`(?:&[ \t]+)?(?:"(?:[^"\n]+[\\/])?${executable}"|(?:[^\s"'|;&<>]+[\\/])?${executable}|py(?:\.exe)?(?:[ \t]+-3(?:\.\d+)?)?)(?:[ \t]+-(?:u|B|I|E|S|s))*`;
+const launcher = String.raw`(?:&[ \t]+)?(?:"(?:[^"\n]+[\\/])?${executable}"|'(?:[^'\n]+[\\/])?${executable}'|(?:[^\s"'|;&<>]+[\\/])?${executable}|py(?:\.exe)?(?:[ \t]+-3(?:\.\d+)?)?)(?:[ \t]+-(?:u|B|I|E|S|s))*`;
 const runStdin = new RegExp(String.raw`^${launcher}[ \t]+-[ \t]*$`, 'i');
 const runInline = new RegExp(String.raw`^${launcher}[ \t]+-c[ \t]+([\s\S]+)$`, 'i');
 const heredoc = new RegExp(String.raw`^${launcher}(?:[ \t]+-)?[ \t]*<<[ \t]*(['"])([A-Za-z_][\w]*)\1[ \t]*\n([\s\S]*)$`, 'i');
+
+// Identify the interpreter invocation, regardless of whether its source is
+// available (a script path, module, stdin, or inline source).
+const startsPython = new RegExp(String.raw`^${launcher}(?=$|[\s<>])`, 'i');
+
+export function isPythonCommand(command: string): boolean {
+  const shell = shellCommandLabel(command).replace(/\r\n/g, '\n');
+  if (startsPython.test(shell)) return true;
+  const pipe = /^@'\n([\s\S]*?)\n'@[ \t]*\|[ \t]*(.+)$/.exec(shell);
+  return !!pipe && runStdin.test(pipe[2]) && !/^'@/m.test(pipe[1]);
+}
 
 // Read only literal source present in a command. Do not guess at expansions,
 // command chains, arbitrary shell syntax, or the contents of a script path.

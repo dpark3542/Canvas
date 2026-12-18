@@ -53,7 +53,7 @@ export function Disclosure({ summary, summaryClassName, children, initialOpen = 
 }
 
 export function ToolIcon({ kind, server }: { kind: Parameters<typeof Icon>[0]['name']; server?: string }) {
-  return <span className="tool-symbol" aria-hidden="true">{server ? <McpServerIcon server={server} /> : <Icon name={kind} size={16} />}</span>;
+  return <span className="tool-symbol" data-tool-icon={server ? "mcp" : kind} aria-hidden="true">{server ? <McpServerIcon server={server} /> : <Icon name={kind} size={16} />}</span>;
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {

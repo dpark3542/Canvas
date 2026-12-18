@@ -85,3 +85,14 @@ test('observed work boundaries count quiet gaps without adding tool runtimes', (
   assert.equal(activityDuration([], undefined, { endedAtMs: 50_000 }), undefined);
   assert.equal(activityDuration([{ startedAtMs: 50_300, completedAtMs: 50_800 }], undefined, { startedAtMs: 50_200, endedAtMs: 50_000 }), 600);
 });
+
+test('Python commands use the Python icon in every state without changing labels or input', () => {
+  for (const state of ['pending', 'running', 'complete', 'error', 'incomplete'] as const) {
+    const command = 'python demo.py';
+    const display = toolPresentation('bash', { command }, state);
+    assert.equal(display.icon, 'python');
+    assert.equal(display.target, command);
+    assert.equal(display.hint, command);
+    assert.equal(toolPresentation('bash', { command: 'echo python' }, state).icon, 'terminal');
+  }
+});

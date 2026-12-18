@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { Worker } from 'node:worker_threads';
 import { interruptionSummary, TurnDiagnostics, nativeErrorCategory } from '../server/interrupt-diagnostics.ts';
+import { nativeInterruptLogSummary, NATIVE_LOG_FLUSH_WAIT_MS } from '../server/interrupt-log-client.ts';
 import { readLogs, summarizeRows, type LogSummary } from '../server/interrupt-logs.ts';
 
 test('exact turn diagnostics report hook, review, retry and checkpoint observations without exposing payloads', () => {
@@ -48,6 +49,7 @@ test('native log inspection remains read-only and excludes other turns and raw m
   add.run(1000, 'codex_core::tasks', 'WARN', 'turn aborted ' + turn, null);
   add.run(1000, 'codex_core::tasks', 'INFO', 'interrupt received: abort current task, if any', 'thread-one');
   add.run(1000, 'codex_core::tasks', 'TRACE', 'aborting running task sub_id=' + turn, 'thread-one');
+  add.run(1000, 'codex_core::tasks', 'TRACE', 'aborting running task sub_id=' + other, 'thread-one');
   add.run(1000, 'untrusted_target', 'ERROR', 'native runtime panic ' + turn, 'thread-one');
   add.run(900, 'codex_core::tasks', 'WARN', 'turn aborted ' + turn, 'thread-one');
   db.close();
@@ -69,4 +71,27 @@ test('native log inspection remains read-only and excludes other turns and raw m
   await worker.terminate();
   assert.deepEqual(workerResult, result);
   assert.equal(readLogs({ ...query, dirs: [join(home, 'missing')] }).status, 'unavailable');
+});
+
+test('native evidence is queried after the buffered log flush, not at turn completion', async t => {
+  assert.ok(NATIVE_LOG_FLUSH_WAIT_MS > 10_000);
+  const home = await mkdtemp(join(tmpdir(), 'canvas-native-buffer-test-'));
+  const oldHome = process.env.CODEX_HOME;
+  process.env.CODEX_HOME = home;
+  const db = new DatabaseSync(join(home, 'logs_2.sqlite'));
+  t.after(async () => {
+    db.close();
+    if (oldHome === undefined) delete process.env.CODEX_HOME;
+    else process.env.CODEX_HOME = oldHome;
+    await rm(home, { recursive: true, force: true });
+  });
+  db.exec('CREATE TABLE logs(ts INTEGER, target TEXT, level TEXT, feedback_log_body TEXT, thread_id TEXT)');
+  const turn = '17975abc-aaaa-4bbb-8ccc-000000000003';
+  const startedAt = 990_000, detectedAt = 1_000_000;
+  assert.deepEqual(readLogs({ dirs: [home], threadId: 'thread', turnId: turn, fromMs: startedAt, toMs: detectedAt + 1000 }).evidence, []);
+  const summary = await nativeInterruptLogSummary(home, 'thread', turn, startedAt, detectedAt, async () => {
+    // The native database writer commits this entry after the interrupted event.
+    db.prepare('INSERT INTO logs VALUES (?,?,?,?,?)').run(1000, 'codex_core::tasks', 'TRACE', 'aborting running task sub_id=' + turn, 'thread');
+  });
+  assert.match(summary, /native task cancellation started ×1 \(exact turn\)/);
 });

@@ -26,10 +26,10 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' };
 type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
-export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, shutdownHook, shutdownDeadline, saveShutdownHook, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
   loadMcpServers: (sessionId: string | undefined, signal?: AbortSignal) => Promise<{ servers: McpServerRow[] }>; saveMcpIcon: (server: string, src: string | null) => Promise<void>;
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
-  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; shutdownHook?: string; shutdownDeadline?: number; saveShutdownHook?: (path: string) => Promise<void>; sessionDiscovery: SessionDiscoveryStatus; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
+  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; sessionDiscovery: SessionDiscoveryStatus; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
   onNew: (folderId: string) => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
@@ -48,7 +48,6 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   const contextEnabled = metadata.contextEnabled === true;
   const notePolishEnabled = metadata.notePolishEnabled === true;
   const autoUpdateEnabled = metadata.autoUpdateEnabled !== false;
-  const autoShutdownEnabled = metadata.autoShutdownEnabled === true;
   const [dragged, setDragged] = useState<string>();
   const [draggedFolder, setDraggedFolder] = useState<string>();
   const [sessionTarget, setSessionTarget] = useState<{ path: string; position: 'before' | 'after' }>();
@@ -347,10 +346,6 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
               onClick={() => onSave({ ...metadata, notePolishEnabled: !notePolishEnabled })}>
               <span>Auto polish notes</span><span className="context-switch-track" aria-hidden="true" />
             </button>
-            {(saveShutdownHook || shutdownHook) && <button type="button" className="context-switch" role="switch" aria-checked={autoShutdownEnabled}
-              onClick={() => onSave({ ...metadata, autoShutdownEnabled: !autoShutdownEnabled })}>
-              <span>Auto shutdown</span><span className="context-switch-track" aria-hidden="true" />
-            </button>}
             <InlinePreference label="VS Code SSH host" value={vscodeSSHHost} emptyLabel="Local" maxLength={253}
               validate={alias => !alias || validVSCodeSSHHost(alias) ? undefined : 'Enter an SSH host alias, not a URL.'}
               save={alias => {
@@ -362,31 +357,12 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
             </button>}
           </div>
         </details>
-        <HooksMenu autoShutdownEnabled={autoShutdownEnabled && !!(saveShutdownHook || shutdownHook)} shutdownHook={shutdownHook} saveShutdownHook={saveShutdownHook} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
+        <HooksMenu sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
         <McpMenu key={sessionId} sessionId={sessionId} overrides={metadata.mcpIconOverrides} load={loadMcpServers} save={saveMcpIcon} />
-        {autoShutdownEnabled && shutdownDeadline !== undefined && <ShutdownCountdown key={shutdownDeadline} deadline={shutdownDeadline} />}
         </div>
       </div>
     </aside>
   </>;
-}
-
-function ShutdownCountdown({ deadline }: { deadline: number }) {
-  const [seconds, setSeconds] = useState(() => Math.max(0, Math.ceil((deadline - Date.now()) / 1000)));
-  useEffect(() => {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    function update() {
-      const remaining = Math.max(0, deadline - Date.now());
-      setSeconds(Math.ceil(remaining / 1000));
-      if (remaining > 0) timer = setTimeout(update, remaining % 1000 || 1000);
-    }
-    update();
-    return () => clearTimeout(timer);
-  }, [deadline]);
-  const time = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'long' }).format(deadline);
-  return <span className="shutdown-countdown" role="timer" aria-label="Time until shutdown" title={time}>
-    <Icon name="clock" />{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
-  </span>;
 }
 
 function InlinePreference({ label, icon, value, emptyLabel = '', maxLength, disabled, validate, save, suggest }: {

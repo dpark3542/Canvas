@@ -2,7 +2,6 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { loadDraft, type Draft } from './drafts.ts';
 
 const endpoint = '/api/update/status';
-const draftPrefix = 'canvas.draft.';
 export const updateResumeKey = 'canvas.update.resume';
 
 export function takeUpdateResume() {
@@ -26,26 +25,15 @@ export function hasUnsavedPromptDraft(key: string, current: Draft, drafts: Recor
     Object.entries(drafts).some(([id, draft]) => id !== key && differsFromStorage(id, draft));
 }
 
-export function hasUnsentPromptDraft(current: Draft, drafts: Record<string, Draft>) {
-  if (hasDraft(current) || Object.values(drafts).some(hasDraft)) return true;
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (key?.startsWith(draftPrefix) && hasDraft(loadDraft(key.slice(draftPrefix.length)))) return true;
-    }
-  } catch { /* The live draft remains protected when storage is unavailable. */ }
-  return false;
-}
+type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'ready'; generation?: string; revision: string };
 
-type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'stopping' | 'ready'; shutdown?: boolean; shutdownDeadline?: number | null; generation?: string; revision: string };
-
-export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownDeadline }: {
-  enabled: boolean; isBlocked: (shutdown: boolean) => boolean; sessionId?: string; promptText: string; onShutdownDeadline?: (deadline?: number) => void;
+export function Updater({ enabled, isBlocked, sessionId, promptText }: {
+  enabled: boolean; isBlocked: () => boolean; sessionId?: string; promptText: string;
 }) {
-  const [phase, setPhase] = useState<'update' | 'shutdown' | 'disconnected'>();
-  const latest = useRef({ isBlocked, sessionId, promptText, onShutdownDeadline });
+  const [phase, setPhase] = useState<'update'>();
+  const latest = useRef({ isBlocked, sessionId, promptText });
   const overlay = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => { latest.current = { isBlocked, sessionId, promptText, onShutdownDeadline }; });
+  useLayoutEffect(() => { latest.current = { isBlocked, sessionId, promptText }; });
   useLayoutEffect(() => { if (phase) overlay.current?.focus({ preventScroll: true }); }, [phase]);
 
   useEffect(() => {
@@ -55,7 +43,6 @@ export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownD
     if (!app) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let locked: string | undefined;
-    let shuttingDown = false;
     let revision: string | undefined;
     let lockedSession: string | undefined;
     let restoreFocus: HTMLElement | undefined;
@@ -75,14 +62,14 @@ export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownD
     interactionEvents.forEach(type => window.addEventListener(type, blockInteraction, { capture: true, passive: false }));
     document.addEventListener('compositionstart', beginComposition, true);
     document.addEventListener('compositionend', endComposition, true);
-    const blocked = (shutdown = false) => {
+    const blocked = () => {
       const prompt = app.querySelector<HTMLTextAreaElement>('textarea[aria-label="Prompt"]');
-      return composing || (!!prompt && prompt.value !== latest.current.promptText) || latest.current.isBlocked(shutdown) ||
+      return composing || (!!prompt && prompt.value !== latest.current.promptText) || latest.current.isBlocked() ||
         !!app.querySelector('.sidebar-resize[data-resizing]') ||
         !!app.querySelector<HTMLTextAreaElement>('.annotation-editor textarea')?.value ||
         !!app.querySelector<HTMLTextAreaElement>('textarea.private-notes')?.value.trim();
     };
-    function lock(generation: string, shutdown = false) {
+    function lock(generation: string) {
       if (locked === generation) return;
       if (!locked) {
         lockedSession = latest.current.sessionId;
@@ -92,15 +79,13 @@ export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownD
       // Make the UI inert synchronously, before acknowledging to the launcher.
       app!.inert = true;
       restoreFocus?.blur();
-      shuttingDown = shutdown;
-      setPhase(shutdown ? 'shutdown' : 'update');
+      setPhase('update');
     }
     function unlock() {
       if (!locked) return;
       locked = undefined;
       lockedSession = undefined;
       app!.inert = false;
-      shuttingDown = false;
       setPhase(undefined);
       if (restoreFocus?.isConnected) restoreFocus.focus({ preventScroll: true });
       restoreFocus = undefined;
@@ -110,7 +95,7 @@ export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownD
       return fetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1' },
-        body: JSON.stringify({ id, blocked: busy, shutdownBlocked: busy || (!leaving && !locked && blocked(true)), locked, ...(leaving ? { leaving: true } : {}) }),
+        body: JSON.stringify({ id, blocked: busy, locked, ...(leaving ? { leaving: true } : {}) }),
         ...(leaving ? { keepalive: true } : { signal: controller.signal }),
       });
     }
@@ -122,15 +107,11 @@ export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownD
       try {
         const reply = await report();
         if (stopped) return;
-        if (!reply.ok) latest.current.onShutdownDeadline?.(undefined);
         if (reply.status === 404 && !locked) { unavailable = true; return; }
         if (!reply.ok) return;
         const status = await reply.json() as Reply;
         if (stopped || !status || typeof status.revision !== 'string') return;
-        latest.current.onShutdownDeadline?.(!status.shutdown && typeof status.shutdownDeadline === 'number' && Number.isFinite(status.shutdownDeadline)
-          ? status.shutdownDeadline : undefined);
         revision ??= status.revision;
-        if (locked && shuttingDown && status.shutdown) setPhase('shutdown');
         if ((status.phase === 'ready' || status.phase === 'idle') && revision !== status.revision) {
           // A suspended tab may miss ready; only reload when its draft can be restored.
           if (locked || !blocked()) {
@@ -144,17 +125,13 @@ export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownD
           }
         } else if (status.phase === 'prepare' && status.generation) {
           if (locked && locked !== status.generation) unlock();
-          if (!locked && !blocked(status.shutdown)) { lock(status.generation, status.shutdown); delay = 0; }
-        } else if ((status.phase === 'updating' || status.phase === 'stopping') && status.generation) {
-          if (status.shutdown || locked || !blocked()) lock(status.generation, status.shutdown);
+          if (!locked && !blocked()) { lock(status.generation); delay = 0; }
+        } else if (status.phase === 'updating' && status.generation) {
+          if (locked || !blocked()) lock(status.generation);
         } else {
           unlock();
         }
-      } catch {
-        if (!stopped) latest.current.onShutdownDeadline?.(undefined);
-        // Keep the page locked until the supervisor returns or Canvas is relaunched.
-        if (!stopped && locked && shuttingDown) setPhase('disconnected');
-      }
+      } catch { /* Keep an update lock until the supervisor returns. */ }
       finally {
         polling = false;
         if (!stopped && !unavailable) timer = setTimeout(() => { void poll(); }, delay);
@@ -176,8 +153,8 @@ export function Updater({ enabled, isBlocked, sessionId, promptText, onShutdownD
     };
   }, [enabled]);
 
-  const label = phase === 'update' ? 'Updating Canvas' : phase === 'shutdown' ? 'Stopping Canvas' : 'Canvas disconnected';
-  return phase ? <div ref={overlay} className="update-screen" data-phase={phase} role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
-    {phase === 'update' ? <div className="update-badge"><span className="update-spinner" aria-hidden="true" />{label}</div> : phase === 'shutdown' ? 'Stopping…' : label}
+  const label = 'Updating Canvas';
+  return phase ? <div ref={overlay} className="update-screen" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
+    <div className="update-badge"><span className="update-spinner" aria-hidden="true" />{label}</div>
   </div> : null;
 }

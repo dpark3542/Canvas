@@ -9,12 +9,12 @@ import { createFixture } from './fixture.ts';
 
 const supervisorToken = 'a'.repeat(64), launchToken = 'b'.repeat(64);
 
-async function setup(t: TestContext, supervised = true, shutdownHook?: string) {
+async function setup(t: TestContext, supervised = true) {
   const fixture = await createFixture();
   let shutdowns = 0;
   const app = await createCanvasServer({
     port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex,
-    ...(supervised ? { supervisor: { token: supervisorToken, launchToken, shutdownHook, shutdown: () => { ++shutdowns; } } } : {}),
+    ...(supervised ? { supervisor: { token: supervisorToken, launchToken, shutdown: () => { ++shutdowns; } } } : {}),
   });
   t.after(async () => { await app.close(); await fixture.close(); });
   const trusted = { Origin: app.url, 'X-Canvas-Request': '1', 'Content-Type': 'application/json' };
@@ -60,21 +60,20 @@ test('drain is private, locks API mutations, and shuts down only after an idle l
   assert.equal((await control('unlock')).status, 409);
 });
 
-test('a validated scheduled shutdown stops even during an active turn', async t => {
-  const hookPath = '/fixture/scheduled.mjs';
-  const { app, fixture, post, Cookie, shutdowns } = await setup(t, true, hookPath);
-  await app.metadata.update(m => ({ ...m, autoShutdownEnabled: true, autoUpdateEnabled: false }));
+test('legacy shutdown configuration cannot stop Canvas or override the update toggle', async t => {
+  const { app, fixture, post, write, control, shutdowns } = await setup(t);
+  const saved = await write('/api/ui', { ...app.metadata.get(), autoShutdownEnabled: true, autoUpdateEnabled: false });
+  assert.equal(saved.status, 200);
+  assert.equal(Object.hasOwn(await saved.json(), 'autoShutdownEnabled'), false);
+  assert.equal((await write('/api/shutdown-hook', { path: '/fixture/scheduled.mjs' })).status, 404);
   const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
   await app.agent.command(id, { type: 'prompt', message: 'thinking-live' });
-  assert.equal(app.agent.view.transcript.busy, true);
   const auth = { Authorization: `Bearer ${supervisorToken}` };
-  const status = await (await post('/api/update/drain', { action: 'status' }, auth)).json();
-  const stop = { action: 'scheduled-shutdown', hookPath, hookVersion: status.hookVersion };
-  assert.equal((await post('/api/update/drain', stop, { Cookie })).status, 403);
-  assert.equal((await post('/api/update/drain', { ...stop, hookVersion: -1 }, auth)).status, 409);
+  assert.deepEqual(await (await control('status')).json(), { enabled: false });
+  assert.equal((await post('/api/update/drain', { action: 'scheduled-shutdown', hookVersion: 0 }, auth)).ok, false);
+  assert.equal((await post('/api/update/drain', { action: 'shutdown', workVersion: 1 }, auth)).status, 409);
   assert.equal(shutdowns(), 0);
-  assert.equal((await post('/api/update/drain', stop, auth)).status, 200);
-  assert.equal(shutdowns(), 1);
+  assert.equal(app.agent.view.transcript.busy, true);
 });
 
 test('normal Canvas has no supervisor-only drain endpoint', async t => {
