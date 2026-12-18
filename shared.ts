@@ -1,6 +1,7 @@
 import type { ProgressCompletionBatch, ProgressStep, ProgressStepInterval } from './progress.ts';
 import type { CapabilitySelection, CapabilityTag } from './capabilities.ts';
 import type { GoalAction, ThreadGoal } from './goals.ts';
+import type { ToolRenderingRule } from './tool-rendering.ts';
 /** Browser-facing conversation types. They are intentionally Canvas-owned rather
  * than mirroring a particular agent SDK's wire format. */
 export type ToolGroupInfo = { integration?: string };
@@ -95,6 +96,7 @@ export type Metadata = Preferences & {
   folderPromptSessions?: string[];
   rightPaneWidth?: number;
   mcpIconOverrides?: Record<string, string>;
+  toolRenderingRules?: ToolRenderingRule[];
 };
 export type ToolExecution = {
   toolName: string; args: unknown; running: boolean; result?: Pick<ToolResult, 'content' | 'details'> & { edited?: boolean };

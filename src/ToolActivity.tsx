@@ -1,5 +1,5 @@
 import { code, type HighlightResult } from '@streamdown/code';
-import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
 import type { ToolExecution, Transcript } from '../shared.ts';
 import { executionDuration, integrationLabel, shellCommandLabel, toolArguments, toolDuration, toolIntegration, toolPresentation, toolState, type ToolState } from './activity.ts';
 import { Icon } from './Icon.tsx';
@@ -7,14 +7,20 @@ import { McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
 import { copyText } from './CopyButton.tsx';
 import { inlinePython } from './python-command.ts';
 import { prettyToolJson } from './tool-json.ts';
+import { TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
+import { useToolRenderingRules } from './ToolRenderingScope.tsx';
+import { languageForFile, numberedLines, searchGroups, splitMatchedTokens, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
 import './tool-activity.css';
 
-export function ToolOutput({ content, mcp }: { content: unknown; mcp?: boolean }) {
+export function ToolOutput({ content, mcp, rule, command }: { content: unknown; mcp?: boolean; rule?: ToolRenderingRule; command?: string }) {
   if (!Array.isArray(content)) return null;
   return content.map((block, index) => {
     if (block?.type === 'text' && typeof block.text === 'string') {
-      const json = mcp ? prettyToolJson(block.text) : undefined;
-      return json !== undefined || (mcp && block.json)
+      const auto = rule?.output === undefined || rule.output === 'auto';
+      if (!auto && rule.output === 'code' && rule.language) return <ToolCode className="tool-output" key={index} source={block.text} language={rule.language} />;
+      if (!auto && rule.output !== 'text') return <FormattedToolOutput key={index} text={block.text} rule={rule} command={command ?? ''} />;
+      const json = auto && mcp ? prettyToolJson(block.text) : undefined;
+      return json !== undefined || (auto && mcp && block.json)
         ? <ToolCode className="tool-output" key={index} source={json ?? block.text} language="json" />
         : <pre className="tool-output" key={index}>{block.text}</pre>;
     }
@@ -25,7 +31,7 @@ export function ToolOutput({ content, mcp }: { content: unknown; mcp?: boolean }
 
 export function ShellHeadline({ label, command, working, title }: { label: string; command: ReactNode; working?: boolean; title?: string }) {
   return <span className="shell-headline">
-    <span className={`tool-label${working ? ' activity-shimmer' : ''}`}>{label}{command && ' '}</span>
+    <span className={`tool-label${working ? ' activity-shimmer' : ''}`}>{label}{label && command && ' '}</span>
     {command && <span className="tool-hint command-hint" title={title ?? (typeof command === 'string' ? command : undefined)}>{command}</span>}
   </span>;
 }
@@ -52,8 +58,11 @@ export function Disclosure({ summary, summaryClassName, children, initialOpen = 
   }}><summary className={summaryClassName}>{summary}</summary>{(open || keepMounted) && <MotionExpand native>{children()}</MotionExpand>}</details>;
 }
 
-export function ToolIcon({ kind, server }: { kind: Parameters<typeof Icon>[0]['name'] | 'sleep'; server?: string }) {
-  return <span className="tool-symbol" data-tool-icon={server ? "mcp" : kind} aria-hidden="true">{server ? <McpServerIcon server={server} /> : kind === 'sleep' ? <span className="sleep-tool-icon">💤</span> : <Icon name={kind} size={16} />}</span>;
+export function ToolIcon({ kind, server, customIcon }: { kind: Parameters<typeof Icon>[0]['name'] | 'sleep'; server?: string; customIcon?: string }) {
+  const named = (TOOL_RENDERING_ICONS as readonly string[]).includes(customIcon ?? '');
+  const resolved = named ? customIcon as ToolRenderingIcon : kind;
+  return <span className="tool-symbol" data-tool-icon={customIcon && !named ? 'custom' : server && !customIcon ? 'mcp' : resolved} aria-hidden="true">{customIcon && !named
+    ? <span className="custom-tool-icon">{customIcon}</span> : server && !customIcon ? <McpServerIcon server={server} /> : resolved === 'sleep' ? <span className="sleep-tool-icon">💤</span> : <Icon name={resolved} size={16} />}</span>;
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {
@@ -100,21 +109,87 @@ function ToolFileDiff({ patches, source }: { patches: FilePatch[]; source?: stri
   </div>;
 }
 
-function ToolCode({ source, language, ...props }: { source: string; language: 'python' | 'json' } & ComponentPropsWithoutRef<'pre'>) {
+function useToolSyntax(source: string, language: ToolRenderingLanguage) {
   const [highlight, setHighlight] = useState<{ source: string; language: string; tokens: HighlightResult['tokens'] }>();
   useEffect(() => {
-    if (source.length > 32_000) return;
+    if (source.length > 32_000 || language === 'text') return;
     let active = true;
     const ready = ({ tokens }: HighlightResult) => {
       if (active && tokens.map(line => line.map(token => token.content).join('')).join('\n') === source) setHighlight({ source, language, tokens });
     };
-    const result = code.highlight({ code: source, language, themes: code.getThemes() }, ready);
-    if (result) ready(result);
+    try {
+      const result = code.highlight({ code: source, language, themes: code.getThemes() }, ready);
+      if (result) ready(result);
+    } catch { /* Source text is already visible if highlighting is unavailable. */ }
     return () => { active = false; };
   }, [source, language]);
-  return <pre {...props} data-language={language}><code>{highlight?.source === source && highlight.language === language ? highlight.tokens.map((line, row) => (
-    <span key={row}>{row > 0 && '\n'}{line.map((token, index) => <span key={index} style={{ color: typeof token.htmlStyle === 'object' ? token.htmlStyle.color : token.color }}>{token.content}</span>)}</span>
-  )) : source}</code></pre>;
+  return highlight?.source === source && highlight.language === language ? highlight.tokens : undefined;
+}
+
+function tokenColor(token: HighlightResult['tokens'][number][number]) {
+  return typeof token.htmlStyle === 'object' ? token.htmlStyle.color : token.color;
+}
+
+function ToolCode({ source, language, numbers, ...props }: { source: string; language: ToolRenderingLanguage; numbers?: string[] } & ComponentPropsWithoutRef<'pre'>) {
+  const tokens = useToolSyntax(source, language);
+  const renderRow = (row: number) => tokens?.[row]?.map((token, index) => <span key={index} style={{ color: tokenColor(token) }}>{token.content}</span>);
+  return <pre {...props} data-language={language} data-numbered-lines={numbers ? '' : undefined}><code>{numbers
+    ? source.split('\n').map((line, row) => <span className="tool-source-line" data-source-line={numbers[row]} key={row}>{renderRow(row) ?? line}{row + 1 < numbers.length && '\n'}</span>)
+    : tokens ? tokens.map((_, row) => <span key={row}>{row > 0 && '\n'}{renderRow(row)}</span>) : source}</code></pre>;
+}
+
+function FormattedToolOutput({ text, command, rule }: { text: string; command: string; rule: ToolRenderingRule }) {
+  const [raw, setRaw] = useState(false);
+  // Controlled by a cheap raw/structured toggle. No reparsing on time ticks.
+  const formatted = useMemo(() => formattedOutput(text, command, rule), [text, command, rule]);
+  if (!formatted) return <pre className="tool-output">{text}</pre>;
+  return <>
+    <div className="tool-output-mode" role="group" aria-label="Output format">
+      <button type="button" aria-pressed={!raw} onClick={() => setRaw(false)}>Formatted</button>
+      <button type="button" aria-pressed={raw} onClick={() => setRaw(true)}>Raw</button>
+    </div>
+    {raw ? <pre className="tool-output">{text}</pre> : formatted}
+  </>;
+}
+
+function formattedOutput(text: string, command: string, rule: ToolRenderingRule): ReactNode {
+  if (rule.output === 'json') {
+    const json = prettyToolJson(text);
+    if (json !== undefined) return <ToolCode className="tool-output" source={json} language="json" />;
+  } else if (rule.output === 'numbered-lines') {
+    const parsed = numberedLines(text, command);
+    if (parsed) return <ToolCode className="tool-output" source={parsed.source} numbers={parsed.numbers} language={rule.language ?? parsed.language ?? 'text'} />;
+  } else if (rule.output === 'search-results') {
+    const groups = searchGroups(text, command);
+    if (groups) return <div className="tool-search-results">{groups.map(group =>
+      <ToolSearchFile key={group.path} group={group} language={rule.language ?? languageForFile(group.path) ?? 'text'} />
+    )}</div>;
+
+  }
+}
+
+function ToolSearchFile({ group, language }: { group: SearchGroup; language: ToolRenderingLanguage }) {
+  const source = group.lines.map(line => line.text).join('\n');
+  const tokens = useToolSyntax(source, language);
+  let sourceRow = 0;
+  return <div>
+    <div className="tool-search-path">{group.path}</div>
+    {group.lines.map((line, row) => {
+      const rowCount = line.text.split('\n').length;
+      const styled: StyledSourcePart[] | undefined = tokens?.slice(sourceRow, sourceRow + rowCount).flatMap((lineTokens, index) => [
+        ...(index > 0 ? [{ text: '\n' }] : []),
+        ...lineTokens.map(token => ({ text: token.content, color: tokenColor(token) })),
+      ]);
+      sourceRow += rowCount;
+      const pieces = splitMatchedTokens(line.text, styled, line.matches);
+      return <pre key={row} className="tool-output tool-source-line" data-source-line={line.number ?? ''} data-language={language}><code>
+        {pieces.map(({ matched, pieces }, index) => {
+          const content = pieces.map(({ text, color }, j) => color ? <span key={j} style={{ color }}>{text}</span> : text);
+          return matched ? <mark key={index}>{content}</mark> : <span key={index}>{content}</span>;
+        })}
+      </code></pre>;
+    })}
+  </div>;
 }
 
 function mcpOutput(details: unknown) {
@@ -127,22 +202,26 @@ function mcpOutput(details: unknown) {
   return [{ type: 'text', text: JSON.stringify(payload.structuredContent, null, 2), json: true }, ...blocks];
 }
 
-function ToolDetailCard({ command, args, raw, execution, state, busy, source, edit, mcp }: {
-  command?: string; args: unknown; raw?: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string; edit?: boolean; mcp?: boolean;
+function ToolDetailCard({ command, args, raw, execution, state, busy, source, edit, mcp, rule }: {
+  command?: string; args: unknown; raw?: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string; edit?: boolean; mcp?: boolean; rule?: ToolRenderingRule;
 }) {
   const result = execution?.result;
   const contents = result?.content;
   const detail = result?.details;
   const patches = edit ? filePatches(args) : [];
-  const showDiff = patches.some(patch => !!patch.diff);
+  const showDiff = (!rule?.input || rule.input === 'auto') && (!rule?.output || rule.output === 'auto') && patches.some(patch => !!patch.diff);
   const renderedOutput = mcp ? mcpOutput(detail) : undefined;
   const hasOutput = !!renderedOutput?.length || !!contents?.some(block => block.type === 'image' || !!block.text);
   const copyable = command ? contents?.filter(block => block.type === 'text').map(block => block.text).join('\n') : undefined;
   const missingArguments = execution?.record && execution.record.arguments === undefined && args === undefined;
-  const script = command && inlinePython(command);
+  const script = (!rule?.input || rule.input === 'auto' || rule.input === 'python') && command ? inlinePython(command)
+    : rule?.input === 'python' && typeof args === 'string' ? args : undefined;
   const streamingArgs = raw !== undefined && !execution;
   const argsText = showDiff ? undefined : command ? shellCommandLabel(command) : streamingArgs ? raw || 'Preparing arguments…' : JSON.stringify(args, null, 2);
-  const jsonArgs = !mcp || argsText === undefined ? undefined : streamingArgs ? prettyToolJson(argsText) : argsText;
+  const jsonInput = rule?.input === 'json' || mcp && (!rule?.input || rule.input === 'auto');
+  const jsonArgs = !jsonInput || argsText === undefined ? undefined
+    : command ? prettyToolJson(argsText) ?? JSON.stringify(args, null, 2)
+    : streamingArgs ? prettyToolJson(argsText) : argsText;
   return <div className="tool-body tool-detail-card">
     {showDiff ? <ToolFileDiff patches={patches} source={source} /> : <>
     <div className="tool-card-section">
@@ -158,7 +237,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
     <div className="tool-card-section">
       <div className="tool-section-label">{result?.edited ? 'Edited output' : execution?.running && busy && hasOutput ? 'Live output' : 'Output'}</div>
       {hasOutput ? <div className="tool-card-content">
-        <div className="tool-card-output" role="region" aria-label={command ? 'Command output' : 'Tool output'} data-annotation-source={source ? `${source}|output` : undefined}><ToolOutput content={renderedOutput ?? contents} mcp={mcp} /></div>
+        <div className="tool-card-output" role="region" aria-label={command ? 'Command output' : 'Tool output'} data-annotation-source={source ? `${source}|output` : undefined}><ToolOutput content={renderedOutput ?? contents} mcp={mcp} rule={rule} command={command} /></div>
         {copyable && <ToolCopy text={copyable} label="Copy command output" />}
       </div> : <div className="tool-empty-output">
         {busy && (state === 'running' || state === 'pending') ? 'Waiting for output…' : execution?.record && !result ? 'Output not retained by Codex.' : 'No output'}
@@ -182,7 +261,9 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const execution = tools[id];
   const actual = toolArguments(args, execution);
   const state = toolState(execution, busy);
-  const presentation = toolPresentation(name, actual, state);
+  const rules = useToolRenderingRules();
+  const integrationName = toolIntegration(execution);
+  const presentation = toolPresentation(name, actual, state, rules, integrationName);
   const children = Object.entries(tools).filter(([childId, child]) => child.parentToolCallId === id && childId !== id && !ancestors.includes(childId));
   const isActive = activeId === id || !!activeId?.startsWith(id + '/');
   const compactLive = !embedded && busy && isActive && !showAll && !ancestors.length;
@@ -190,32 +271,31 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const liveId = activeId?.startsWith(id + '/') ? activeId : id;
   const liveExecution = tools[liveId];
   const liveState = liveId === id ? state : toolState(liveExecution, busy);
-  const livePresentation = liveId === id ? presentation : toolPresentation(liveExecution?.toolName ?? name, toolArguments(liveExecution?.args, liveExecution), liveState);
+  const liveServer = liveId === id ? integrationName : toolIntegration(liveExecution);
+  const livePresentation = liveId === id ? presentation : toolPresentation(liveExecution?.toolName ?? name, toolArguments(liveExecution?.args, liveExecution), liveState, rules, liveServer);
   const source = sourceKey ? `${sourceKey}|tool:${id}` : undefined;
   const nativeDetail = execution?.result?.details as { type?: string; server?: string; tool?: string } | undefined;
-  const integrationName = toolIntegration(execution);
   const operation = useMcpToolTitle(integrationName, nativeDetail?.tool ?? name);
-  const liveServer = liveId === id ? integrationName : toolIntegration(liveExecution);
   const liveTitle = useMcpToolTitle(liveId === id ? undefined : liveServer, liveExecution?.toolName ?? name);
-  const liveHint = (liveId === id ? operation : liveTitle) ?? livePresentation.hint;
+  const liveHint = (livePresentation.rule?.headline ? undefined : liveId === id ? operation : liveTitle) ?? livePresentation.hint;
   const command = presentation.kind === 'command' ? presentation.target || undefined : undefined;
-  const shownHint = integrationName && operation ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation}</span></> : presentation.hint;
+  const shownHint = integrationName && operation && !presentation.rule?.headline ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation}</span></> : presentation.hint;
   const hintTitle = integrationName ? name : presentation.hint;
   const summary = <>
-    <ToolIcon kind={presentation.icon} server={integrationName} />
+    <ToolIcon kind={presentation.icon} server={integrationName} customIcon={presentation.customIcon} />
     {presentation.kind === 'command'
       ? <ShellHeadline label={presentation.label} command={shownHint} working={presentation.working} title={hintTitle} />
-      : <><span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>
+      : <>{presentation.label && <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>}
         {shownHint && <span className="tool-hint" title={hintTitle}>{shownHint}</span>}</>}
     {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
     <ToolCallDuration execution={execution} state={state} />
   </>;
   const body = () => <>
-    <ToolDetailCard mcp={!!integrationName || nativeDetail?.type === 'mcpToolCall'} edit={presentation.kind === 'edit'} command={command} args={actual} raw={raw} execution={execution} state={state} busy={busy} source={source} />
+    <ToolDetailCard rule={presentation.rule} mcp={!!integrationName || nativeDetail?.type === 'mcpToolCall'} edit={presentation.kind === 'edit'} command={command} args={actual} raw={raw} execution={execution} state={state} busy={busy} source={source} />
     {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} embedded />)}</ActivityStack>}
   </>;
   return <div className="tool-activity" data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveServer} />{livePresentation.kind === 'command' ? <ShellHeadline label={livePresentation.label} command={liveHint} working={livePresentation.working} /> : <><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{liveHint && <span className="tool-hint" title={liveHint}>{liveHint}</span>}</>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveServer} customIcon={livePresentation.customIcon} />{livePresentation.kind === 'command' ? <ShellHeadline label={livePresentation.label} command={liveHint} working={livePresentation.working} /> : <><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{liveHint && <span className="tool-hint" title={liveHint}>{liveHint}</span>}</>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
       ? <div className="codex-nested-tool" data-tool-id={id} data-tool-state={state}><div className="activity-row">{summary}</div>{body()}</div>
       : <Disclosure className={`tool-block codex-tool-row ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" onInspect={onInspect} summary={summary}>{body}</Disclosure>}
   </div>;

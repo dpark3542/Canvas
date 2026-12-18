@@ -38,6 +38,7 @@ test('sidebar gear pauses Context without losing entries, and edits retain rule 
     await page.reload();
     await gear.click();
     await expect(toggle).not.toBeChecked();
+    await toggle.press('Escape');
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
     const section = pane.locator('[data-detail-kind="context"]');

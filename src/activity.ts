@@ -1,3 +1,5 @@
+import type { ToolRenderingRule } from '../tool-rendering.ts';
+import { selectToolRenderingRule } from './tool-renderers.ts';
 import { shellCommandLabel } from './shell-command.ts';
 import { isPythonCommand } from './python-command.ts';
 export { shellCommandLabel } from './shell-command.ts';
@@ -31,7 +33,17 @@ function requestedSleep(durationMs: unknown) {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return '';
   return durationMs < 1000 ? `${durationMs}ms` : `${durationMs / 1000}s`;
 }
-export function toolPresentation(name: string, args: unknown, state: ToolState) {
+export function toolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[] = [], server?: string): ReturnType<typeof baseToolPresentation> & { customIcon?: string; rule?: ToolRenderingRule } {
+  const presentation = baseToolPresentation(name, args, state);
+  const command = presentation.kind === 'command' ? presentation.target : '';
+  const rule = selectToolRenderingRule(rules, name, command, server, ['bash', 'powershell', 'commandExecution'].includes(name));
+  if (!rule) return presentation;
+  const values: Record<string, string> = { name, command: shellCommandLabel(command), target: presentation.hint, phase: presentation.label };
+  // Custom labels occupy the same ellipsized slot as the default target.
+  const headline = rule?.headline?.replace(/\{(name|command|target|phase)\}/g, (_, key: string) => values[key]);
+  return { ...presentation, ...(headline && { label: '', hint: headline }), customIcon: rule?.icon, rule };
+}
+function baseToolPresentation(name: string, args: unknown, state: ToolState) {
   const values = args && typeof args === 'object' ? args as Record<string, unknown> : {};
   // Extension tools that expose a command use the same compact terminal treatment.
   const knownKind = toolKind(name);

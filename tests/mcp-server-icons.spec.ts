@@ -60,15 +60,19 @@ test('MCP menu sets and resets a shared icon for a listed server without editing
       { name: 'other', serverInfo: { icons: [] }, tools: {} },
     ];
     await page.goto(`${app.url}/#${app.token}`);
-    const menu = page.getByRole('button', { name: 'MCP', exact: true });
-    const panel = page.locator('.mcp-popover');
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    const openMcp = async () => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await settings.getByRole('tab', { name: 'MCP', exact: true }).click();
+    };
+    const panel = settings.getByRole('tabpanel', { name: 'MCP' });
     const picker = panel.getByLabel('Choose icon for openai_developer_docs');
-    await menu.click();
+    await openMcp();
     await expect(panel.getByLabel('Choose icon for other', { exact: true })).toBeVisible();
     await expect(panel.locator('img')).toHaveCount(0);
     await picker.setInputFiles({ name: 'icon.png', mimeType: 'image/png', buffer: testPng });
     await expect(panel.locator('img')).toHaveAttribute('src', 'data:image/png;base64,' + testPng.toString('base64'));
-    await panel.getByRole('button', { name: 'Close MCP' }).click();
+    await settings.getByRole('button', { name: 'Close dialog' }).click();
     await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('codex-tool-activity');
     await page.getByRole('button', { name: 'Send prompt' }).click();
     await expect(page.getByText('All fixture tools completed.')).toBeVisible();
@@ -91,7 +95,7 @@ test('MCP menu sets and resets a shared icon for a listed server without editing
     expect(await output.locator('pre[data-language=json]').last().textContent()).toBe('{\n  "large": 9007199254740993\n}');
     await page.keyboard.press('Escape');
     await page.reload();
-    await menu.click();
+    await openMcp();
     await expect(panel.locator('img')).toHaveCount(1);
     await panel.getByRole('button', { name: 'Reset icon for openai_developer_docs' }).click();
     await expect(panel.locator('img')).toHaveCount(0);
@@ -117,22 +121,25 @@ test('MCP inventory warms before opening and reopens without waiting for another
       await route.continue();
     });
     await page.goto(`${app.url}/#${app.token}`);
-    const menu = page.getByRole('button', { name: 'MCP', exact: true });
-    await expect(menu.locator('svg')).toHaveAttribute('viewBox', '0 0 180 180');
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    const openMcp = async () => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await settings.getByRole('tab', { name: 'MCP', exact: true }).click();
+    };
     await expect.poll(() => requests).toBe(1);
-    const panel = page.locator('.mcp-popover');
+    const panel = settings.getByRole('tabpanel', { name: 'MCP' });
     await expect(panel).toBeHidden();
-    await menu.click();
+    await openMcp();
     await expect(panel.getByText('Loading…')).toBeVisible();
-    await panel.getByRole('button', { name: 'Close MCP' }).click();
+    await settings.getByRole('button', { name: 'Close dialog' }).click();
+    const response = page.waitForResponse(r => r.url().includes('/api/mcp-servers?'));
     release();
-    // The closed panel should still receive the warm inventory.
-    await expect(panel.locator('.mcp-server-row')).toHaveCount(2);
-    await menu.click();
+    await response;
+    await openMcp();
     await expect(panel.getByLabel('Choose icon for project_tools')).toBeVisible();
     await expect(panel.getByText('Loading…')).toHaveCount(0);
     expect(requests).toBe(1);
-    if (process.env.CANVAS_MCP_SCREENSHOT) await page.screenshot({ path: process.env.CANVAS_MCP_SCREENSHOT, clip: { x: 0, y: 665, width: 570, height: 235 } });
+    if (process.env.CANVAS_MCP_SCREENSHOT) await settings.screenshot({ path: process.env.CANVAS_MCP_SCREENSHOT });
   } finally {
     await page.close();
     await app.close();
@@ -157,21 +164,22 @@ test('MCP inventory caches each chat separately and reuses its warm list when sw
   try {
     await app.agent.open({ path: a.id });
     await page.goto(`${app.url}/#${app.token}`);
-    const menu = page.getByRole('button', { name: 'MCP', exact: true });
-    const panel = page.locator('.mcp-popover');
-    await expect(panel.getByLabel('Choose icon for server_a')).toHaveCount(1);
-    await menu.click();
+    const settings = page.getByRole('dialog', { name: 'Settings' });
+    const openMcp = async () => {
+      await page.getByRole('button', { name: 'Settings', exact: true }).click();
+      await settings.getByRole('tab', { name: 'MCP', exact: true }).click();
+    };
+    const panel = settings.getByRole('tabpanel', { name: 'MCP' });
+    await openMcp();
     await expect(panel.getByLabel('Choose icon for server_a')).toBeVisible();
-    await panel.getByRole('button', { name: 'Close MCP' }).click();
+    await settings.getByRole('button', { name: 'Close dialog' }).click();
     await page.locator(`[data-session-path="${b.id}"]`).click();
-    await expect(panel.getByLabel('Choose icon for server_b')).toHaveCount(1);
-    await menu.click();
+    await openMcp();
     await expect(panel.getByLabel('Choose icon for server_b')).toBeVisible();
     await expect(panel.getByLabel('Choose icon for server_a')).toHaveCount(0);
-    await panel.getByRole('button', { name: 'Close MCP' }).click();
+    await settings.getByRole('button', { name: 'Close dialog' }).click();
     await page.locator(`[data-session-path="${a.id}"]`).click();
-    await expect(panel.getByLabel('Choose icon for server_a')).toHaveCount(1);
-    await menu.click();
+    await openMcp();
     await expect(panel.getByLabel('Choose icon for server_a')).toBeVisible();
     expect(loaded).toEqual([a.id, b.id]);
   } finally {

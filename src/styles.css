@@ -109,11 +109,6 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .usage-table tbody td:last-child { color: var(--muted); }
 .sidebar-footer-controls { display: flex; align-items: center; gap: 6px; position: relative; margin: 1px 0 -3px; }
 .usage-panel + .sidebar-footer-controls { margin-top: 7px; }
-.sidebar-footer-controls > details > summary { display: flex; align-items: center; justify-content: center; position: relative; width: 30px; height: 30px; list-style: none; border-radius: 7px; color: var(--text); cursor: pointer; }
-.sidebar-footer-controls > details > summary::-webkit-details-marker { display: none; }
-.sidebar-footer-controls > details > summary:hover, .sidebar-footer-controls > details[open] > summary { background: var(--hover); }
-.sidebar-settings-panel { position: absolute; z-index: 13; inset: auto 0 calc(100% + 5px) 0; max-width: 236px; padding: 6px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); box-shadow: 0 6px 24px #00000012; }
-.sidebar-settings-panel > .inline-preference { margin-inline: 8px; }
 .folder-context { width: min(280px, calc(100vw - 16px)); }
 .inline-preference-row, .menu-panel button.inline-preference-row { width: 100%; min-height: 28px; padding: 2px 0; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; font: inherit; text-align: left; color: var(--text); }
 .folder-context .inline-preference-row, .folder-context button.inline-preference-row { padding-inline: 8px; }
@@ -136,11 +131,6 @@ button.inline-preference-row > :last-child { min-width: 0; padding: 2px 5px; tex
 .context-switch[aria-checked="true"] .context-switch-track { background: var(--button); border-color: var(--button); }
 .context-switch[aria-checked="true"] .context-switch-track::before { transform: translateX(10px); background: var(--button-text); }
 .hook-count { position: absolute; inset-block-start: -3px; inset-inline-end: -3px; padding: 0 3px; border-radius: 9px; background: color-mix(in srgb, var(--sidebar-running) 14%, var(--surface)); color: var(--sidebar-running); font-size: 10px; line-height: 13px; }
-.hooks-popover { position: fixed; z-index: 55; width: min(430px, calc(100vw - 16px)); max-height: min(460px, 62vh); display: flex; flex-direction: column; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); color: var(--text); box-shadow: 0 8px 25px #0002; overflow: hidden; }
-.hooks-popover > header { display: flex; align-items: center; justify-content: space-between; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 14px; }
-.hooks-popover > header button { width: 26px; height: 26px; padding: 0; font-size: 20px; color: var(--muted); }
-.hooks-rows { padding: 9px; overflow: auto; display: grid; gap: 7px; }
-.hook-section-heading { color: var(--muted); font-size: 12px; }
 .hook-row { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .hook-row[data-review] { border-color: color-mix(in srgb, var(--sidebar-running) 30%, var(--border)); }
 .hook-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

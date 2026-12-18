@@ -486,6 +486,17 @@ export class FakeCodex implements CodexRpc {
       this.held.set(thread.id, { thread, turn });
       return;
     }
+    if (prompt === 'tool-rendering-output') {
+      for (const [command, aggregatedOutput] of [
+        ['nl -ba script.py', '     4\tdef work():\n     5\t    return 42\n'],
+        ['rg -n needle src', 'src/main.ts:11:const needle = 42;\nsrc/other.ts:8:needle()\n'],
+        ['jq . data.json', '{"big":9007199254740993,"ok":true}'],
+      ]) {
+        this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [{ type: 'unknown' }], aggregatedOutput, exitCode: 0 });
+      }
+      this.answer(thread, turn, 'Fixture formatted outputs.');
+      return;
+    }
     if (prompt === 'codex-tool-activity' || prompt === 'codex-tool-activity-live') {
       this.fixtureTool(thread, turn, { type: 'reasoning', summary: ['**Checking the project.**'], content: [] });
       for (const [action, command] of [['read', 'cat README.md'], ['search', 'rg Setup README.md']]) {

@@ -1,0 +1,23 @@
+.sidebar-footer-controls > .settings-gear {
+  display: inline-grid; place-items: center; position: relative; width: 30px; height: 30px; padding: 0; border-radius: 7px; color: var(--text);
+}
+.settings-gear[aria-expanded="true"] { background: var(--hover); }
+.canvas-settings-dialog { width: min(660px, calc(100% - 32px)); height: min(460px, calc(100dvh - 32px)); max-height: none; padding: 0; overflow: hidden; }
+.canvas-settings-dialog[open] { display: flex; flex-direction: column; }
+.canvas-settings-dialog > .dialog-header { margin: 0; padding: 15px 20px 8px; flex: none; }
+.settings-tabs { display: flex; gap: 5px; border-bottom: 1px solid var(--border); padding: 0 14px 7px; overflow-x: auto; flex: none; }
+.settings-tabs > button { padding: 6px 10px; white-space: nowrap; color: var(--muted); }
+.settings-tabs > button[aria-selected="true"] { color: var(--text); background: var(--hover); font-weight: 600; }
+.settings-panel { flex: 1; min-height: 0; padding: 14px 20px 20px; overflow-y: auto; }
+.settings-general .context-switch, .settings-general .inline-preference-row { min-height: 38px; padding: 6px 8px; }
+.settings-general .inline-preference-label { font: inherit; color: var(--text); }
+.settings-general .inline-preference-edit input { margin: 0; padding: 2px 5px; font: inherit; }
+.settings-panel .hooks-rows, .settings-mcp-rows { display: grid; gap: 7px; }
+.settings-panel .mcp-icon-picker { display: grid; color: var(--text); }
+.settings-panel .mcp-icon-picker input { margin: 0; padding: 0; }
+@media (max-width: 400px) {
+  .canvas-settings-dialog > .dialog-header { padding-inline: 12px; }
+  .settings-tabs { padding-inline: 8px; gap: 1px; }
+  .settings-tabs > button { padding-inline: 6px; }
+  .settings-panel { padding-inline: 12px; }
+}

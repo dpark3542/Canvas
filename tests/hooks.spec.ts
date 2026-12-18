@@ -31,27 +31,24 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
   try {
     const sessionId = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
     await page.goto(`${app.url}/#${app.token}`);
-    const trigger = page.getByRole('button', { name: 'Hooks, 1 needs review', exact: true });
-    await expect(trigger.locator('svg')).toBeVisible();
-    await expect(trigger).toHaveText('1');
-    const settingsButton = page.getByRole('button', { name: 'Settings', exact: true });
-    await settingsButton.click();
-    await expect(page.getByRole('switch', { name: 'Context', exact: true })).toBeVisible();
-    await expect(page.getByRole('switch', { name: 'Auto shutdown', exact: true })).toHaveCount(0);
-    await settingsButton.click();
-    const settings = settingsButton.locator('svg');
-    const hookIcon = trigger.locator('svg');
-    for (const colorScheme of ['light', 'dark'] as const) {
-      await page.emulateMedia({ colorScheme });
-      await expect(hookIcon).toHaveCSS('color', await settings.evaluate(el => getComputedStyle(el).color));
-      const [gear, hook] = await Promise.all([settings.boundingBox(), hookIcon.boundingBox()]);
-      expect(hook?.y).toBe(gear?.y);
-      expect(hook?.height).toBe(gear?.height);
-    }
-    await trigger.focus();
-    await trigger.press('Enter');
-    const panel = page.locator('.sidebar-hooks .hooks-popover');
-    await expect(panel.getByText('Codex Hooks', { exact: true })).toBeVisible();
+    const gear = page.getByRole('button', { name: 'Settings', exact: true });
+    await expect(gear.locator('svg')).toBeVisible();
+    await expect(gear).toHaveText('1');
+    await expect(gear).toHaveAttribute('aria-description', '1 hook needs review');
+    await expect(page.locator('.sidebar-footer-controls > button')).toHaveCount(1);
+    await gear.focus();
+    await gear.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Settings' });
+    const general = dialog.getByRole('tab', { name: 'General' });
+    await expect(general).toBeFocused();
+    await expect(general).toHaveAttribute('aria-selected', 'true');
+    await expect(dialog.getByRole('tab')).toHaveText(['General', 'Hooks', 'MCP', 'Tool rendering']);
+    await expect(dialog.getByRole('switch', { name: 'Context', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('switch', { name: 'Auto shutdown', exact: true })).toHaveCount(0);
+    await general.press('ArrowRight');
+    await expect(dialog.getByRole('tab', { name: 'Hooks' })).toBeFocused();
+    const panel = dialog.getByRole('tabpanel', { name: 'Hooks' });
+    await expect(panel).toBeVisible();
     await expect(panel.getByText('Canvas Hooks', { exact: true })).toHaveCount(0);
     await expect(page.getByRole('timer', { name: 'Time until shutdown' })).toHaveCount(0);
     const row = panel.getByRole('region', { name: 'Stop hook' });
@@ -71,7 +68,7 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     expect(writes).toHaveLength(0);
     await row.getByRole('button', { name: 'Trust', exact: true }).click();
     await expect(row.getByText('Trusted', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Hooks', exact: true })).toHaveText('');
+    await expect(gear).toHaveText('');
     expect(writes[0]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.trusted_hash`, mergeStrategy: 'upsert', value: hash }], reloadUserConfig: true });
     const remove = row.getByRole('button', { name: 'Remove', exact: true });
     await expect(remove.locator('svg')).toBeVisible();
@@ -81,5 +78,6 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     expect(writes[1]).toEqual({ edits: [{ keyPath: `hooks.state.${JSON.stringify(project.key)}.enabled`, mergeStrategy: 'upsert', value: false }], reloadUserConfig: true });
     await page.keyboard.press('Escape');
     await expect(panel).toBeHidden();
+    await expect(gear).toBeFocused();
   } finally { await app.close(); await fixture.close(); }
 });

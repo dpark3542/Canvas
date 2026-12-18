@@ -1,0 +1,22 @@
+.tool-rendering-settings { display: grid; grid-template-columns: minmax(130px, .7fr) minmax(220px, 1.3fr); min-height: 320px; gap: 20px; align-items: start; }
+.tool-rendering-rule-list { min-width: 0; display: grid; align-content: start; gap: 4px; }
+.tool-rendering-list-head, .tool-rendering-rule-row { display: flex; align-items: center; gap: 4px; }
+.tool-rendering-list-head { justify-content: space-between; padding: 2px 4px; }
+.tool-rendering-list-head strong { font-size: 12px; font-weight: 500; }
+.tool-rendering-rule-select { min-width: 0; flex: 1; padding: 8px 6px; text-align: left; display: flex; align-items: center; gap: 7px; font-size: 13px; line-height: 1.35; border-radius: 6px; }
+.tool-rendering-rule-select > span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+.tool-rendering-rule-row.selected, .tool-rendering-rule-select.selected { background: var(--hover); }
+.tool-rendering-rule-row:hover { background: var(--hover); border-radius: 6px; }
+.tool-rendering-built-in { flex: 0 0 auto; font-size: 10px; color: var(--muted); }
+.tool-rendering-list-head .icon-button, .tool-rendering-rule-row .icon-button { width: 27px; height: 27px; padding: 2px; flex: 0 0 auto; }
+.tool-rendering-form { display: grid; gap: 12px; min-width: 0; padding: 0; }
+.tool-rendering-fields { display: grid; gap: 10px; }
+.tool-rendering-fields label { display: grid; grid-template-columns: 74px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 13px; }
+.tool-rendering-fields input, .tool-rendering-fields select { min-width: 0; width: 100%; margin: 0; padding: 6px 8px; font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.tool-rendering-icon-field { display: grid; grid-template-columns: 16px minmax(0, 1fr); align-items: center; gap: 8px; min-width: 0; }
+.tool-rendering-actions { display: flex; justify-content: flex-end; padding-top: 4px; }
+.tool-rendering-actions button { padding: 6px 14px; border-radius: 6px; }
+@media(max-width: 570px) {
+  .tool-rendering-settings { grid-template-columns: 1fr; gap: 12px; }
+  .tool-rendering-rule-list { max-height: 180px; overflow: auto; }
+}

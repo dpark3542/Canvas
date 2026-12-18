@@ -57,7 +57,7 @@ test('the SSH alias is opt-in, updates existing links, and persists only in the 
 
     const gear = page.getByRole('button', { name: 'Settings', exact: true });
     await gear.click();
-    const panel = page.locator('.sidebar-settings-panel');
+    const panel = page.getByRole('tabpanel', { name: 'General' });
     const field = panel.getByRole('textbox', { name: 'VS Code SSH host' });
     const row = panel.getByRole('button', { name: /^Edit VS Code SSH host:/ });
     await expect(row).toHaveText('VS Code SSH hostLocal');
@@ -70,11 +70,7 @@ test('the SSH alias is opt-in, updates existing links, and persists only in the 
     await expect(panel.getByRole('alert')).toContainText('Enter an SSH host alias');
     await expect(link).toHaveAttribute('href', /^vscode:\/\/file\//);
     await field.fill('devbox');
-    const { y } = (await panel.boundingBox())!;
-    const { width } = (await page.locator('.sidebar').boundingBox())!;
-    const top = Math.max(0, Math.floor(y - 15));
-    await page.screenshot({ path: info.outputPath('canvas-vscode-ssh.png'), animations: 'disabled',
-      clip: { x: 0, y: top, width: Math.ceil(width + 8), height: page.viewportSize()!.height - top } });
+    await page.getByRole('dialog', { name: 'Settings' }).screenshot({ path: info.outputPath('canvas-vscode-ssh.png'), animations: 'disabled' });
     await field.press('Enter');
     await expect(row).toBeFocused();
     await expect(row).toHaveText('VS Code SSH hostdevbox');

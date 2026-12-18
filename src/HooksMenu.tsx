@@ -9,11 +9,10 @@ type Props = {
   changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
 };
 
-export function HooksMenu({ sessionId, pending, loadHooks, changeHook }: Props) {
+export function useHooksSettings({ sessionId, pending, loadHooks, changeHook }: Props) {
   const [view, setView] = useState<{ sessionId?: string; result: HooksView }>();
   const [saving, setSaving] = useState<string>();
   const [error, setError] = useState('');
-  const details = useRef<HTMLDetailsElement>(null);
   const generation = useRef(0);
   const result = view?.sessionId === sessionId ? view?.result : undefined;
   async function refresh() {
@@ -27,7 +26,6 @@ export function HooksMenu({ sessionId, pending, loadHooks, changeHook }: Props) 
   }
   useEffect(() => {
     setSaving(undefined);
-    if (details.current) details.current.open = false;
     void refresh();
     return () => { ++generation.current; };
   }, [sessionId, loadHooks]);
@@ -50,42 +48,25 @@ export function HooksMenu({ sessionId, pending, loadHooks, changeHook }: Props) 
   const hooks = result?.hooks ?? [];
   const needsReview = (hook: CanvasHook) => hook.trust === 'untrusted' || hook.trust === 'modified';
   const count = hooks.filter(needsReview).length;
-  return <details className="sidebar-hooks" ref={details} onToggle={event => {
-    const menu = event.currentTarget;
-    if (!menu.open) return;
-    const trigger = menu.querySelector('summary')!.getBoundingClientRect();
-    const panel = menu.querySelector<HTMLElement>('.hooks-popover')!;
-    panel.style.left = `${Math.max(8, Math.min(trigger.left, innerWidth - panel.offsetWidth - 8))}px`;
-    panel.style.bottom = `${innerHeight - trigger.top + 5}px`;
-    if (!saving) void refresh();
-  }}>
-    <summary role="button" title="Hooks" aria-label={count ? `Hooks, ${count} ${count === 1 ? 'needs' : 'need'} review` : 'Hooks'}><Icon name="hook" />{count > 0 && <span className="hook-count" aria-hidden="true">{count}</span>}</summary>
-    <div className="hooks-popover" aria-label="Hooks">
-      <header><strong>Hooks</strong><button type="button" aria-label="Close hooks" onClick={() => {
-        if (details.current) { details.current.open = false; details.current.querySelector('summary')?.focus(); }
-      }}>×</button></header>
-      <div className="hooks-rows">
-        <strong className="hook-section-heading">Codex Hooks</strong>
-        {error && <span className="hook-error" role="alert">{error}</span>}
-        {!result && !error && <span role="status">Loading…</span>}
-        {result && !hooks.length && <span role="status">{result.available ? 'No hooks' : 'Unavailable'}</span>}
-        {[...hooks].sort((a, b) => Number(needsReview(b)) - Number(needsReview(a))).map(hook => {
-          const review = needsReview(hook);
-          const source = hook.source[0]?.toUpperCase() + hook.source.slice(1);
-          const event = hook.event[0]?.toUpperCase() + hook.event.slice(1);
-          return <section className="hook-row" data-review={review || undefined} key={hook.key} aria-label={`${event} hook`}>
-            <div className="hook-heading"><strong>{event}</strong><span className="hook-state">{review ? 'Needs review · Skipped' : hook.trust === 'managed' ? 'Managed' : 'Trusted'}</span></div>
-            <div className="hook-source">{source} · <code>{hook.sourcePath}</code></div>
-            <code className="hook-command">{hook.handler}</code>
-            {hook.matcher && <div className="hook-source">Matcher · <code>{hook.matcher}</code></div>}
-            {hook.trust !== 'managed' && <div className="hook-actions">
-              {review && hook.canTrust && <button type="button" className="hook-trust" disabled={pending || !!saving} onClick={() => void change('trust', hook)}>Trust</button>}
-              <button type="button" className="hook-remove" aria-label="Remove" title="Remove hook" disabled={pending || !!saving}
-                onClick={() => void change('remove', hook)}><Icon name="trash" size={16} /></button>
-            </div>}
-          </section>;
-        })}
-      </div>
-    </div>
-  </details>;
+  return { count, refresh: () => { if (!saving) void refresh(); }, panel: <div className="hooks-rows">
+    {error && <span className="hook-error" role="alert">{error}</span>}
+    {!result && !error && <span role="status">Loading…</span>}
+    {result && !hooks.length && <span role="status">{result.available ? 'No hooks' : 'Unavailable'}</span>}
+    {[...hooks].sort((a, b) => Number(needsReview(b)) - Number(needsReview(a))).map(hook => {
+      const review = needsReview(hook);
+      const source = hook.source[0]?.toUpperCase() + hook.source.slice(1);
+      const event = hook.event[0]?.toUpperCase() + hook.event.slice(1);
+      return <section className="hook-row" data-review={review || undefined} key={hook.key} aria-label={`${event} hook`}>
+        <div className="hook-heading"><strong>{event}</strong><span className="hook-state">{review ? 'Needs review · Skipped' : hook.trust === 'managed' ? 'Managed' : 'Trusted'}</span></div>
+        <div className="hook-source">{source} · <code>{hook.sourcePath}</code></div>
+        <code className="hook-command">{hook.handler}</code>
+        {hook.matcher && <div className="hook-source">Matcher · <code>{hook.matcher}</code></div>}
+        {hook.trust !== 'managed' && <div className="hook-actions">
+          {review && hook.canTrust && <button type="button" className="hook-trust" disabled={pending || !!saving} onClick={() => void change('trust', hook)}>Trust</button>}
+          <button type="button" className="hook-remove" aria-label="Remove" title="Remove hook" disabled={pending || !!saving}
+            onClick={() => void change('remove', hook)}><Icon name="trash" size={16} /></button>
+        </div>}
+      </section>;
+    })}
+  </div> };
 }

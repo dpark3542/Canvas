@@ -1,3 +1,4 @@
+import { useToolRenderingRules } from './ToolRenderingScope.tsx';
 import { reasoningSummaryRows } from './reasoning.ts';
 import { workspaceFileLink } from './workspaceFileLink';
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -371,13 +372,14 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
   const server = toolIntegration(execution);
   const name = execution?.toolName ?? (block?.type === 'toolCall' ? block.name : '');
   const title = useMcpToolTitle(server, name);
+  const rules = useToolRenderingRules();
   if (!block || block.type === 'text' || block.type === 'progress') return null;
   if (block.type === 'toolCall') {
     const state = toolState(execution, busy);
-    const presentation = toolPresentation(name, toolArguments(block.arguments, execution), state);
-    const hint = title ?? presentation.hint;
+    const presentation = toolPresentation(name, toolArguments(block.arguments, execution), state, rules, server);
+    const hint = presentation.rule?.headline ? presentation.hint : title ?? presentation.hint;
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
-      <ToolIcon kind={presentation.icon} server={server} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={hint} working={presentation.working} />
+      <ToolIcon kind={presentation.icon} customIcon={presentation.customIcon} server={server} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={hint} working={presentation.working} />
         : <><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
           {hint && <span className="tool-hint" title={hint}>{hint}</span>}</>}
       <ToolCallDuration execution={execution} state={state} />

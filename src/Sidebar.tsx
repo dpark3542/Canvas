@@ -2,8 +2,8 @@ import type { UsageReadout } from '../shared.ts';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import type { Folder, Metadata, Preferences, SessionDiscoveryStatus, SessionItem } from '../shared.ts';
 import { UNSORTED, dropFolder, folderAncestors, folderChildren, orderedSessions, placeSession, relocateFolder, unsortedFolder } from '../folders.ts';
-import { McpMenu, type McpServerRow } from './McpMenu.tsx';
-import { HooksMenu } from './HooksMenu.tsx';
+import type { McpServerRow } from './McpMenu.tsx';
+import { Settings } from './Settings.tsx';
 import { UsagePanel } from './UsagePanel.tsx';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import { Icon } from './Icon.tsx';
@@ -26,7 +26,8 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' };
 type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
-export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, toolRendering, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
+  toolRendering?: ReactNode;
   loadMcpServers: (sessionId: string | undefined, signal?: AbortSignal) => Promise<{ servers: McpServerRow[] }>; saveMcpIcon: (server: string, src: string | null) => Promise<void>;
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
   metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; sessionDiscovery: SessionDiscoveryStatus; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
@@ -82,17 +83,6 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     return () => { resize.disconnect(); panel.hidePopover?.(); };
   }, [rowMenu, menuVisible]);
   useEffect(() => {
-    const close = (event: Event) => {
-      for (const menu of sidebar.current?.querySelectorAll<HTMLDetailsElement>('details[open]') ?? []) {
-        const escape = event instanceof window.KeyboardEvent && event.key === 'Escape';
-        if (event instanceof window.KeyboardEvent && !escape) continue;
-        if (escape || !menu.contains(event.target as Node)) {
-          if (escape && menu.contains(document.activeElement)) menu.querySelector('summary')?.focus();
-          menu.open = false;
-          if (escape) event.preventDefault();
-        }
-      }
-    };
     const closeRow = () => setRowMenu(undefined);
     const closeOutside = (event: PointerEvent) => {
       if (!rowPanel.current?.contains(event.target as Node)) closeRow();
@@ -101,20 +91,14 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     const slot = sidebar.current?.parentElement;
     const visibility = new MutationObserver(() => { if (slot?.inert) closeRow(); });
     if (slot) visibility.observe(slot, { attributes: true, attributeFilter: ['inert'] });
-    document.addEventListener('pointerdown', close); document.addEventListener('keydown', close);
     document.addEventListener('pointerdown', closeOutside);
     tree?.addEventListener('scroll', closeRow);
     window.addEventListener('resize', closeRow);
     return () => {
-      document.removeEventListener('pointerdown', close); document.removeEventListener('keydown', close);
       document.removeEventListener('pointerdown', closeOutside);
       tree?.removeEventListener('scroll', closeRow); window.removeEventListener('resize', closeRow); visibility.disconnect();
     };
   }, []);
-  function closeMenus() {
-    closeRowMenu();
-    sidebar.current?.querySelectorAll<HTMLDetailsElement>('details[open]').forEach(menu => { menu.open = false; });
-  }
   function openRowMenu(event: MouseEvent<HTMLElement> | KeyboardEvent<HTMLElement>, target: MenuTarget) {
     if (pending) return;
     const trigger = target.kind === 'tree' || event.currentTarget instanceof HTMLButtonElement ? event.currentTarget :
@@ -123,7 +107,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
     event.preventDefault(); event.stopPropagation();
     const anchor = trigger.getBoundingClientRect();
     const pointer = 'clientX' in event && (event.clientX !== 0 || event.clientY !== 0);
-    closeMenus();
+    closeRowMenu();
     setRowMenu({ ...target, trigger, x: pointer ? event.clientX : anchor.left + 8, y: pointer ? event.clientY : target.kind === 'tree' ? anchor.top + 8 : anchor.bottom });
   }
   function isMenuKey(event: KeyboardEvent<HTMLElement>) {
@@ -138,7 +122,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   }
   function startDrag(event: DragEvent<HTMLElement>, kind: 'session' | 'folder', id: string) {
     if (pending) { event.preventDefault(); return; }
-    event.stopPropagation(); closeMenus();
+    event.stopPropagation(); closeRowMenu();
     event.dataTransfer.setData(kind === 'session' ? sessionDragType : folderDragType, id);
     event.dataTransfer.effectAllowed = 'move';
     if (kind === 'session') setDragged(id); else setDraggedFolder(id);
@@ -335,31 +319,26 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
       </div>}
       <div className="sidebar-footer">
         {usage && <UsagePanel usage={usage} />}
-        <div className="sidebar-footer-controls"><details className="sidebar-settings">
-          <summary role="button" aria-label="Settings" title="Settings"><Icon name="settings" /></summary>
-          <div className="sidebar-settings-panel" aria-label="Canvas settings">
-            <button type="button" className="context-switch" role="switch" aria-checked={contextEnabled}
-              onClick={() => onSave({ ...metadata, contextEnabled: !contextEnabled })}>
-              <span>Context</span><span className="context-switch-track" aria-hidden="true" />
-            </button>
-            <button type="button" className="context-switch" role="switch" aria-checked={notePolishEnabled}
-              onClick={() => onSave({ ...metadata, notePolishEnabled: !notePolishEnabled })}>
-              <span>Auto polish notes</span><span className="context-switch-track" aria-hidden="true" />
-            </button>
-            <InlinePreference label="VS Code SSH host" value={vscodeSSHHost} emptyLabel="Local" maxLength={253}
-              validate={alias => !alias || validVSCodeSSHHost(alias) ? undefined : 'Enter an SSH host alias, not a URL.'}
-              save={alias => {
-                try { saveVSCodeSSHHost(alias); } catch { throw new Error('Couldn’t save in this browser.'); }
-              }} />
-            {autoUpdateAvailable && <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled}
-              onClick={() => onSave({ ...metadata, autoUpdateEnabled: !autoUpdateEnabled })}>
-              <span>Auto update</span><span className="context-switch-track" aria-hidden="true" />
-            </button>}
-          </div>
-        </details>
-        <HooksMenu sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} pending={pending} />
-        <McpMenu key={sessionId} sessionId={sessionId} overrides={metadata.mcpIconOverrides} load={loadMcpServers} save={saveMcpIcon} />
-        </div>
+        <div className="sidebar-footer-controls"><Settings sessionId={sessionId} pending={pending} loadHooks={loadHooks} changeHook={changeHook}
+          loadMcpServers={loadMcpServers} saveMcpIcon={saveMcpIcon} overrides={metadata.mcpIconOverrides} toolRendering={toolRendering}>
+          <button type="button" className="context-switch" role="switch" aria-checked={contextEnabled}
+            onClick={() => onSave({ ...metadata, contextEnabled: !contextEnabled })}>
+            <span>Context</span><span className="context-switch-track" aria-hidden="true" />
+          </button>
+          <button type="button" className="context-switch" role="switch" aria-checked={notePolishEnabled}
+            onClick={() => onSave({ ...metadata, notePolishEnabled: !notePolishEnabled })}>
+            <span>Auto polish notes</span><span className="context-switch-track" aria-hidden="true" />
+          </button>
+          <InlinePreference label="VS Code SSH host" value={vscodeSSHHost} emptyLabel="Local" maxLength={253}
+            validate={alias => !alias || validVSCodeSSHHost(alias) ? undefined : 'Enter an SSH host alias, not a URL.'}
+            save={alias => {
+              try { saveVSCodeSSHHost(alias); } catch { throw new Error('Couldn’t save in this browser.'); }
+            }} />
+          {autoUpdateAvailable && <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled}
+            onClick={() => onSave({ ...metadata, autoUpdateEnabled: !autoUpdateEnabled })}>
+            <span>Auto update</span><span className="context-switch-track" aria-hidden="true" />
+          </button>}
+        </Settings></div>
       </div>
     </aside>
   </>;

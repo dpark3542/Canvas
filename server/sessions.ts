@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem } from '../shared.ts';
 import { folderPromptLimit, UNSORTED, unsortedFolder } from '../folders.ts';
+import { validateToolRenderingRules } from '../tool-rendering.ts';
 import { validateMcpIconOverrides } from './mcp-icons.ts';
 import { boundedCodexRequest, type CodexRpc } from './codex.ts';
 
@@ -185,7 +186,7 @@ export class MetadataStore {
         namedEmptySessions: validateSessionIds(stored.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(stored.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(stored.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(stored.folderPromptSessions, 'folder prompt delivery records'),
-        mcpIconOverrides: validateMcpIconOverrides(stored.mcpIconOverrides),
+        mcpIconOverrides: validateMcpIconOverrides(stored.mcpIconOverrides), toolRenderingRules: validateToolRenderingRules(stored.toolRenderingRules),
         ...(stored.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(stored.rightPaneWidth) }) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
@@ -202,7 +203,7 @@ export class MetadataStore {
         namedEmptySessions: validateSessionIds(changed.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(changed.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(changed.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(changed.folderPromptSessions, 'folder prompt delivery records'),
-        mcpIconOverrides: validateMcpIconOverrides(changed.mcpIconOverrides),
+        mcpIconOverrides: validateMcpIconOverrides(changed.mcpIconOverrides), toolRenderingRules: validateToolRenderingRules(changed.toolRenderingRules),
         ...(changed.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(changed.rightPaneWidth) }) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;

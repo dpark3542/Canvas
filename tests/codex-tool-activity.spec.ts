@@ -188,3 +188,38 @@ test('truncates long tool rows without losing the full call on expansion', async
     await expect.poll(() => fits(log)).toBe(true);
   });
 });
+
+test('formats known shell outputs and preserves exact raw output on demand', async ({ page }) => {
+  await withFixture(page, async () => {
+    await submit(page, 'tool-rendering-output');
+    await expect(page.getByText('Fixture formatted outputs.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    for (const [command, raw, check] of [
+      ['nl -ba script.py', '     4\tdef work():\n     5\t    return 42\n', async (dialog: Locator) => {
+        await expect(dialog.locator('pre[data-language="python"] [data-source-line="4"]')).toContainText('def work():');
+        await expect(dialog.locator('pre[data-language="python"] [data-source-line="5"]')).toContainText('return 42');
+      }],
+      ['rg -n needle src', 'src/main.ts:11:const needle = 42;\nsrc/other.ts:8:needle()\n', async (dialog: Locator) => {
+        await expect(dialog.locator('.tool-search-path')).toHaveText(['src/main.ts', 'src/other.ts']);
+        await expect(dialog.locator('mark')).toHaveText(['needle', 'needle']);
+        const match = dialog.locator('.tool-search-results pre[data-language="typescript"]').first();
+        await expect(match).toHaveText('const needle = 42;');
+        await expect(match.locator('code span[style*="color"]').first()).toBeVisible();
+      }],
+      ['jq . data.json', '{"big":9007199254740993,"ok":true}', async (dialog: Locator) => {
+        await expect(dialog.locator('pre[data-language="json"]')).toContainText('9007199254740993');
+        await expect.poll(() => dialog.locator('pre[data-language="json"]').textContent()).toBe('{\n  "big": 9007199254740993,\n  "ok": true\n}');
+      }],
+    ] as const) {
+      await page.locator('.work-log-details .tool-block > summary').filter({ hasText: command }).click();
+      const dialog = page.getByRole('dialog', { name: 'Expanded tool call' });
+      await check(dialog);
+      await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
+      await expect.poll(() => dialog.locator('.tool-card-output pre').textContent()).toBe(raw);
+      await dialog.getByRole('button', { name: 'Formatted', exact: true }).click();
+      await check(dialog);
+      await dialog.getByRole('button', { name: 'Close expanded view' }).click();
+      await expect(dialog).toHaveCount(0);
+    }
+  });
+});

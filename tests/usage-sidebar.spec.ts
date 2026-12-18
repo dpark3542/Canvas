@@ -89,7 +89,7 @@ test('an empty Sessions sidebar and Settings have no description text', async ({
     const sessions = page.getByRole('navigation', { name: 'Sessions' });
     await expect(sessions).toHaveText('Unsorted');
     await page.getByRole('button', { name: 'Settings', exact: true }).click();
-    const settings = page.getByLabel('Canvas settings', { exact: true });
+    const settings = page.getByRole('tabpanel', { name: 'General', exact: true });
     await expect(settings.getByRole('switch')).toHaveCount(2);
     await expect(settings.locator('p')).toHaveCount(0);
   } finally { await app.close(); await fixture.close(); }

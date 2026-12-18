@@ -44,3 +44,13 @@
 .tool-copy:hover, .tool-copy:focus-visible { background: var(--hover); color: var(--text); }
 
 .mcp-server-icon { display: block; object-fit: contain; flex-shrink: 0; }
+
+.custom-tool-icon { font-size: 15px; line-height: 16px; }
+.tool-output-mode { display: flex; gap: 2px; margin: 0 0 6px; }
+.tool-output-mode button { border: 0; border-radius: 5px; background: transparent; color: var(--activity-text); padding: 3px 6px; font: inherit; cursor: pointer; }
+.tool-output-mode button:is(:hover, [aria-pressed="true"]) { background: var(--hover); color: var(--text); }
+.tool-card-content .tool-source-line { display: block; min-height: 1.5em; padding-inline-start: 5ch; position: relative; }
+.tool-source-line::before { content: attr(data-source-line); position: absolute; inset-inline-start: 0; width: 4ch; text-align: right; color: var(--activity-text); font-variant-numeric: tabular-nums; user-select: none; }
+.tool-search-path { margin: 4px 0; overflow-wrap: anywhere; font-weight: 600; }
+.tool-search-results > div + div { margin-top: 8px; }
+.tool-search-results mark { color: inherit; background: #feeda6; border-radius: 2px; }
