@@ -15,6 +15,9 @@ test('creates and controls a native Codex goal from the composer', async ({ page
     const card = page.getByRole('region', { name:'Goal', exact:true });
     await expect(card).toContainText('Finish the build with passing tests');
     await expect(card.getByRole('status')).toHaveText('Pursuing goal');
+    await expect(card.getByRole('status')).toHaveClass('sr-only');
+    await expect(card.locator('.composer-status-icon')).toHaveAttribute('title', 'Pursuing goal');
+    await expect(card.locator('.status-badge.indicator-working')).toBeVisible();
     await expect(prompt).toHaveValue('');
     const composer = page.locator('.composer');
     const stripBox = (await card.boundingBox())!;
@@ -32,6 +35,8 @@ test('creates and controls a native Codex goal from the composer', async ({ page
 
     await card.getByRole('button', { name:'Pause goal' }).click();
     await expect(card.getByRole('status')).toHaveText('Paused goal');
+    await expect(card.locator('.composer-status-icon')).toHaveAttribute('title', 'Paused goal');
+    await expect(card.locator('.status-badge.indicator-paused')).toBeVisible();
     await page.reload();
     await expect(card.getByRole('status')).toHaveText('Paused goal');
 
@@ -44,7 +49,13 @@ test('creates and controls a native Codex goal from the composer', async ({ page
     await page.setViewportSize({ width: 375, height: 720 });
     await card.getByRole('button', { name:'Resume goal' }).click();
     await expect(card.getByRole('status')).toHaveText('Pursuing goal');
+    await expect(card.locator('.status-badge.indicator-working')).toBeVisible();
     await expect(prompt).toHaveValue('');
+    const { threadId } = fixture.requests.find(r => r.method === 'thread/goal/set')!.params as { threadId: string };
+    await fixture.codex.request('thread/goal/set', { threadId, origin: 'user', status: 'complete' });
+    await expect(card.getByRole('status')).toHaveText('Goal achieved');
+    await expect(card.locator('.status-badge.indicator-read')).toBeVisible();
+    await expect(card.getByRole('button', { name: 'Resume goal' })).toHaveCount(0);
     const clear = card.getByRole('button', { name:'Clear goal' });
     await expect(clear).toBeInViewport();
     await clear.click();

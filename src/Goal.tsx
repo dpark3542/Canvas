@@ -2,15 +2,13 @@ import { useState } from 'react';
 import { goalObjectiveLimit, type GoalAction, type GoalStatus, type ThreadGoal } from '../goals.ts';
 import { Dialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
+import { StatusBadge } from './StatusBadge.tsx';
 import { ComposerStatusDetails, ComposerStatusRow } from './ComposerStatus.tsx';
 
 const statusLabels: Record<GoalStatus, string> = {
   active: 'Pursuing goal', paused: 'Paused goal', blocked: 'Goal blocked', usageLimited: 'Usage limit reached',
   budgetLimited: 'Budget reached', complete: 'Goal achieved',
 };
-export function GoalIcon() {
-  return <svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><circle cx="12" cy="12" r="8.75"/><circle cx="12" cy="12" r="4.75"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/></svg>;
-}
 export function GoalCard({ goal, disabled, onEdit, onAction }: {
   goal: ThreadGoal; disabled: boolean; onEdit: () => void; onAction: (change: GoalAction) => void;
 }) {
@@ -20,7 +18,7 @@ export function GoalCard({ goal, disabled, onEdit, onAction }: {
     : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : seconds > 0 ? `${seconds}s` : undefined;
   const action = goal.status === 'active' ? 'pause' : 'resume';
   const actionLabel = action === 'pause' ? 'Pause goal' : 'Resume goal';
-  return <ComposerStatusRow label="Goal" status={statusLabels[goal.status]} icon={<GoalIcon />}
+  return <ComposerStatusRow label="Goal" hideStatusLabel status={statusLabels[goal.status]} icon={<StatusBadge state={goal.status === 'complete' ? 'read' : goal.status === 'active' ? 'working' : goal.status === 'paused' ? 'paused' : 'open'} />}
     summary={<span title={goal.objective}>{goal.objective}</span>}
     meta={elapsed && <span title="Time spent on goal">{elapsed}</span>}
     actions={<>

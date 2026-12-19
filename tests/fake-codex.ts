@@ -459,6 +459,16 @@ export class FakeCodex implements CodexRpc {
       this.answer(thread, turn, 'Fixture edits complete.');
       return;
     }
+    if (prompt === 'git-activity-views') {
+      for (const [command, aggregatedOutput] of [
+        ['ls -la src', 'main.ts\n'],
+        ['grep -n needle src/main.ts', '7:needle\n'],
+        ['git status --short', 'M  stage.ts\n M work.ts\n?? new.ts\n'],
+        ['git diff', 'diff --git a/main.ts b/main.ts\n--- a/main.ts\n+++ b/main.ts\n@@ -1 +1 @@\n-before\n+after\n'],
+      ]) this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput, exitCode: 0 });
+      this.answer(thread, turn, 'Fixture Git views ready.');
+      return;
+    }
     if (prompt === 'tool-card-parity') {
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'git status --short', commandActions: [], aggregatedOutput: 'Shell result', exitCode: 0 });
       this.fixtureTool(thread, turn, { type: 'webSearch', query: 'Example search', results: [{ title: 'Search result', url: 'https://example.com' }] });

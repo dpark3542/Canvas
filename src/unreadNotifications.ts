@@ -67,7 +67,7 @@ export function useUnreadNotifications(metadata: Metadata | undefined, connected
     prior.current = receipts;
     const unread = (path: string, completed: number) => {
       const receipt = receipts[path];
-      return receipt?.completed === completed && receipt.read < completed && !metadata.archivedSessions?.includes(path);
+      return receipt?.completed === completed && receipt.read < completed && !receipt.notificationSuppressed && !metadata.archivedSessions?.includes(path);
     };
     for (const [path, entry] of pending.current) {
       if (!on || !connected || !unread(path, entry.completed)) {
@@ -81,14 +81,16 @@ export function useUnreadNotifications(metadata: Metadata | undefined, connected
     }
     if (!previous || !on || !connected) return; // Never replay old unread chats on launch or after granting permission.
     for (const [path, { completed }] of Object.entries(receipts)) {
-      if (completed <= (previous[path]?.completed ?? 0) || !unread(path, completed) || pending.current.has(path)) continue;
+      const newCompletion = completed > (previous[path]?.completed ?? 0);
+      const releasedGoal = previous[path]?.completed === completed && previous[path]?.notificationSuppressed;
+      if ((!newCompletion && !releasedGoal) || !unread(path, completed) || pending.current.has(path)) continue;
       const timer = setTimeout(() => {
         pending.current.delete(path);
         void deliverOnce(path, completed, () => {
           const state = latest.current;
           const receipt = state.metadata?.sessionActivity?.[path];
           if (!state.on || !state.connected || Notification.permission !== 'granted' || receipt?.completed !== completed ||
-              receipt.read >= completed || state.metadata?.archivedSessions?.includes(path) || state.alreadyReading(path, completed)) return false;
+              receipt.read >= completed || receipt.notificationSuppressed || state.metadata?.archivedSessions?.includes(path) || state.alreadyReading(path, completed)) return false;
           try {
             const notification = new Notification('Canvas', { body: 'New unread chat update', tag: `canvas-unread:${path}` });
             open.current.set(path, { completed, notification });

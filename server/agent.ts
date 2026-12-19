@@ -7,7 +7,7 @@ import {
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type ContextItem, type DisplayBlock, type HistoryPage, type ImageBlock, type SessionItem, type Message,
   type SessionPreview, type WarmSessionPreview, type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type PendingCommandWake, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
-import type { GoalAction, ThreadGoal } from '../goals.ts';
+import { suppressGoalNotification, type GoalAction, type ThreadGoal } from '../goals.ts';
 import { folderAncestors, folderStartPrompts, orderedSessions, UNSORTED } from '../folders.ts';
 import { CanvasBackground } from './background.ts';
 import { ExitNotifications, exitCallbackId, exitCallbackInput, exitSessionId, exitTool, exitToolResult, isExitCallback } from './exit-notifications.ts';
@@ -733,7 +733,7 @@ export class Agent {
     if (active && !this.holdingTranscript) this.publish('agent', event);
     if (event.type === 'agent_start' || event.type === 'agent_settled' || event.type === 'compaction_start') this.publishRuns();
     if (event.type === 'agent_settled') {
-      if (active || this.background.has(run.thread.id)) void this.complete(run.key).catch(error => this.error(error));
+      if (active || this.background.has(run.thread.id)) void this.complete(run.key, suppressGoalNotification(run.view.goal?.status)).catch(error => this.error(error));
       this.refreshState(run, active);
       if (active) {
         void this.usage.refresh();
@@ -748,10 +748,10 @@ export class Agent {
     }
     if (event.type === 'session_info_changed' || (event.type === 'message_end' && event.message.role === 'user')) this.publish('sessions-changed', null);
   }
-  private async complete(path: string) {
+  private async complete(path: string, notificationSuppressed: boolean) {
     const next = await this.sessions.metadata.update(metadata => {
       const old = metadata.sessionActivity?.[path];
-      return { ...metadata, sessionActivity: { ...metadata.sessionActivity, [path]: { completed: Math.max(Date.now(), (old?.completed ?? 0) + 1), read: old?.read ?? 0 } } };
+      return { ...metadata, sessionActivity: { ...metadata.sessionActivity, [path]: { completed: Math.max(Date.now(), (old?.completed ?? 0) + 1), read: old?.read ?? 0, ...(notificationSuppressed ? { notificationSuppressed: true } : {}) } } };
     });
     this.publish('metadata', next);
   }
@@ -1479,11 +1479,30 @@ export class Agent {
     return polishNote((prompt, schema) => this.textWorker.run(prompt, schema, signal), text);
   }
 
+  // Native goal and turn terminal events can arrive in either order. Changing
+  // eligibility on the existing unread receipt releases it without inventing
+  // a new completion, and an in-flight goal waits for the actual turn end.
+  private async updateGoalNotification(path: string, suppressed: boolean) {
+    const next = await this.sessions.metadata.update(metadata => {
+      const old = metadata.sessionActivity?.[path];
+      if (!old || !!old.notificationSuppressed === suppressed) return metadata;
+      const { notificationSuppressed: _previous, ...receipt } = old;
+      return { ...metadata, sessionActivity: { ...metadata.sessionActivity,
+        [path]: { ...receipt, ...(suppressed ? { notificationSuppressed: true } : {}) } } };
+    });
+    this.publish('metadata', next);
+  }
+
   private applyGoal(run: Run, goal: ThreadGoal | null) {
     if (run.disposed || (goal && goal.threadId !== run.thread.id)) return;
+    const previousSuppressed = suppressGoalNotification(run.view.goal?.status);
+    const suppressed = suppressGoalNotification(goal?.status);
     run.goalVersion++;
     run.view.goal = goal ? { ...goal, threadId: run.key } : null;
     if (run === this.active && !this.holdingTranscript) this.publish('goal', { threadId: run.key, goal: run.view.goal });
+    if (previousSuppressed !== suppressed && (suppressed || !run.view.transcript.busy && !run.activeTurns.size)) {
+      void this.updateGoalNotification(run.key, suppressed).catch(error => this.error(error));
+    }
     if (goal?.status !== 'active' && this.background.get(run.thread.id) === run && !run.view.transcript.busy && !this.exitNotifications.has(run.thread.id)) {
       void this.disposeRun(run);
       this.publishRuns();
@@ -1868,7 +1887,7 @@ export class Agent {
       await this.retireActive();
       this.activate(candidate);
       this.publish('metadata', next);
-      if (!candidate.view.transcript.busy) await this.complete(key).catch(error => this.error(error));
+      if (!candidate.view.transcript.busy) await this.complete(key, suppressGoalNotification(candidate.view.goal?.status)).catch(error => this.error(error));
       this.recordContexts(candidate, replacement);
       return { cwd: this.view.cwd, state: this.view.state };
     } finally {

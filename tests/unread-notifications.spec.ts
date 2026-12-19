@@ -98,3 +98,68 @@ test('a new unread chat notifies once across tabs, while old and read chats stay
     await other?.close(); await page.close(); await app.close(); await fixture.close();
   }
 });
+
+test('goal continuations stay unread without notifying until the goal pauses or finishes', async ({ page, context, browserName }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    const source = seedHistory(fixture.codex, fixture.cwd, 1).path;
+    const destination = seedHistory(fixture.codex, fixture.cwd, 1).path;
+    await app.agent.rename(source, 'Goal notification chat');
+    await app.agent.rename(destination, 'Other chat');
+    await app.agent.open({ path: source });
+    if (browserName === 'firefox') await context.grantPermissions(['notifications'], { origin: app.url });
+    await context.addInitScript(nativePermission => {
+      const target = window as unknown as InstrumentedWindow;
+      target.observedNotifications = [];
+      const browserNotification = nativePermission ? window.Notification : class extends EventTarget {
+        static permission: NotificationPermission = 'granted';
+        close() {}
+      } as unknown as typeof Notification;
+      window.Notification = new Proxy(browserNotification, {
+        construct(constructor, [title, options]) {
+          const notification = new constructor(title, options);
+          target.observedNotifications.push({ title, body: options?.body, tag: options?.tag, notification });
+          return notification;
+        },
+      });
+    }, browserName === 'firefox');
+    const row = (id: string) => page.locator(`[data-session-path="${id}"]`);
+    const alerts = () => page.evaluate(() => (window as unknown as InstrumentedWindow).observedNotifications.length);
+    await page.goto(`${app.url}/#${app.token}`);
+    await expect(row(source)).toHaveAttribute('aria-current', 'page');
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('/goal Finish the build');
+    await prompt.press('Enter');
+    const goal = page.getByRole('region', { name: 'Goal', exact: true });
+    await expect(goal.getByRole('status')).toHaveText('Pursuing goal');
+    const request = fixture.requests.find(r => r.method === 'thread/goal/set')!;
+    const threadId = (request.params as { threadId: string }).threadId;
+    const sendInBackground = async () => {
+      await prompt.fill('slow goal progress'); await prompt.press('Enter');
+      await expect(page.getByText('streaming', { exact: true })).toBeVisible();
+      await row(destination).click();
+      await expect(row(destination)).toHaveAttribute('aria-current', 'page');
+      fixture.codex.release();
+      await expect(row(source).getByRole('img', { name: 'Finished · unread' })).toBeVisible();
+      await expect.poll(() => app.metadata.get().sessionActivity?.[source]?.notificationSuppressed).toBe(true);
+      await page.waitForTimeout(650);
+    };
+    await sendInBackground();
+    expect(await alerts()).toBe(0);
+    await fixture.codex.request('thread/goal/set', { threadId, origin: 'user', status: 'paused' });
+    await expect.poll(alerts).toBe(1);
+    await row(source).click();
+    await expect(goal.getByRole('status')).toHaveText('Paused goal');
+    await goal.getByRole('button', { name: 'Resume goal' }).click();
+    await expect(goal.getByRole('status')).toHaveText('Pursuing goal');
+    await sendInBackground();
+    expect(await alerts()).toBe(1);
+    await fixture.codex.request('thread/goal/set', { threadId, origin: 'user', status: 'complete' });
+    await expect.poll(alerts).toBe(2);
+    await page.waitForTimeout(500);
+    expect(await alerts()).toBe(2);
+  } finally {
+    fixture.codex.release(); await page.close(); await app.close(); await fixture.close();
+  }
+});

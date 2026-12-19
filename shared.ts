@@ -78,7 +78,7 @@ export type SessionItem = {
   created: string; modified: string; messageCount: number; firstMessage: string;
 };
 export type Folder = { id: string; name: string; collapsed: boolean; parentId?: string; cwd?: string };
-export type SessionActivity = { completed: number; read: number };
+export type SessionActivity = { completed: number; read: number; notificationSuppressed?: boolean };
 export type ContextItem = { id: string; kind: 'focus' | 'guardrail' | 'assumption'; text: string };
 export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram' | 'image' | 'table'; label: string; updated: number };
 export const sidebarSizes = { min: 220, max: 480, left: 284, right: 276 } as const;

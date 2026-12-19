@@ -1,5 +1,5 @@
 import type { ToolRenderingRule } from '../tool-rendering.ts';
-import { selectToolRenderingRule } from './tool-renderers.ts';
+import { selectToolRenderingRule, shellFileRead, shellFileEdit, shellInspection } from './tool-renderers.ts';
 import { shellCommandLabel } from './shell-command.ts';
 import { isPythonCommand } from './python-command.ts';
 export { shellCommandLabel } from './shell-command.ts';
@@ -33,9 +33,9 @@ function requestedSleep(durationMs: unknown) {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return '';
   return durationMs < 1000 ? `${durationMs}ms` : `${durationMs / 1000}s`;
 }
-export function toolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[] = [], server?: string): ReturnType<typeof baseToolPresentation> & { customIcon?: string; rule?: ToolRenderingRule } {
-  const presentation = baseToolPresentation(name, args, state);
-  const command = presentation.kind === 'command' ? presentation.target : '';
+export function toolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[] = [], server?: string, clock?: { startedAtMs?: number; now: number }): ReturnType<typeof baseToolPresentation> & { customIcon?: string; rule?: ToolRenderingRule } {
+  const presentation = baseToolPresentation(name, args, state, clock);
+  const command = presentation.kind === 'command' ? presentation.target : 'sourceCommand' in presentation ? presentation.sourceCommand ?? '' : '';
   const rule = selectToolRenderingRule(rules, name, command, server, ['bash', 'powershell', 'commandExecution'].includes(name));
   if (!rule) return presentation;
   const values: Record<string, string> = { name, command: shellCommandLabel(command), target: presentation.hint, phase: presentation.label };
@@ -43,7 +43,7 @@ export function toolPresentation(name: string, args: unknown, state: ToolState, 
   const headline = rule?.headline?.replace(/\{(name|command|target|phase)\}/g, (_, key: string) => values[key]);
   return { ...presentation, ...(headline && { label: '', hint: headline }), customIcon: rule?.icon, rule };
 }
-function baseToolPresentation(name: string, args: unknown, state: ToolState) {
+function baseToolPresentation(name: string, args: unknown, state: ToolState, clock?: { startedAtMs?: number; now: number }) {
   const values = args && typeof args === 'object' ? args as Record<string, unknown> : {};
   // Extension tools that expose a command use the same compact terminal treatment.
   const knownKind = toolKind(name);
@@ -63,10 +63,41 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState) {
   const duration = kind === 'sleep' ? values.durationMs ?? values.duration_ms : kind === 'command' ? shellSleepDuration(command) : undefined;
   const sleep = kind === 'sleep' || duration !== undefined && Number.isFinite(duration);
   if (sleep) {
-    const hint = requestedSleep(duration);
+    const requested = requestedSleep(duration);
+    const sleepDurationMs = typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? duration : undefined;
+    const started = clock?.startedAtMs;
+    // Only a running tool with an authoritative start can count down. Do
+    // not invent a new start on refresh, or mark the tool done at zero.
+    const remaining = state === 'running' && sleepDurationMs !== undefined && typeof started === 'number' && Number.isFinite(started) && clock && Number.isFinite(clock.now)
+      ? Math.max(0, sleepDurationMs - Math.max(0, clock.now - started)) : undefined;
+    const quantum = sleepDurationMs !== undefined && sleepDurationMs < 1000 ? 100 : 1000;
+    const roundedRemaining = remaining === undefined ? undefined : Math.min(sleepDurationMs!, Math.ceil(remaining / quantum) * quantum);
+    const hint = roundedRemaining === undefined ? requested : roundedRemaining === 0 ? '0s' : requestedSleep(roundedRemaining);
     // The right-hand tool timer remains measured elapsed time, even if
     // the interruptible native sleep returned earlier than requested.
-    return { kind, label: state === 'error' ? 'Sleep failed' : state === 'incomplete' ? 'Sleep not completed' : working ? 'Sleeping' : 'Sleep', hint, target: kind === 'command' ? command : hint, icon: 'sleep' as const, working };
+    return { kind, label: state === 'error' ? 'Sleep failed' : state === 'incomplete' ? 'Sleep not completed' : working ? requested ? 'Sleeping for' : 'Sleeping' : 'Sleep', hint, target: kind === 'command' ? command : requested, icon: 'sleep' as const, working, sleepDurationMs };
+  }
+  const shell = ['bash', 'powershell', 'commandExecution'].includes(name);
+  const shellRead = shell ? shellFileRead(command) : undefined;
+  const shellEdit = shell && !shellRead ? shellFileEdit(command) : undefined;
+  const fileActivity = shellRead ?? shellEdit;
+  if (fileActivity) {
+    const path = fileActivity.paths[0];
+    const hint = fileActivity.paths.length > 1 ? `${fileActivity.paths.length} files` : path.split(/[\\/]/).at(-1) || path;
+    const [active, done, base] = shellEdit ? verbs.edit : verbs.read;
+    return { kind: shellEdit ? 'edit' as const : 'read' as const, label: state === 'error' ? `${base} failed` : state === 'incomplete' ? `${base} not completed` : working ? active : done,
+      hint, target: fileActivity.paths.join(', '), icon: shellEdit ? 'edit' as const : 'file' as const, working, sourceCommand: command };
+  }
+  const inspection = shell ? shellInspection(command, typeof values.cwd === 'string' ? values.cwd : undefined) : undefined;
+  if (inspection) {
+    const { kind: operation, target } = inspection;
+    const labels = operation === 'status' ? ['Checking Git status', 'Checked Git status', 'Git status']
+      : operation === 'diff' ? ['Viewing diff', 'Viewed diff', 'Git diff']
+      : operation === 'search' ? ['Searching for', 'Searched for', 'Search'] : verbs.list;
+    const icon: 'search' | 'folder' | 'git' = operation === 'search' ? 'search' : operation === 'list' ? 'folder' : 'git';
+    return { kind: operation === 'search' || operation === 'list' ? operation : 'other' as const, icon, target,
+      label: state === 'error' ? labels[2] + ' failed' : state === 'incomplete' ? labels[2] + ' not completed' : labels[working ? 0 : 1],
+      hint: target, working, sourceCommand: command };
   }
   const target = kind === 'command' ? command : kind === 'search' ? pattern || path : kind === 'other' ? name : path;
   const basename = path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);

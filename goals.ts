@@ -23,3 +23,8 @@ export function goalSlashCommand(input: string): GoalAction | { action: 'show' }
   if (objective === 'pause' || objective === 'resume' || objective === 'clear') return { action: objective };
   return { action: 'set', objective };
 }
+
+/** Intermediate goal turns remain unread, but do not notify. */
+export function suppressGoalNotification(status: GoalStatus | undefined): boolean {
+  return status !== undefined && status !== 'paused' && status !== 'complete';
+}

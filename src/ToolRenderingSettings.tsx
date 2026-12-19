@@ -11,7 +11,7 @@ import './tool-rendering-settings.css';
 const category: Record<ToolRenderingRule['match'], string> = { shell: 'Shell executable', native: 'Native tool', mcp: 'MCP tool' };
 const labels: Record<string, string> = {
   auto: 'Auto', text: 'Text', json: 'JSON', python: 'Python', code: 'Code',
-  'numbered-lines': 'Numbered source', 'search-results': 'Search matches',
+  'numbered-lines': 'Numbered source', 'search-results': 'Search matches', 'git-status': 'Git status', 'git-diff': 'Git diff',
 };
 const sameMatch = (a: ToolRenderingRule, b: ToolRenderingRule) => a.match === b.match && (a.match === 'shell' ? a.target.toLowerCase().replace(/\.exe$/, '') === b.target.toLowerCase().replace(/\.exe$/, '') : a.target === b.target);
 const newRule = (): ToolRenderingRule => ({ id: crypto.randomUUID(), match: 'shell', target: '', icon: '', headline: '', input: 'auto', output: 'auto' });

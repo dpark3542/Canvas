@@ -2,12 +2,12 @@ import type { ReactNode } from 'react';
 import type { PendingCommandWake } from '../shared.ts';
 import { Icon } from './Icon.tsx';
 
-export function ComposerStatusRow({ label, status, icon, summary, meta, actions }: {
-  label: string; status: string; icon: ReactNode; summary?: ReactNode; meta?: ReactNode; actions?: ReactNode;
+export function ComposerStatusRow({ label, status, icon, summary, meta, actions, hideStatusLabel = false }: {
+  label: string; status: string; icon: ReactNode; summary?: ReactNode; meta?: ReactNode; actions?: ReactNode; hideStatusLabel?: boolean;
 }) {
   return <section className="composer-status-row" aria-label={label}>
-    <span className="composer-status-icon">{icon}</span>
-    <span className="composer-status-label" role="status">{status}</span>
+    <span className="composer-status-icon" title={hideStatusLabel ? status : undefined}>{icon}</span>
+    <span className={hideStatusLabel ? "sr-only" : "composer-status-label"} role="status">{status}</span>
     <span className="composer-status-summary">{summary}</span>
     {meta && <span className="composer-status-meta">{meta}</span>}
     {actions && <div className="composer-status-actions">{actions}</div>}

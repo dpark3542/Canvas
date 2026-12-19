@@ -35,7 +35,7 @@ async function expectUniformRows(rows: Locator, count: number) {
 async function expectFlatShellRows(details: Locator) {
   await expect(details.getByText(/^(Explored|Exploring|Exploration not completed)$/)).toHaveCount(0);
   await expect(details.locator(':scope > .activity-item .tool-block > summary')).toHaveText([
-    /Ran.*cat README\.md/, /Ran.*rg Setup README\.md/, /Ran.*npm test/,
+    /Read.*README\.md/, /Searched for.*Setup/, /Ran.*npm test/,
   ]);
   await expect(details.locator(':scope > .tool-cluster')).toHaveCount(1);
   await expectUniformRows(details.locator(':scope > *'), 5);
@@ -211,7 +211,7 @@ test('formats known shell outputs and preserves exact raw output on demand', asy
         await expect.poll(() => dialog.locator('pre[data-language="json"]').textContent()).toBe('{\n  "big": 9007199254740993,\n  "ok": true\n}');
       }],
     ] as const) {
-      await page.locator('.work-log-details .tool-block > summary').filter({ hasText: command }).click();
+      await page.locator('.work-log-details .tool-block > summary').filter({ hasText: command.startsWith('nl ') ? /Read\s*script\.py/ : command.startsWith('rg ') ? /Searched for\s*needle/ : command }).click();
       const dialog = page.getByRole('dialog', { name: 'Expanded tool call' });
       await check(dialog);
       await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
@@ -221,5 +221,77 @@ test('formats known shell outputs and preserves exact raw output on demand', asy
       await dialog.getByRole('button', { name: 'Close expanded view' }).click();
       await expect(dialog).toHaveCount(0);
     }
+  });
+});
+
+test('literal file reads share the read icon in live and completed activity without hiding original commands', async ({ page }) => {
+  await withFixture(page, async fixture => {
+    await submit(page, 'no-tool-held');
+    await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
+    const preview = page.locator('.live-work-preview');
+    const commands = ['cat src/main.ts', "sed -n '5,20p' src/other.ts", "nl -ba src/example.py | sed -n '1,80p'"];
+    for (const [command, file] of commands.map((command, index) => [command, ['main.ts', 'other.ts', 'example.py'][index]])) {
+      fixture.codex.addProgressCommand(command);
+      await expect(preview).toContainText(new RegExp('Read\\s*' + file.replace('.', '\\.' )));
+      await expect(preview.locator('[data-tool-icon="file"]')).toHaveCount(1);
+    }
+    fixture.codex.addProgressCommand("sed -i 's/a/b/' file");
+    await expect(preview).toContainText(/Edited\s*file/);
+    await expect(preview.locator('[data-tool-icon="edit"]')).toHaveCount(1);
+    fixture.releaseTools();
+    await page.getByTitle('Show activity').click();
+    const rows = page.locator('.work-log-details .tool-block > summary');
+    await expect(rows.locator('[data-tool-icon="file"]')).toHaveCount(3);
+    await rows.filter({ hasText: 'example.py' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(dialog.locator('.tool-arguments')).toHaveText(commands[2]);
+    await expect(dialog.getByRole('region', { name: 'Command output' })).toContainText('Checked.');
+  });
+});
+
+test('literal shell edits show edit activity and retain their command without fabricating a diff', async ({ page }) => {
+  await withFixture(page, async fixture => {
+    await submit(page, 'no-tool-held');
+    await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
+    const preview = page.locator('.live-work-preview');
+    const edits = [["sed -i 's/a/b/g' src/main.ts", 'main.ts'], ["echo 'hello' >> notes.txt", 'notes.txt'], ["Set-Content -LiteralPath 'C:/project/settings.txt' -Value 'new'", 'settings.txt']];
+    for (const [command, file] of edits) {
+      fixture.codex.addProgressCommand(command);
+      await expect(preview).toContainText(new RegExp('Edited\\s*' + file.replace('.', '\\.')));
+      await expect(preview.locator('[data-tool-icon="edit"]')).toHaveCount(1);
+    }
+    fixture.releaseTools();
+    await page.getByTitle('Show activity').click();
+    const rows = page.locator('.work-log-details .tool-block > summary');
+    await expect(rows.locator('[data-tool-icon="edit"]')).toHaveCount(3);
+    await rows.filter({ hasText: 'main.ts' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(dialog.locator('.tool-arguments')).toHaveText(edits[0][0]);
+    await expect(dialog.getByRole('region', { name: 'Command output' })).toContainText('Checked.');
+    await expect(dialog.locator('.tool-file-diffs')).toHaveCount(0);
+  });
+});
+
+test('formats Git status and native diff output while retaining the raw text', async ({ page }) => {
+  await withFixture(page, async () => {
+    await submit(page, 'git-activity-views');
+    await expect(page.getByText('Fixture Git views ready.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const rows = page.locator('.work-log-details .tool-block > summary');
+    await expect(rows.filter({ hasText: /Listed\s*src/ }).locator('[data-tool-icon="folder"]')).toBeVisible();
+    await expect(rows.filter({ hasText: /Searched for\s*needle/ }).locator('[data-tool-icon="search"]')).toBeVisible();
+    const status = rows.filter({ hasText: 'Checked Git status' });
+    await expect(status.locator('[data-tool-icon="git"]')).toBeVisible();
+    await status.click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    for (const value of ['Staged', 'Unstaged', 'Untracked', 'M stage.ts', 'M work.ts', 'new.ts']) await expect(overlay.getByText(value, { exact: true })).toBeVisible();
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(overlay.locator('.tool-card-output pre')).toHaveJSProperty('textContent', 'M  stage.ts\n M work.ts\n?? new.ts\n');
+    await overlay.getByRole('button', { name: 'Close expanded view' }).click();
+    await rows.filter({ hasText: 'Viewed diff' }).click();
+    await expect(overlay.locator('[data-diff-line="removed"]')).toContainText('before');
+    await expect(overlay.locator('[data-diff-line="added"]')).toContainText('after');
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(overlay.locator('.tool-card-output pre')).toContainText('diff --git a/main.ts b/main.ts');
   });
 });

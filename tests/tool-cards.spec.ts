@@ -83,7 +83,7 @@ test('shell, search, and MCP share one tool detail layout without losing payload
     await expect(rows.locator(':scope > .activity-item')).toHaveCount(3);
     const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
     for (const [name, input, expectedOutput] of [
-      ['git status --short', 'Command', 'Shell result'],
+      ['Checked Git status', 'Command', 'Shell result'],
       ['Example search', 'Arguments', 'Search result'],
       ['Lookup', 'Arguments', 'MCP result'],
     ]) {

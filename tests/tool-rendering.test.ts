@@ -27,7 +27,7 @@ test('applies custom rule to tool presentation and leaves unmatched tools unchan
   assert.equal(p.rule?.output, 'text');
   assert.equal(toolPresentation('repos.lookup', {}, 'complete', rules, 'repos').hint, 'Look up');
   assert.equal(toolPresentation('repos.lookup', {}, 'complete', rules, 'other').rule, undefined);
-  assert.equal(toolPresentation('sleep', { durationMs: 2000 }, 'running', rules).hint, 'Sleeping 2s');
+  assert.equal(toolPresentation('sleep', { durationMs: 2000 }, 'running', rules).hint, 'Sleeping for 2s');
   assert.equal(toolPresentation('bash', { command: 'nl main.py' }, 'complete', rules).rule?.output, 'numbered-lines');
   assert.equal(toolPresentation('bash', { command: 'rg foo .' }, 'complete', rules).rule?.output, 'search-results');
   assert.equal(toolPresentation('bash', { command: 'sleep 2' }, 'complete', rules).icon, 'sleep');

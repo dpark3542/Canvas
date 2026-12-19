@@ -13,8 +13,11 @@ test('native and shell sleeps have the exact emoji, requested delay and native e
     await prompt.press('Enter');
     const preview = page.locator('.live-work-preview');
     await expect(preview.locator('[data-tool-icon="sleep"]')).toHaveText('💤');
-    await expect(preview).toContainText('Sleeping');
+    await expect(preview).toContainText('Sleeping for');
     await expect(preview).toContainText('30s');
+    await expect(preview).toContainText('29s');
+    await page.reload();
+    await expect(preview).toContainText(/(?:28|29)s/);
     fixture.codex.finishNativeSleep();
     await expect(preview.locator('[data-tool-icon="sleep"]')).toHaveText('💤');
     await expect(preview).toContainText('3s');

@@ -15,7 +15,7 @@ test('tool labels use native outcomes, not the end of an assistant message', () 
   assert.equal(toolState({ ...execution, running: false, isError: true }, false), 'error');
   assert.equal(toolPresentation('bash', { command: 'npm test' }, 'running').label, 'Running');
   assert.equal(toolPresentation('bash', { command: 'npm test' }, 'complete').label, 'Ran');
-  assert.equal(toolPresentation('powershell', { command: 'Get-ChildItem' }, 'running').label, 'Running');
+  assert.equal(toolPresentation('powershell', { command: 'Get-ChildItem' }, 'running').label, 'Listing');
   assert.equal(toolPresentation('extension_command', { command: 'native command' }, 'complete').kind, 'command');
   assert.equal(toolPresentation('read', { path: 'a' }, 'incomplete').label, 'Read not completed');
   assert.equal(toolPresentation('read', { path: 'a' }, 'error').label, 'Read failed');
@@ -118,5 +118,103 @@ test('sleep calls show the sleep emoji semantic and requested duration without h
   }
   for (const command of ['sleep 1 && echo done', 'sleep "$duration"', 'echo sleep 1', 'sleep 1; rm -i file', 'sleep 1 > log']) {
     assert.equal(toolPresentation('bash', { command }, 'running').icon, 'terminal');
+  }
+});
+
+test('sleep countdown uses native item start, clamps at zero, and preserves completed duration', () => {
+  for (const [name, args] of [['sleep', { durationMs: 30000 }], ['bash', { command: 'sleep 30' }]] as const) {
+    const at = (now: number, state: 'running' | 'complete' | 'pending' = 'running', startedAtMs: number | undefined = 1000) => toolPresentation(name, args, state, [], undefined, { now, startedAtMs });
+    assert.equal(at(1000).label, 'Sleeping for');
+    assert.equal(at(1000).hint, '30s');
+    assert.equal(at(6200).hint, '25s');
+    assert.equal(at(40000).hint, '0s');
+    assert.equal(at(40000).working, true);
+    assert.equal(at(40000, 'complete').hint, '30s');
+    assert.equal(at(40000, 'pending').hint, '30s');
+  }
+  assert.equal(toolPresentation('sleep', { durationMs: 30000 }, 'running', [], undefined, { now: 40000 }).hint, '30s');
+});
+
+test('simple shell file reads look like the native read tool and retain their complete command', () => {
+  for (const [command, hint] of [
+    ['cat src/main.ts', 'main.ts'],
+    ['cat "two words.txt"', 'two words.txt'],
+    ["sed -n '5,80p' ./src/main.py", 'main.py'],
+    ["nl -ba src/main.py | sed -n '1,80p'", 'main.py'],
+    ["cat src/main.py | head -n 15", 'main.py'],
+    ["Get-Content -LiteralPath 'C:/project/demo.ps1' -TotalCount 10", 'demo.ps1'],
+    ['cat a.txt b.txt', '2 files'],
+    ["/bin/zsh -lc 'nl -ba main.cpp'", 'main.cpp'],
+  ]) {
+    for (const [state, label] of [['running', 'Reading'], ['complete', 'Read'], ['error', 'Read failed'], ['incomplete', 'Read not completed']] as const) {
+      const result = toolPresentation('bash', { command }, state);
+      assert.equal(result.kind, 'read', command);
+      assert.equal(result.icon, 'file');
+      assert.equal(result.hint, hint);
+      assert.equal(result.label, label);
+      assert.equal('sourceCommand' in result && result.sourceCommand, command);
+    }
+  }
+  for (const command of [
+    "sed -i 's/a/b/' file", "sed 's/a/b/' file", "sed -n '1w out.txt' file",
+    'cat file > other', 'cat file | tee other', 'cat file && echo done',
+    'cat "$FILE"', 'cat *.txt', 'cat', 'nl -ba', 'tail -f file',
+    "nl -ba file | sed -n '1p' other", "cat file; rm other",
+  ]) assert.notEqual(toolPresentation('bash', { command }, 'complete').kind, 'read', command);
+});
+
+test('explicit in-place and write commands share edit presentation without losing the real command', () => {
+  for (const [command, hint] of [
+    ["sed -i 's/a/b/g' src/main.ts", 'main.ts'],
+    ["sed -i '' -e 's/a/b/g' src/main.ts", 'main.ts'],
+    ["sed -i.bak '5,8d' main.py", 'main.py'],
+    ["perl -pi -e 's/a/b/g' src/main.ts", 'main.ts'],
+    ["echo 'abc' >> settings.txt", 'settings.txt'],
+    ["printf '%s' 'abc' > 'two words.txt'", 'two words.txt'],
+    ["cat source.txt > out.txt", 'out.txt'],
+    ["cat > config.json <<'EOF'\n{}\nEOF", 'config.json'],
+    ["cat <<'EOF' > config.json\n{}\nEOF", 'config.json'],
+    ["echo 'abc' | tee -a out.txt", 'out.txt'],
+    ["Set-Content -LiteralPath 'C:/project/settings.txt' -Value 'hello'", 'settings.txt'],
+    ["Add-Content -Path settings.txt -Value hello", 'settings.txt'],
+    ["sed -i 's/a/b/g' first.txt second.txt", '2 files'],
+  ]) {
+    for (const [state,label] of [['running','Editing'],['complete','Edited'],['error','Edit failed'],['incomplete','Edit not completed']] as const) {
+      const result = toolPresentation('bash', { command }, state);
+      assert.equal(result.kind, 'edit', command);
+      assert.equal(result.icon, 'edit');
+      assert.equal(result.hint, hint);
+      assert.equal(result.label, label);
+      assert.equal('sourceCommand' in result && result.sourceCommand, command);
+    }
+  }
+  for (const command of [
+    "sed 's/a/b/' file", "sed -n '1,20p' file", "sed -i 's/a/b/e' file",
+    'echo text > /dev/null', 'echo text 2> log.txt', 'echo text > "$OUT"',
+    'echo text > file && rm other', 'cat file | wc -l', 'python edit.py',
+    "cat > out <<'EOF'\ntext\nEOF\nother command",
+    'perl -e "print 1"', 'Set-Content $file text',
+  ]) assert.notEqual(toolPresentation('bash', { command }, 'complete').kind, 'edit', command);
+});
+
+test('search, list, and Git inspection use semantic labels, not raw shell labels', () => {
+  for (const [command, icon, label, hint] of [
+    ['rg -n -g "*.ts" needle src', 'search', 'Searched for', 'needle'],
+    ["grep -rin -e 'hello world' src", 'search', 'Searched for', 'hello world'],
+    ['ls -la src', 'folder', 'Listed', 'src'],
+    ["Get-ChildItem -LiteralPath 'some dir'", 'folder', 'Listed', 'some dir'],
+    ['git -C repo status --short', 'git', 'Checked Git status', ''],
+    ['/bin/zsh -lc "git --no-pager diff --staged"', 'git', 'Viewed diff', ''],
+  ]) {
+    const result = toolPresentation('bash', { command }, 'complete');
+    assert.equal(result.icon, icon, command);
+    assert.equal(result.label, label);
+    assert.equal(result.hint, hint);
+    assert.equal('sourceCommand' in result && result.sourceCommand, command);
+  }
+  assert.equal(toolPresentation('bash', { command: 'git diff --cached' }, 'complete').rule?.output, 'git-diff');
+  assert.equal(toolPresentation('bash', { command: 'git status --porcelain' }, 'complete').rule?.output, 'git-status');
+  for (const command of ['git reset --hard', 'git status && git add .', 'git diff > log', 'ls | wc -l', 'rg --help']) {
+    assert.equal(toolPresentation('bash', { command }, 'complete').icon, 'terminal', command);
   }
 });

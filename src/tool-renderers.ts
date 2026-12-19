@@ -18,15 +18,248 @@ export function simpleShellArgs(command: string) {
   return args.length ? args : undefined;
 }
 const executable = (name: string) => name.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, '').toLowerCase();
-export function selectToolRenderingRule(rules: readonly ToolRenderingRule[], name: string, command: string, server?: string, shell = false) {
+const literalPath = (path: string) => !!path && path !== '-' && !path.endsWith('\\') && !/^[-~]/.test(path) && !/[$`*?\[\]{}#|&;<>()\r\n]/.test(path);
+const outputPath = (path: string) => literalPath(path) && !/^(?:\/dev\/|\/proc\/|\/sys\/|\.\/?$|\.\.\/?$|(?:nul|con|prn|aux)(?:\.|$))/i.test(path);
+/** Conservative display-only recognition of literal file reads. A command
+ * with unknown options, substitutions, edits, or unrelated stages remains
+ * a shell call. Never interpret a shell expression as an executable action. */
+export function shellFileRead(command: string): { executable: string; paths: string[] } | undefined {
+  const body = shellCommandLabel(command);
+  if (!body || body.length > limit || /[\r\n]/.test(body)) return;
+  const segments: string[] = [];
+  let quote = '', start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if ('&;<>()'.includes(ch)) return;
+    if (ch === '|') { segments.push(body.slice(start, i).trim()); start = i + 1; }
+  }
+  if (quote) return;
+  segments.push(body.slice(start).trim());
+  if (segments.length > 3 || segments.some(segment => !segment)) return;
+  const commands = segments.map(segment => simpleShellArgs(segment));
+  if (commands.some(args => !args?.length)) return;
+  const sedPrint = (args: string[]) => {
+    // Only sed's explicit print-only mode and unambiguous numeric ranges.
+    if (args[0] !== '-n' && args[0] !== '--quiet' && args[0] !== '--silent') return;
+    const offset = args[1] === '-e' ? 2 : 1;
+    if (!/^\d+(?:,\d+)?p$/.test(args[offset] ?? '')) return;
+    return args.slice(offset + 1);
+  };
+  const headTail = (args: string[]) => {
+    if (args[0] === '-n' || args[0] === '--lines') return /^\d+$/.test(args[1] ?? '') ? args.slice(2) : undefined;
+    if (/^(?:-n?\d+|--lines=\d+)$/.test(args[0] ?? '')) return args.slice(1);
+    return args;
+  };
+  const [first, ...rest] = commands as string[][];
+  const app = executable(first[0]);
+  let files: string[] | undefined;
+  const args = first.slice(1);
+  if (app === 'cat') {
+    let i = 0;
+    while (/^-(?:[AbEnstTv]+|-number|-number-nonblank|-show-all|-show-ends|-show-tabs)$/.test(args[i] ?? '')) i++;
+    files = args.slice(i);
+  } else if (app === 'nl') {
+    let i = 0;
+    while (i < args.length) {
+      const opt = args[i];
+      if (/^-(?:[bhf][atn]|[wilv]\d+|n(?:ln|rn|rz))$/.test(opt) || /^--(?:body-numbering|header-numbering|footer-numbering)=[atn]$/.test(opt)) { i++; continue; }
+      if (/^-(?:b|h|f|w|i|l|v|n|s|d)$/.test(opt) && args[i+1] !== undefined && !/[$`]/.test(args[i+1])) { i += 2; continue; }
+      break;
+    }
+    files = args.slice(i);
+  } else if (app === 'sed') files = sedPrint(args);
+  else if (app === 'head' || app === 'tail') files = headTail(args);
+  else if (app === 'get-content') {
+    let i = 0;
+    if (/^-(?:LiteralPath|Path)$/i.test(args[i] ?? '')) i++;
+    const path = args[i++];
+    while (i < args.length && /^-(?:TotalCount|Tail|Head|First|Last)$/i.test(args[i]) && /^\d+$/.test(args[i+1] ?? '')) i += 2;
+    if (i !== args.length) return;
+    files = path ? [path] : undefined;
+  }
+  if (!app || !files) return;
+  if (files[0] === '--') files = files.slice(1);
+  if (!files.length || !files.every(literalPath)) return;
+  // Common slices of a read are still reads (nl file | sed -n '1,80p').
+  for (const segment of rest) {
+    const filter = executable(segment[0]);
+    const tail = segment.slice(1);
+    const operands = filter === 'sed' ? sedPrint(tail) : filter === 'head' || filter === 'tail' ? headTail(tail) : undefined;
+    if (!operands || operands.length !== 0) return;
+  }
+  return { executable: app, paths: files };
+}
+
+// Only recognize simple, explicit writes. This is presentation metadata,
+// not shell interpretation; the original invocation and its result survive.
+export function shellFileEdit(command: string): { executable: string; paths: string[] } | undefined {
+  const body = shellCommandLabel(command);
+  if (!body || body.length > limit) return;
+  // Literal here-documents that are redirected into exactly one file.
+  // Quoted delimiters keep the body literal and the closing line must end
+  // the command; anything after it is not a single recognized edit.
+  const firstLine = body.split(/\r?\n/, 1)[0];
+  const heredoc = /^cat\s+(?:>(>)?\s*(.+?)\s+<<-?\s*(['"])([A-Za-z_][\w-]*)\3|<<-?\s*(['"])([A-Za-z_][\w-]*)\5\s+>(>)?\s*(.+))$/.exec(firstLine);
+  if (heredoc) {
+    const marker = heredoc[4] ?? heredoc[6];
+    const path = simpleShellArgs((heredoc[2] ?? heredoc[8]).trim());
+    const lines = body.split(/\r?\n/);
+    const closing = lines.findIndex((line, index) => index > 0 && line === marker);
+    if (path?.length === 1 && outputPath(path[0]) && closing > 0 && lines.slice(closing + 1).every(line => !line.trim())) return { executable: 'cat', paths: path };
+    return;
+  }
+  if (/[\r\n]/.test(body)) return;
+  // Parse at most one output redirect and one pipeline delimiter, outside
+  // quoted strings. Other shell operations must keep the shell headline.
+  let quote = '', redirect = -1, redirectLength = 0, pipe = -1;
+  for (let i = 0; i < body.length; i++) {
+    const c = body[i];
+    if (quote) { if (c === quote) quote = ''; continue; }
+    if (c === '"' || c === "'") { quote = c; continue; }
+    if ('&;<()'.includes(c)) return;
+    if (c === '|') { if (pipe >= 0) return; pipe = i; }
+    if (c === '>') {
+      if (redirect >= 0 || i > 0 && /[0-9]/.test(body[i-1])) return;
+      redirect = i; redirectLength = body[i+1] === '>' ? 2 : 1;
+      i += redirectLength - 1;
+    }
+  }
+  if (quote) return;
+  const parse = (value: string) => simpleShellArgs(value.trim());
+  const validPaths = (paths: string[] | undefined) => paths?.length && paths.every(outputPath);
+  if (redirect >= 0) {
+    if (pipe >= 0) return;
+    const left = parse(body.slice(0, redirect)), paths = parse(body.slice(redirect + redirectLength));
+    const app = left && executable(left[0]);
+    if (left && app && ['cat', 'echo', 'printf'].includes(app) && paths?.length === 1 && validPaths(paths) && left.slice(1).every(arg => !/[$`]/.test(arg))) return { executable: app, paths };
+    return;
+  }
+  if (pipe >= 0) {
+    const left = parse(body.slice(0, pipe)), right = parse(body.slice(pipe+1));
+    const app = left && executable(left[0]);
+    if (!left || !app || !right || executable(right[0]) !== 'tee' || !['cat', 'echo', 'printf'].includes(app) || left.slice(1).some(arg => /[$`]/.test(arg))) return;
+    const paths = right.slice(1).filter((arg, i) => !(i === 0 && ['-a', '--append'].includes(arg)));
+    if (validPaths(paths)) return { executable: 'tee', paths };
+    return;
+  }
+  const tokens = parse(body);
+  if (!tokens) return;
+  const app = executable(tokens[0]), args = tokens.slice(1);
+  if (app === 'sed' || app === 'perl') {
+    let inPlace = false, script: string | undefined, i = 0;
+    while (i < args.length) {
+      const opt = args[i];
+      if (/^(?:-i(?:[.][\w-]+)?|--in-place(?:=[.][\w-]+)?)$/.test(opt) || app === 'perl' && /^-(?:pi|ip)(?:\.[\w-]+)?$/.test(opt)) {
+        inPlace = true; i++; if (args[i] === '') i++; // BSD sed -i ''
+        continue;
+      }
+      if (app === 'perl' && /^-(?:p|n|pne|pie|pi|ip|ne|pe)$/.test(opt)) {
+        if (opt.includes('i')) inPlace = true;
+        i++; if (opt.endsWith('e')) { script = args[i++]; break; }
+        continue;
+      }
+      if (app === 'sed' && /^-(?:E|r|n)$/.test(opt)) { i++; continue; }
+      if (opt === '-e' || opt === '--expression') { script = args[i+1]; i += 2; break; }
+      if (opt.startsWith('-')) return;
+      script = opt; i++; break;
+    }
+    if (!inPlace || !script || /\$\(|`|\(\?\??\{/.test(script)) return;
+    // Accept common substitution and delete expressions; arbitrary scripts
+    // can have additional side effects and should stay visible as shell.
+    const delimiter = script[1];
+    const substitution = script[0] === 's' && delimiter && '/#|:@%'.includes(delimiter) && (() => {
+      let endings = 0;
+      for (let j = 2; j < script.length; j++) {
+        if (script[j] === '\\') { j++; continue; }
+        if (script[j] === delimiter && ++endings === 2) return /^[gimsxIp0-9]*$/.test(script.slice(j+1));
+      }
+      return false;
+    })();
+    const deletion = app === 'sed' && /^(?:\d+(?:,\d+)?|\/[^/]+\/)d$/.test(script);
+    if (!substitution && !deletion) return;
+    if (args[i] === '--') i++;
+    const paths = args.slice(i);
+    if (validPaths(paths)) return { executable: app, paths };
+  } else if (app && ['set-content','add-content','out-file','tee-object'].includes(app)) {
+    let path: string | undefined, hasValue = false;
+    for (let i = 0; i < args.length; i++) {
+      const arg = args[i];
+      if (/^-(?:LiteralPath|Path|FilePath)$/i.test(arg) && path === undefined) path = args[++i];
+      else if (/^-(?:Value|InputObject)$/i.test(arg) && !hasValue && args[i+1] !== undefined && !/[$`]/.test(args[i+1])) { hasValue = true; i++; }
+      else if (/^-(?:NoNewline|Append|Force)$/i.test(arg)) continue;
+      else if (/^-Encoding$/i.test(arg) && /^[\w-]+$/.test(args[i+1] ?? '')) i++;
+      else if (!path && outputPath(arg)) path = arg;
+      else if (!hasValue && !arg.startsWith('-') && !/[$`]/.test(arg)) hasValue = true;
+      else return;
+    }
+    if (path && outputPath(path) && hasValue) return { executable: app, paths: [path] };
+  }
+}
+
+export function gitInspection(args: readonly string[] | undefined) {
+  if (!args || executable(args[0]) !== 'git') return;
+  let i = 1;
+  while (i < args.length) {
+    if (args[i] === '-C' && literalPath(args[i + 1] ?? '')) { i += 2; continue; }
+    if (args[i] === '--no-pager' || args[i] === '-P') { i++; continue; }
+    break;
+  }
+  const subcommand = args[i];
+  if ((subcommand === 'status' || subcommand === 'diff') && !args.slice(i + 1).some(arg => /^(?:-h|--help|--version)$/.test(arg))) return subcommand;
+}
+
+export function shellInspection(command: string, cwd?: string) {
+  const args = simpleShellArgs(command);
+  if (!args) return;
+  const app = executable(args[0]), operands = args.slice(1);
+  if (operands.some(arg => /^(?:-\?|--help|--version)$/.test(arg))) return;
+  const git = gitInspection(args);
+  if (git) return { kind: git, target: '' } as const;
+  if (app === 'ls' || app === 'get-childitem' || app === 'gci' || app === 'dir') {
+    const paths: string[] = [];
+    for (const arg of operands) {
+      if (arg === '--') continue;
+      if (app === 'ls' && /^(?:-[aAlhtrRF1dSGp]+|--(?:all|almost-all|human-readable|recursive|directory|color(?:=(?:auto|always|never))?))$/.test(arg)) continue;
+      if (app !== 'ls' && /^-(?:LiteralPath|Path|File|Directory|Force|Name|Recurse)$/i.test(arg)) continue;
+      if (!literalPath(arg) || arg.startsWith('/?')) return;
+      paths.push(arg);
+    }
+    return { kind: 'list', target: paths.join(', ') || cwd || '.' } as const;
+  }
+  if (app !== 'rg' && app !== 'grep') return;
+  if (app === 'rg' && operands[0] === '--files' && operands.slice(1).every(literalPath)) return { kind: 'list', target: operands.slice(1).join(', ') || cwd || '.' } as const;
+  for (let i = 0; i < operands.length; i++) {
+    const arg = operands[i];
+    if (arg === '-e' || arg === '--regexp' || arg === '--') {
+      const term = operands[i + 1];
+      if (term) return { kind: 'search', target: term } as const;
+      break;
+    }
+    if (arg.startsWith('--regexp=')) return { kind: 'search', target: arg.slice(9) } as const;
+    if (/^(?:-g|-A|-B|-C|-m|--glob|--iglob|--max-count|--before-context|--after-context|--context|--include|--exclude|--exclude-dir|--type|-t|-T)$/.test(arg)) { i++; continue; }
+    if (/^-[rRinHhFSEPwlLcvqoxIsab]+$/.test(arg) || /^--(?:hidden|no-ignore|ignore-case|smart-case|line-number|with-filename|fixed-strings|heading|no-heading|json|column|recursive|color(?:=(?:auto|always|never))?)$/.test(arg) || /^--(?:glob|iglob|include|exclude|type|type-not)=/.test(arg)) continue;
+    if (arg.startsWith('-')) return;
+    return { kind: 'search', target: arg } as const;
+  }
+}
+
+const gitRules = {
+  status: { id: 'builtin-git-status', match: 'shell', target: 'git', output: 'git-status' },
+  diff: { id: 'builtin-git-diff', match: 'shell', target: 'git', output: 'git-diff' },
+} as const satisfies Record<string, ToolRenderingRule>;
+
+export function selectToolRenderingRule(rules: readonly ToolRenderingRule[], name: string, command: string, server?: string, shell = false): ToolRenderingRule | undefined {
   const args = shell && !server ? simpleShellArgs(command) : undefined;
-  const app = args && executable(args[0]);
+  const app = args ? executable(args[0]) : shell && !server ? (shellFileRead(command) ?? shellFileEdit(command))?.executable : undefined;
   const matches = (rule: ToolRenderingRule) => {
     if (rule.match === 'mcp') return !!server && rule.target === `${server}/${name.startsWith(server + '.') ? name.slice(server.length + 1) : name}`;
     if (rule.match === 'shell') return !!app && executable(rule.target) === app;
     return !server && rule.target === name;
   };
-  return rules.find(matches) ?? BUILT_IN_TOOL_RENDERING_RULES.find(matches);
+  const git = gitInspection(args);
+  return rules.find(matches) ?? (git ? gitRules[git] : BUILT_IN_TOOL_RENDERING_RULES.find(matches));
 }
 
 const suffixes: Record<string, ToolRenderingLanguage> = {
@@ -44,7 +277,8 @@ export function numberedLines(raw: string, command: string) {
   const parsed = lines.map(line => /^ *(\d+)\t(.*)$/.exec(line));
   if (!parsed.some(Boolean) || parsed.some((match, index) => !match && lines[index].trim())) return;
   const args = simpleShellArgs(command);
-  const language = args && languageForFile(args.at(-1) ?? '');
+  const read = shellFileRead(command);
+  const language = read?.paths.length === 1 ? languageForFile(read.paths[0]) : args && languageForFile(args.at(-1) ?? '');
   return { numbers: parsed.map(line => line?.[1] ?? ''), source: parsed.map((line, i) => line?.[2] ?? lines[i]).join('\n'), language };
 }
 
@@ -64,7 +298,7 @@ function searchPattern(command: string) {
     if (arg === '-i' || arg === '--ignore-case') insensitive = true;
     else if (arg === '-S' || arg === '--smart-case') smart = true;
     else if (arg === '-F' || arg === '--fixed-strings') fixed = true;
-    else if (/^-[niFNSwHs]+$/.test(arg)) { insensitive ||= arg.includes('i'); fixed ||= arg.includes('F'); smart ||= arg.includes('S'); }
+    else if (/^-[rniFNSwHs]+$/.test(arg)) { insensitive ||= arg.includes('i'); fixed ||= arg.includes('F'); smart ||= arg.includes('S'); }
     else if (['--heading', '--no-heading', '--line-number', '--no-line-number', '--with-filename', '--no-filename', '--hidden', '--column'].includes(arg)) continue;
     else if (arg.startsWith('-')) return;
     else { term = arg; if (i + 2 === args.length) path = args[i + 1]; break; }

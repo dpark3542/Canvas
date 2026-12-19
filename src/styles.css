@@ -85,7 +85,7 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .indicator-read { color: var(--sidebar-read); }
 .indicator-unread { color: var(--sidebar-unread); }
 .indicator-wake { color: #7351a1; }
-.indicator-open { color: var(--muted); }
+.indicator-open, .indicator-paused { color: var(--muted); }
 .indicator-working { color: var(--sidebar-running); }
 @media (prefers-reduced-motion: no-preference) { .indicator-working svg { animation: status-spin 1s linear infinite; } }
 @keyframes status-spin { to { transform: rotate(360deg); } }
@@ -475,16 +475,19 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 }
 
 /* Background commands and goals share the composer strip. */
-.composer-status { position: relative; min-width: 0; margin-inline: clamp(7px, 2vw, 20px); margin-bottom: -5px; padding-bottom: 5px; border: 1px solid var(--border); border-bottom: 0; border-radius: 17px 17px 0 0; background: var(--surface); font-size: 13px; }
+.composer-status { position: relative; min-width: 0; margin-inline: clamp(7px, 2vw, 20px); margin-bottom: -5px; padding-bottom: 5px; border: 1px solid var(--border); border-bottom: 0; border-radius: 17px 17px 0 0; background: var(--surface); font-size: 14px; }
 .composer-status + .composer { position: relative; }
-.composer-status-row { display: flex; align-items: center; min-width: 0; min-height: 32px; gap: 7px; padding: 2px 7px 2px 12px; }
+.composer-status-row { display: flex; align-items: center; min-width: 0; min-height: 38px; gap: 8px; padding: 3px 8px 3px 12px; }
 .composer-status-row + .composer-status-row { border-top: 1px solid var(--border); }
 .composer-status-icon { display: grid; place-items: center; flex: none; color: var(--muted); }
 .composer-status-label, .composer-status-meta { flex: none; white-space: nowrap; }
 .composer-status-summary { flex: 1; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .composer-status-meta { color: var(--muted); font-variant-numeric: tabular-nums; }
 .composer-status-actions { display: flex; align-items: center; flex: none; }
-.composer-status-actions .icon-button { width: 27px; height: 28px; color: var(--muted); }
+.composer-status-actions .icon-button { width: 30px; height: 32px; color: var(--muted); }
+.composer-status-actions .icon-button svg { width: 17px; height: 17px; }
+.composer-status-icon .status-badge { width: 24px; height: 24px; }
+.composer-status-icon svg { width: 18px; height: 18px; }
 .composer-status-actions .icon-button:hover { color: var(--text); }
 .composer-status-details summary { list-style: none; cursor: pointer; }
 .composer-status-details summary::-webkit-details-marker { display: none; }

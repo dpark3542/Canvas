@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { controlCommand, createCanvasServer } from '../server/index.ts';
-import { goalSlashCommand } from '../goals.ts';
+import { goalSlashCommand, suppressGoalNotification } from '../goals.ts';
 import { createFixture } from './fixture.ts';
 
 test('parses goal actions without intercepting unrelated slash commands', () => {
@@ -40,4 +40,9 @@ test('uses native per-thread goals and updates the current view only', async t =
   await app.agent.command(id, { type:'goal', action:'clear' });
   assert.equal(app.agent.snapshot().goal, null);
   assert.equal(fixture.requests.some(r=>r.method === 'turn/start'), false, 'Canvas should not start a second turn for a goal');
+});
+
+test('goal notifications are eligible only with no goal, paused, or complete', () => {
+  for (const status of [undefined, 'paused', 'complete'] as const) assert.equal(suppressGoalNotification(status), false);
+  for (const status of ['active', 'blocked', 'usageLimited', 'budgetLimited'] as const) assert.equal(suppressGoalNotification(status), true);
 });

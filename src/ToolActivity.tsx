@@ -1,3 +1,4 @@
+import { gitDiffPatches, gitStatusGroups } from './git-tool-output.ts';
 import { code, type HighlightResult } from '@streamdown/code';
 import { useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
 import type { ToolExecution, Transcript } from '../shared.ts';
@@ -153,7 +154,15 @@ function FormattedToolOutput({ text, command, rule }: { text: string; command: s
 }
 
 function formattedOutput(text: string, command: string, rule: ToolRenderingRule): ReactNode {
-  if (rule.output === 'json') {
+  if (rule.output === 'git-status') {
+    const groups = gitStatusGroups(text);
+    if (groups) return <div className="tool-file-diffs" role="region" aria-label="Git status">{groups.map(({ label, lines }) =>
+      <section className="tool-file-diff" key={label}><div className="tool-file-path">{label}</div><pre className="tool-output">{lines.join('\n')}</pre></section>
+    )}</div>;
+  } else if (rule.output === 'git-diff') {
+    const patches = gitDiffPatches(text);
+    if (patches) return <ToolFileDiff patches={patches} />;
+  } else if (rule.output === 'json') {
     const json = prettyToolJson(text);
     if (json !== undefined) return <ToolCode className="tool-output" source={json} language="json" />;
   } else if (rule.output === 'numbered-lines') {
@@ -248,6 +257,24 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
   </div>;
 }
 
+/** Tick only a live sleep; derive the displayed countdown from native time. */
+export function useLiveToolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[], server?: string, execution?: ToolExecution) {
+  const [, tick] = useState(0);
+  const started = execution?.startedAtMs;
+  const now = Date.now();
+  const presentation = toolPresentation(name, args, state, rules, server, { startedAtMs: started, now });
+  const duration = 'sleepDurationMs' in presentation ? presentation.sleepDurationMs : undefined;
+  useEffect(() => {
+    if (state !== 'running' || duration === undefined || typeof started !== 'number' || !Number.isFinite(started)) return;
+    const timer = setInterval(() => {
+      tick(value => value + 1);
+      if (Date.now() >= started + duration) clearInterval(timer);
+    }, duration < 1000 ? 50 : 200);
+    return () => clearInterval(timer);
+  }, [state, duration, started]);
+  return presentation;
+}
+
 export function ToolCallDuration({ execution, state }: { execution?: ToolExecution; state: ToolState }) {
   if (state !== 'complete' && state !== 'error') return null;
   const duration = toolDuration(executionDuration(execution));
@@ -263,7 +290,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const state = toolState(execution, busy);
   const rules = useToolRenderingRules();
   const integrationName = toolIntegration(execution);
-  const presentation = toolPresentation(name, actual, state, rules, integrationName);
+  const presentation = useLiveToolPresentation(name, actual, state, rules, integrationName, execution);
   const children = Object.entries(tools).filter(([childId, child]) => child.parentToolCallId === id && childId !== id && !ancestors.includes(childId));
   const isActive = activeId === id || !!activeId?.startsWith(id + '/');
   const compactLive = !embedded && busy && isActive && !showAll && !ancestors.length;
@@ -272,15 +299,16 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const liveExecution = tools[liveId];
   const liveState = liveId === id ? state : toolState(liveExecution, busy);
   const liveServer = liveId === id ? integrationName : toolIntegration(liveExecution);
-  const livePresentation = liveId === id ? presentation : toolPresentation(liveExecution?.toolName ?? name, toolArguments(liveExecution?.args, liveExecution), liveState, rules, liveServer);
+  const nestedPresentation = useLiveToolPresentation(liveExecution?.toolName ?? name, toolArguments(liveExecution?.args, liveExecution), liveState, rules, liveServer, liveId === id ? undefined : liveExecution);
+  const livePresentation = liveId === id ? presentation : nestedPresentation;
   const source = sourceKey ? `${sourceKey}|tool:${id}` : undefined;
   const nativeDetail = execution?.result?.details as { type?: string; server?: string; tool?: string } | undefined;
   const operation = useMcpToolTitle(integrationName, nativeDetail?.tool ?? name);
   const liveTitle = useMcpToolTitle(liveId === id ? undefined : liveServer, liveExecution?.toolName ?? name);
   const liveHint = (livePresentation.rule?.headline ? undefined : liveId === id ? operation : liveTitle) ?? livePresentation.hint;
-  const command = presentation.kind === 'command' ? presentation.target || undefined : undefined;
+  const command = presentation.kind === 'command' ? presentation.target || undefined : 'sourceCommand' in presentation ? presentation.sourceCommand : undefined;
   const shownHint = integrationName && operation && !presentation.rule?.headline ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation}</span></> : presentation.hint;
-  const hintTitle = integrationName ? name : presentation.hint;
+  const hintTitle = integrationName ? name : presentation.kind === 'read' || presentation.kind === 'edit' ? presentation.target : presentation.hint;
   const summary = <>
     <ToolIcon kind={presentation.icon} server={integrationName} customIcon={presentation.customIcon} />
     {presentation.kind === 'command'

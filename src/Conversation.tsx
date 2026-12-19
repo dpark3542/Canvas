@@ -9,8 +9,8 @@ import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type TextBlock, type Transcript } from '../shared.ts';
-import { ActivityStack, Disclosure, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon } from './ToolActivity.tsx';
-import { activityDuration, toolDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolPresentation, toolState, type ToolCall } from './activity.ts';
+import { ActivityStack, Disclosure, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon, useLiveToolPresentation } from './ToolActivity.tsx';
+import { activityDuration, toolDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
 import { Annotations } from './Annotations.tsx';
@@ -373,10 +373,10 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
   const name = execution?.toolName ?? (block?.type === 'toolCall' ? block.name : '');
   const title = useMcpToolTitle(server, name);
   const rules = useToolRenderingRules();
+  const state = toolState(execution, busy);
+  const presentation = useLiveToolPresentation(name, toolArguments(block?.type === 'toolCall' ? block.arguments : undefined, execution), state, rules, server, execution);
   if (!block || block.type === 'text' || block.type === 'progress') return null;
   if (block.type === 'toolCall') {
-    const state = toolState(execution, busy);
-    const presentation = toolPresentation(name, toolArguments(block.arguments, execution), state, rules, server);
     const hint = presentation.rule?.headline ? presentation.hint : title ?? presentation.hint;
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
       <ToolIcon kind={presentation.icon} customIcon={presentation.customIcon} server={server} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={hint} working={presentation.working} />

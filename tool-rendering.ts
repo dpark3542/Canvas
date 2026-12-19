@@ -1,7 +1,7 @@
 export const TOOL_RENDERING_MATCHES = ['shell', 'native', 'mcp'] as const;
 export const TOOL_RENDERING_INPUTS = ['auto', 'text', 'json', 'python'] as const;
-export const TOOL_RENDERING_OUTPUTS = ['auto', 'text', 'json', 'code', 'numbered-lines', 'search-results'] as const;
-export const TOOL_RENDERING_ICONS = ['terminal', 'python', 'sleep', 'file', 'search', 'folder', 'edit', 'tool', 'code', 'table', 'diagram', 'mcp', 'clock'] as const;
+export const TOOL_RENDERING_OUTPUTS = ['auto', 'text', 'json', 'code', 'numbered-lines', 'search-results', 'git-status', 'git-diff'] as const;
+export const TOOL_RENDERING_ICONS = ['terminal', 'git', 'python', 'sleep', 'file', 'search', 'folder', 'edit', 'tool', 'code', 'table', 'diagram', 'mcp', 'clock'] as const;
 export const TOOL_RENDERING_LANGUAGES = ['bash', 'c', 'cpp', 'css', 'go', 'html', 'java', 'javascript', 'json', 'markdown', 'powershell', 'python', 'ruby', 'rust', 'sql', 'text', 'toml', 'tsx', 'typescript', 'xml', 'yaml'] as const;
 
 export type ToolRenderingMatch = typeof TOOL_RENDERING_MATCHES[number];
@@ -23,6 +23,7 @@ export type ToolRenderingRule = {
 
 export const BUILT_IN_TOOL_RENDERING_RULES: readonly ToolRenderingRule[] = [
   { id: 'builtin-nl', match: 'shell', target: 'nl', output: 'numbered-lines' },
+  { id: 'builtin-grep', match: 'shell', target: 'grep', output: 'search-results' },
   { id: 'builtin-rg', match: 'shell', target: 'rg', output: 'search-results' },
   { id: 'builtin-jq', match: 'shell', target: 'jq', output: 'json' },
 ];

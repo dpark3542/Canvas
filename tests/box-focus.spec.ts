@@ -148,18 +148,18 @@ test('Windows tool rows open directly at the top with one scrollbar', async ({ p
     await prompt.fill('windows-tool-overlay');
     await prompt.press('Enter');
     await page.getByTitle('Show activity').click();
-    const row = page.locator('.tool-block > summary').filter({ hasText: 'git status --short --branch' });
+    const row = page.locator('.tool-block > summary').filter({ hasText: 'Checked Git status' });
     await expect(row).not.toContainText('cmd.exe');
-    const headline = row.locator('.shell-headline');
-    await expect(headline).toHaveJSProperty('textContent', 'Ran git status --short --branch');
-    // The sole separator is a literal space, not an extra flex gap.
+    await expect(row.locator('[data-tool-icon="git"]')).toBeVisible();
+    const powershell = page.locator('.tool-block > summary').filter({ hasText: 'git ls-tree -r --full-tree HEAD' });
+    await expect(powershell).not.toContainText('powershell.exe');
+    const headline = powershell.locator('.shell-headline');
+    await expect(headline).toHaveJSProperty('textContent', 'Ran git ls-tree -r --full-tree HEAD');
     expect(await headline.evaluate(element => {
       const label = element.querySelector('.tool-label')!;
       const command = element.querySelector('.command-hint')!;
       return Math.abs(command.getBoundingClientRect().left - label.getBoundingClientRect().right);
     })).toBeLessThan(0.5);
-    const powershell = page.locator('.tool-block > summary').filter({ hasText: 'git ls-tree -r --full-tree HEAD' });
-    await expect(powershell).not.toContainText('powershell.exe');
     await expect(row.locator('.disclosure-chevron')).toHaveCount(0);
     await expect(page.getByText('Output line 1', { exact: true })).toHaveCount(0);
     await row.click();
