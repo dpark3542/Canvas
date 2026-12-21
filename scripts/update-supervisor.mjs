@@ -341,7 +341,10 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       if (!(await stopChild(child, true))) return false;
       child = undefined; restarted = true;
       if (signal.aborted) return false;
-      await next.start();
+      try { await next.start(); }
+      catch (error) {
+        throw new Error(`new version failed to start: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+      }
       if (!(await cleanAt(previous.head))) throw new Error('Checkout changed during the update.');
       await git('merge', '--ff-only', '--no-edit', candidate.head);
       next.claim();

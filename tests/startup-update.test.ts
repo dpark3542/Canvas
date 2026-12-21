@@ -1,8 +1,9 @@
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 // @ts-expect-error Runtime JavaScript launcher, not bundled into Canvas.
 import { startUpdateSupervisor } from '../scripts/update-supervisor.mjs';
@@ -11,6 +12,8 @@ const source = `
   import { createServer } from 'node:http';
   import { readFileSync } from 'node:fs';
   import { fileURLToPath } from 'node:url';
+  import { isMainModule } from './entrypoint.ts';
+  if (!isMainModule(import.meta.url)) process.exit(0);
   const port = Number(process.argv.at(-1));
   const enabled = (() => {
     try { return JSON.parse(readFileSync('.cache/fixture-ui.json', 'utf8')).autoUpdateEnabled !== false; }
@@ -54,6 +57,7 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
   git(checkout, 'config', 'user.email', 'fixture@example.invalid');
   await mkdir(join(checkout, 'server'));
   await mkdir(join(checkout, 'scripts'));
+  await writeFile(join(checkout, 'server/entrypoint.ts'), await readFile('server/entrypoint.ts', 'utf8'));
   const workerFile = 'scripts/update-supervisor.mjs';
   const worker = await readFile(workerFile, 'utf8');
   await writeFile(join(checkout, workerFile), worker);
@@ -116,6 +120,26 @@ test('startup checks origin and serves the updated build from the first request'
   assert(fixture.logs.some(line => line.startsWith('Checking for Canvas updates')));
 });
 
+test('staged updates boot when the temporary directory is reached by symlink', {
+  skip: !process.env.npm_execpath || process.platform === 'win32', timeout: 30_000,
+}, async t => {
+  const staging = await mkdtemp(join(tmpdir(), 'canvas-test-temp-alias-'));
+  const actual = join(staging, 'real-dir'), alias = join(staging, 'tmp-alias');
+  await mkdir(actual);
+  await symlink(actual, alias, 'dir');
+  t.after(() => rm(staging, { recursive: true, force: true }));
+  const old = process.env.TMPDIR;
+  try {
+    process.env.TMPDIR = alias;
+    const fixture = await setup(t);
+    assert.equal(await fixture.launch(), 2, fixture.logs.join('\n'));
+    assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.latest);
+    assert(!fixture.logs.some(line => line.includes('restored the previous version')));
+  } finally {
+    if (old === undefined) delete process.env.TMPDIR; else process.env.TMPDIR = old;
+  }
+});
+
 test('startup respects disabled auto-update and leaves local edits alone', { timeout: 30_000 }, async t => {
   const fixture = await setup(t);
   await mkdir(join(fixture.checkout, '.cache'));
@@ -158,6 +182,7 @@ test('a candidate that cannot launch falls back without moving main', { skip: !p
   const fixture = await setup(t, 'process.exit(42);');
   assert.equal(await fixture.launch(), 1);
   assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
+  assert(fixture.logs.includes('Canvas update skipped: new version failed to start: Canvas server stopped (42).'));
   assert(fixture.logs.includes('Canvas restored the previous version.'));
 });
 

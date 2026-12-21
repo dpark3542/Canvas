@@ -23,6 +23,7 @@ import { suggestDirectories } from './directory-suggestions.ts';
 import { NOTE_LIMIT } from '../note-format.ts';
 import { BackgroundFailure } from './background.ts';
 import { isTikzPicture, renderTikz, tikzSourceLimit } from './tikz.ts';
+import { isMainModule } from './entrypoint.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
 function dirnameOf(url: string) { return fileURLToPath(new URL('.', url)); }
@@ -43,11 +44,6 @@ export function launchPort(argv = process.argv.slice(2), env: NodeJS.ProcessEnv 
   const port = Number(value);
   if (port > 65_535) throw new Error('Port must be an integer from 0 through 65535.');
   return port;
-}
-function isMainModule(url: string) {
-  if (!process.argv[1]) return false;
-  const entry = resolve(process.argv[1]), current = fileURLToPath(url);
-  return process.platform === 'win32' ? entry.toLowerCase() === current.toLowerCase() : entry === current;
 }
 const mime: Record<string, string> = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
