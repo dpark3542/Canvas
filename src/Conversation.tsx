@@ -76,13 +76,21 @@ function normalizeMathSegment(value: string) {
     const delimiter = dollars ? '$$' : display ? '\\]' : '\\)';
     const end = closingDelimiter(value, index + 2, delimiter);
     if (end < 0) { result += value[index++]; continue; }
-    const source = value.slice(index + 2, end).trim();
+    const body = value.slice(index + 2, end);
+    const source = body.trim();
     if (!source) { result += value.slice(index, end + 2); index = end + 2; continue; }
     if (display || source.includes('\n')) {
       const lineStart = value.lastIndexOf('\n', index) + 1;
       const lineEnd = value.indexOf('\n', end + 2);
-      const ownLine = /^\s*$/.test(value.slice(lineStart, index)) && /^\s*$/.test(value.slice(end + 2, lineEnd < 0 ? value.length : lineEnd));
-      result += ownLine ? `$$\n${source}\n$$` : `\n\n$$\n${source}\n$$\n\n`;
+      const indent = value.slice(lineStart, index);
+      const ownLine = /^[ \t]*$/.test(indent) && /^\s*$/.test(value.slice(end + 2, lineEnd < 0 ? value.length : lineEnd));
+      if (ownLine) {
+        // The opening delimiter's indentation is already in result. Keep the
+        // body and closing delimiter in the same Markdown list item.
+        const lines = body.split('\n').map(line => line.startsWith(indent) ? line.slice(indent.length) : line);
+        const indented = lines.join('\n').trim().split('\n').map(line => indent + line).join('\n');
+        result += `$$\n${indented}\n${indent}$$`;
+      } else result += `\n\n$$\n${source}\n$$\n\n`;
     } else result += `$${source}$`;
     index = end + 2;
   }

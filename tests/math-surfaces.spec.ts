@@ -62,6 +62,49 @@ test('dollar math renders in both chat roles, private notes, and pending and sen
   } finally { await app.close(); await fixture.close(); }
 });
 
+test('display equations preserve list nesting and do not consume the math that follows', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.agent.open({ cwd: fixture.cwd });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill(String.raw`The recurrence:
+
+3. Compute $d_i$.
+
+   $$
+   \mathrm{dp2}[i][z]=\max\left(a,
+   \max_{x+y+d_i=z}(b+c)\right).
+   $$
+
+   Keep $s$ vertices.
+
+   - Check the bound:
+
+     \[
+     x+y=z
+     \]
+
+     Then take $z=4$.
+
+4. Finish with $m$.
+
+Outside the list, $n$ still renders.`);
+    await prompt.press('Enter');
+    for (const name of ['You message', 'Codex message']) {
+      const message = page.getByRole('article', { name, exact: true }).last();
+      const list = message.locator('ol');
+      const first = list.locator(':scope > li').first();
+      await expect(list.locator(':scope > li')).toHaveCount(2);
+      await expect(first.locator('.katex-display')).toHaveCount(2);
+      await expect(first.locator('ul > li .katex-display')).toHaveCount(1);
+      await expect(first.locator('p').filter({ hasText: 'Keep' }).locator('.katex')).toHaveCount(1);
+      await expect(message.locator('.katex')).toHaveCount(7);
+    }
+  } finally { await app.close(); await fixture.close(); }
+});
+
 test('display math supports both whole-equation comments and exact mouse selections after reload', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
