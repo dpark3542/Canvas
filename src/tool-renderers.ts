@@ -18,6 +18,57 @@ export function simpleShellArgs(command: string) {
   return args.length ? args : undefined;
 }
 const executable = (name: string) => name.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, '').toLowerCase();
+// Split only simple, literal pipelines. Never treat compound shell syntax
+// or a pipe in a quote or comment as a boundary.
+function pipeStages(body: string) {
+  if (!body || body.length > limit || /[\r\n]/.test(body)) return;
+  const stages: string[] = [];
+  let quote = '', start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (quote !== "'" && (ch === '`' || ch === '$' || (ch === '\\' && /[ "'|&;<>#()]/.test(body[i + 1] ?? '')))) return;
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if ('#&;<>()'.includes(ch)) return;
+    if (ch === '|') {
+      if (stages.length >= 8) return;
+      stages.push(body.slice(start, i).trim());
+      start = i + 1;
+    }
+  }
+  if (quote) return;
+  stages.push(body.slice(start).trim());
+  if (stages.length > 1 && stages.every(Boolean)) return stages;
+}
+function stdinLimiter(args: string[] | undefined) {
+  if (!args) return false;
+  const [binary, ...options] = args;
+  const app = executable(binary);
+  if (app === 'head' || app === 'tail') {
+    if (options.at(-1) === '-') { options.pop(); if (options.at(-1) === '--') options.pop(); }
+    return !options.length || options.length === 1 && /^(-\d+|-[nc][+-]?\d+|--(?:lines|bytes)=[+-]?\d+)$/.test(options[0]) ||
+      options.length === 2 && ['-n', '-c', '--lines', '--bytes'].includes(options[0]) && /^[+-]?\d+$/.test(options[1]);
+  }
+  if (app === 'sed') return sedPrintOperands(options)?.length === 0;
+  if (app === 'select-object') return options.length === 2 && /^-(?:First|Last)$/i.test(options[0]) && /^\d+$/.test(options[1]);
+  return false;
+}
+function sedPrintOperands(args: string[]) {
+  if (args[0] !== '-n' && args[0] !== '--quiet' && args[0] !== '--silent') return;
+  const offset = args[1] === '-e' ? 2 : 1;
+  if (!/^\d+(?:,\d+)?p$/.test(args[offset] ?? '')) return;
+  return args.slice(offset + 1);
+}
+function limitedCommand(command: string) {
+  const stages = pipeStages(shellCommandLabel(command));
+  if (!stages) return;
+  const [headline, ...filters] = stages;
+  const args = simpleShellArgs(headline);
+  if (args && validProducer(args[0]) && filters.every(stage => stdinLimiter(simpleShellArgs(stage)))) return { args, headline };
+}
+// Only presentation uses the producer; native input and output remain intact.
+export const shellDisplayProducer = (command: string) => limitedCommand(command)?.headline ?? command;
+const inspectionArgs = (command: string) => simpleShellArgs(command) ?? limitedCommand(command)?.args;
 const literalPath = (path: string) => !!path && path !== '-' && !path.endsWith('\\') && !/^[-~]/.test(path) && !/[$`*?\[\]{}#|&;<>()\r\n]/.test(path);
 const outputPath = (path: string) => literalPath(path) && !/^(?:\/dev\/|\/proc\/|\/sys\/|\.\/?$|\.\.\/?$|(?:nul|con|prn|aux)(?:\.|$))/i.test(path);
 /** Conservative display-only recognition of literal file reads. A command
@@ -69,6 +120,7 @@ function shellSequence(body: string, strict = false) {
   return stages;
 }
 
+const validProducer = (name: string) => /^[\w.\/\\:-]+$/.test(name) && !/^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|time|coproc|end|foreach|switch|begin|try|catch|finally)$/i.test(name);
 export type ShellDisplayStep = { command: string; headlineCommand: string };
 export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefined {
   const stages = shellSequence(shellCommandLabel(command), true);
@@ -80,17 +132,14 @@ export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefin
       continue;
     }
     const args = simpleShellArgs(stage);
-    if (args && /^[\w.\/\\:-]+$/.test(args[0]) && !/^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|time|coproc|end|foreach|switch|begin|try|catch|finally)$/i.test(args[0])) {
+    if (args && validProducer(args[0])) {
       steps.push({ command: stage, headlineCommand: stage });
       continue;
     }
-    // A known stdout filter is part of the preceding search, not another row.
-    // Validate candidates with the quote-aware argument parser on both sides.
-    const pipe = stage.lastIndexOf('|');
-    if (pipe < 0 || !/^(?:head|tail)\s+(?:-n\s+|--lines[= ]|-)\d+$/.test(stage.slice(pipe + 1).trim())) return;
-    const filtered = stage.slice(0, pipe).trim();
-    if (shellInspection(filtered)?.kind !== 'search') return;
-    steps.push({ command: stage, headlineCommand: filtered });
+    // A known stdin limiter stays inside the same row as its producer.
+    const limited = limitedCommand(stage);
+    if (!limited || !validProducer(limited.args[0])) return;
+    steps.push({ command: stage, headlineCommand: limited.headline });
   }
   return steps;
 }
@@ -110,13 +159,6 @@ function singleShellFileRead(body: string): { executable: string; paths: string[
   if (segments.length > 3 || segments.some(segment => !segment)) return;
   const commands = segments.map(segment => simpleShellArgs(segment));
   if (commands.some(args => !args?.length)) return;
-  const sedPrint = (args: string[]) => {
-    // Only sed's explicit print-only mode and unambiguous numeric ranges.
-    if (args[0] !== '-n' && args[0] !== '--quiet' && args[0] !== '--silent') return;
-    const offset = args[1] === '-e' ? 2 : 1;
-    if (!/^\d+(?:,\d+)?p$/.test(args[offset] ?? '')) return;
-    return args.slice(offset + 1);
-  };
   const headTail = (args: string[]) => {
     if (args[0] === '-n' || args[0] === '--lines') return /^\d+$/.test(args[1] ?? '') ? args.slice(2) : undefined;
     if (/^(?:-n?\d+|--lines=\d+)$/.test(args[0] ?? '')) return args.slice(1);
@@ -139,7 +181,7 @@ function singleShellFileRead(body: string): { executable: string; paths: string[
       break;
     }
     files = args.slice(i);
-  } else if (app === 'sed') files = sedPrint(args);
+  } else if (app === 'sed') files = sedPrintOperands(args);
   else if (app === 'head' || app === 'tail') files = headTail(args);
   else if (app === 'get-content') {
     let i = 0;
@@ -153,12 +195,7 @@ function singleShellFileRead(body: string): { executable: string; paths: string[
   if (files[0] === '--') files = files.slice(1);
   if (!files.length || !files.every(literalPath)) return;
   // Common slices of a read are still reads (nl file | sed -n '1,80p').
-  for (const segment of rest) {
-    const filter = executable(segment[0]);
-    const tail = segment.slice(1);
-    const operands = filter === 'sed' ? sedPrint(tail) : filter === 'head' || filter === 'tail' ? headTail(tail) : undefined;
-    if (!operands || operands.length !== 0) return;
-  }
+  if (!rest.every(stdinLimiter)) return;
   return { executable: app, paths: files };
 }
 
@@ -281,7 +318,7 @@ export function gitInspection(args: readonly string[] | undefined) {
 }
 
 export function shellInspection(command: string, cwd?: string) {
-  const args = simpleShellArgs(command);
+  const args = inspectionArgs(command);
   if (!args) return;
   const app = executable(args[0]), operands = args.slice(1);
   if (operands.some(arg => /^(?:-\?|--help|--version)$/.test(arg))) return;
@@ -321,7 +358,7 @@ const gitRules = {
 } as const satisfies Record<string, ToolRenderingRule>;
 
 export function selectToolRenderingRule(rules: readonly ToolRenderingRule[], name: string, command: string, server?: string, shell = false): ToolRenderingRule | undefined {
-  const args = shell && !server ? simpleShellArgs(command) : undefined;
+  const args = shell && !server ? inspectionArgs(command) : undefined;
   const read = shell && !server && !args ? shellFileRead(command) : undefined;
   const app = args ? executable(args[0]) : read ? read.executable : shell && !server ? shellFileEdit(command)?.executable : undefined;
   const matches = (rule: ToolRenderingRule) => {
@@ -359,7 +396,7 @@ function textFields(value: unknown): value is { text: string } {
   return !!value && typeof value === 'object' && 'text' in value && typeof value.text === 'string';
 }
 function searchPattern(command: string) {
-  const args = simpleShellArgs(command)?.slice(1) ?? [];
+  const args = inspectionArgs(command)?.slice(1) ?? [];
   let insensitive = false, fixed = false, smart = false;
   let term: string | undefined, path: string | undefined;
   for (let i = 0; i < args.length; i++) {
@@ -410,7 +447,7 @@ export function searchGroups(raw: string, command: string): SearchGroup[] | unde
     }
   } else {
     const pattern = searchPattern(command);
-    const args = simpleShellArgs(command)?.slice(1) ?? [];
+    const args = inspectionArgs(command)?.slice(1) ?? [];
     const hasColumn = args.includes('--column') || args.includes('--vimgrep');
     const fullLine = hasColumn ? /^((?:[a-z]:[\\/])?[^:]+):(\d+):\d+:(.*)$/i : /^((?:[a-z]:[\\/])?[^:]+):(\d+):(.*)$/i;
     const shortLine = hasColumn ? /^(\d+):\d+:(.*)$/ : /^(\d+):(.*)$/;

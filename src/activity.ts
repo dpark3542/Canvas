@@ -1,5 +1,5 @@
 import type { ToolRenderingRule } from '../tool-rendering.ts';
-import { selectToolRenderingRule, shellFileRead, shellFileEdit, shellInspection } from './tool-renderers.ts';
+import { selectToolRenderingRule, shellFileRead, shellFileEdit, shellInspection, shellDisplayProducer, simpleShellArgs } from './tool-renderers.ts';
 import { shellCommandLabel } from './shell-command.ts';
 import { isPythonCommand } from './python-command.ts';
 import { formatDuration, wholeSeconds } from './duration.ts';
@@ -44,6 +44,16 @@ export function toolPresentation(name: string, args: unknown, state: ToolState, 
   const headline = rule?.headline?.replace(/\{(name|command|target|phase)\}/g, (_, key: string) => values[key]);
   return { ...presentation, ...(headline && { label: '', hint: headline }), customIcon: rule?.icon, rule };
 }
+function javascriptToolIcon(command: string) {
+  // Native shell tools are historically named bash even on Windows.
+  const args = simpleShellArgs(shellCommandLabel(command).replace(/^&[ \t]+/, ''));
+  const executable = (value?: string) => value?.split(/[\\/]/).at(-1)?.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, '');
+  const first = executable(args?.[0]);
+  if (first === 'node' || first === 'nodejs') return 'node';
+  const runner = first === 'corepack' ? executable(args?.[1]) : first;
+  if (runner === 'npm' || runner === 'npx') return 'npm';
+}
+
 function baseToolPresentation(name: string, args: unknown, state: ToolState, clock?: { startedAtMs?: number; now: number }) {
   const values = args && typeof args === 'object' ? args as Record<string, unknown> : {};
   // Extension tools that expose a command use the same compact terminal treatment.
@@ -61,7 +71,9 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, clo
   const path = typeof values.path === 'string' ? values.path : typeof changes[0]?.path === 'string' ? changes[0].path : '';
   const pattern = typeof values.pattern === 'string' ? values.pattern : typeof values.query === 'string' ? values.query : '';
   const command = typeof values.command === 'string' ? values.command : '';
-  const duration = kind === 'sleep' ? values.durationMs ?? values.duration_ms : kind === 'command' ? shellSleepDuration(command) : undefined;
+  const shell = ['bash', 'powershell', 'commandExecution'].includes(name);
+  const producer = shell ? shellDisplayProducer(command) : command;
+  const duration = kind === 'sleep' ? values.durationMs ?? values.duration_ms : kind === 'command' ? shellSleepDuration(producer) : undefined;
   const sleep = kind === 'sleep' || duration !== undefined && Number.isFinite(duration);
   if (sleep) {
     const requested = requestedSleep(duration);
@@ -76,9 +88,8 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, clo
     // the interruptible native sleep returned earlier than requested.
     return { kind, label: state === 'error' ? 'Sleep failed' : state === 'incomplete' ? 'Sleep not completed' : working ? requested ? 'Sleeping for' : 'Sleeping' : 'Sleep', hint, target: kind === 'command' ? command : requested, icon: 'sleep' as const, working, sleepDurationMs };
   }
-  const shell = ['bash', 'powershell', 'commandExecution'].includes(name);
-  const shellRead = shell ? shellFileRead(command) : undefined;
-  const shellEdit = shell && !shellRead ? shellFileEdit(command) : undefined;
+  const shellRead = shell ? shellFileRead(producer) : undefined;
+  const shellEdit = shell && !shellRead ? shellFileEdit(producer) : undefined;
   const fileActivity = shellRead ?? shellEdit;
   if (fileActivity) {
     const path = fileActivity.paths[0];
@@ -87,7 +98,7 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, clo
     return { kind: shellEdit ? 'edit' as const : 'read' as const, label: state === 'error' ? `${base} failed` : state === 'incomplete' ? `${base} not completed` : working ? active : done,
       hint, target: fileActivity.paths.join(', '), icon: shellEdit ? 'edit' as const : 'file' as const, working, sourceCommand: command };
   }
-  const inspection = shell ? shellInspection(command, typeof values.cwd === 'string' ? values.cwd : undefined) : undefined;
+  const inspection = shell ? shellInspection(producer, typeof values.cwd === 'string' ? values.cwd : undefined) : undefined;
   if (inspection) {
     const { kind: operation, target } = inspection;
     const labels = operation === 'status' ? ['Checking Git status', 'Checked Git status', 'Git status']
@@ -101,7 +112,7 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, clo
   const target = kind === 'command' ? command : kind === 'search' ? pattern || path : kind === 'other' ? name : path;
   const basename = path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
   const hint = kind === 'edit' && changes.length > 1 ? `${changes.length} files` : kind === 'read' || kind === 'edit' || kind === 'write' ? basename || path : kind === 'command' ? shellCommandLabel(command) : target;
-  const icon = kind === 'command' ? (isPythonCommand(command) ? 'python' : 'terminal') : kind === 'search' ? 'search' : kind === 'list' ? 'folder' : kind === 'edit' || kind === 'write' ? 'edit' : kind === 'read' ? 'file' : 'tool';
+  const icon = kind === 'command' ? (isPythonCommand(producer) ? 'python' : javascriptToolIcon(producer) ?? 'terminal') : kind === 'search' ? 'search' : kind === 'list' ? 'folder' : kind === 'edit' || kind === 'write' ? 'edit' : kind === 'read' ? 'file' : 'tool';
   return { kind, label, hint, target, icon, working } as const;
 }
 /** Prefer the native item lifecycle over its optional execution-only duration. */

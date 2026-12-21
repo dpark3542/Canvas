@@ -368,6 +368,7 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown [data-streamdown="table-wrapper"]:is([data-bookmark-id], [data-focus-box]):not([data-box-expanded]) > div { border-top: 1px solid var(--border); }
 .markdown table { width: 100%; border-collapse: collapse; text-align: left; font-size: 16px; }
 .markdown :is(th, td) { border-bottom: 1px solid var(--border); padding: 8px 12px; }
+.markdown [data-streamdown="table-wrapper"] tbody > tr:nth-child(even) { background-color: color-mix(in srgb, var(--code) 94%, var(--link)); }
 .markdown [data-streamdown="table-wrapper"] tbody tr:last-child td { border-bottom: 0; }
 .tikz-diagram { position: relative; margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: auto; }
 .tikz-diagram img { display: block; max-width: 100%; max-height: min(65dvh, 38rem); width: auto; height: auto; margin-inline: auto; }
@@ -458,8 +459,8 @@ dialog textarea { resize: vertical; line-height: 1.6; }
 .annotation-editor { position: fixed; z-index: 66; width: min(320px, calc(100vw - 16px)); padding: 9px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 6px 24px #0002; overflow: auto; }
 .annotation-quote { margin: 0 0 7px; padding: 0 0 0 7px; border-left: 2px solid #e6c55a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--activity-text); font-size: 12px; }
 .annotation-editor textarea { display: block; width: 100%; padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); color: var(--text); font-size: 16px; line-height: 1.35; resize: none; }
-.annotation-editor-actions { display: flex; justify-content: flex-end; gap: 4px; margin-top: 6px; font-size: 12px; }
-.annotation-editor-actions button { padding: 5px 8px; }
+.annotation-editor-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 6px; font-size: 12px; }
+.annotation-editor-actions button:not(.send) { padding: 5px 8px; }
 .annotation-list { display: flex; flex-wrap: wrap; gap: 8px; max-height: 144px; overflow: auto; padding: 4px 1px 10px; }
 .annotation-card { display: flex; align-items: start; min-width: 150px; max-width: 320px; border: 1px solid var(--border); border-left: 3px solid #e6c55a; border-radius: 10px; background: var(--surface); }
 .annotation-jump { display: block; text-align: left; min-width: 0; flex: 1; padding: 8px 9px; font-size: 13px; line-height: 1.5; }

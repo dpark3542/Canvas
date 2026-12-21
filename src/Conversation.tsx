@@ -99,12 +99,21 @@ function normalizeMathSegment(value: string) {
 function normalizeMarkdownSource(value: string, userAuthored: boolean) {
   let result = '', plain = '', fence: string | undefined;
   let pastedFence = false;
+  const lines = value.match(/[^\n]*(?:\n|$)/g) ?? [];
+  const fenceLine = /^([ 	]*)(`{3,}|~{3,})/;
+  // For a user fence after prose, require a matching standalone closer.
+  // Leave inline code spans and the agent's Markdown alone.
+  const nextFence: number[] = [];
+  for (let i = lines.length - 1, next = lines.length; userAuthored && i >= 0; i--) {
+    nextFence[i] = next;
+    if (fenceLine.test(lines[i])) next = i;
+  }
+  const lastContent = lines.findLastIndex(line => !!line.trim());
   function appendPastedLine(line: string) {
     // A paste can leave the closing ticks glued to the last line as well.
-    // Only recognize this shorthand in user fences with an attached first
-    // line; ordinary Markdown fences may contain literal trailing ticks.
+    // The caller limits this to user-paste shorthand.
     const closing = /(`{3,})[ \t]*(\r?\n)?$/.exec(line);
-    if (!closing || closing.index === 0 || closing[1].length !== fence?.length) {
+    if (!closing || closing.index === 0 || escaped(line, closing.index) || closing[1].length !== fence?.length) {
       result += line;
       return;
     }
@@ -113,9 +122,24 @@ function normalizeMarkdownSource(value: string, userAuthored: boolean) {
     fence = undefined;
     pastedFence = false;
   }
-  for (const line of value.match(/[^\n]*(?:\n|$)/g) ?? []) {
+  for (const [index, line] of lines.entries()) {
     if (!line) continue;
-    const opening = /^([ \t]*)(`{3,}|~{3,})/.exec(line);
+    const opening = fenceLine.exec(line);
+    if (userAuthored && !fence && !opening) {
+      const inline = /^([^`\\]+?(?:[ \t]|:))(`{3,})([^`]*)(?:\r?\n)$/.exec(line);
+      if (inline) {
+        const [, before, marker, first] = inline;
+        const closingLine = lines[nextFence[index]] ?? '';
+        const closing = fenceLine.exec(closingLine);
+        if (closing && closing[2][0] === '`' && closing[2].length >= marker.length && !closingLine.slice(closing[0].length).trim()) {
+          result += normalizeMathSegment(plain + before.trimEnd()) + '\n\n' + marker + '\n';
+          plain = '';
+          fence = marker;
+          if (first.trim()) result += first + '\n';
+          continue;
+        }
+      }
+    }
     if (opening) {
       const [prefix, indent, marker] = opening;
       if (!fence) {
@@ -127,7 +151,7 @@ function normalizeMarkdownSource(value: string, userAuthored: boolean) {
         const first = line.slice(prefix.length);
         if (userAuthored && first.trim()) {
           result += prefix + '\n';
-          pastedFence = marker[0] === '`' && !/^[ \t]/.test(first);
+          pastedFence = marker[0] === '`';
           if (pastedFence) appendPastedLine(indent + first);
           else result += indent + first;
           continue;
@@ -138,7 +162,10 @@ function normalizeMarkdownSource(value: string, userAuthored: boolean) {
       }
       result += line; continue;
     }
-    if (pastedFence) appendPastedLine(line);
+    // A plain opening line can also be followed by a paste with the closing
+    // ticks attached. Only accept that form at the end of the message; in a
+    // normally closed block, trailing ticks may belong to the source.
+    if (pastedFence || (userAuthored && fence?.[0] === '`' && index === lastContent)) appendPastedLine(line);
     else if (fence) result += line;
     else plain += line;
   }
@@ -561,10 +588,10 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, canEditAnnotation, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
+const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
   sessionId?: string; cwd: string; vscodeSSHHost?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
-  busy: boolean; now: number; canRewrite: boolean; canEditAnnotation: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void; bookmark?: BookmarkControl;
-  onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit) => void;
+  busy: boolean; now: number; canRewrite: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void; bookmark?: BookmarkControl;
+  onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit, rect: DOMRect) => void;
 }) {
   const key = messageKey(message, position);
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Codex' : message.role;
@@ -592,8 +619,8 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
           <span className="sent-annotation-quote"><Icon name="comment" size={14} /><span><AnnotationMath text={note.quote} /></span></span>
           <span><AnnotationMath text={note.comment} /></span>
         </button>
-        {onEditAnnotation && <button type="button" className="sent-annotation-edit" aria-label={`Edit annotation ${index + 1}`} title="Edit annotation" disabled={!canEditAnnotation}
-          onClick={() => onEditAnnotation(note, { position, index })}><Icon name="edit" size={15} /></button>}
+        {onEditAnnotation && <button type="button" className="sent-annotation-edit" aria-label={`Edit annotation ${index + 1}`} title="Edit annotation" disabled={!canRewrite}
+          onClick={event => onEditAnnotation(note, { position, index }, (event.currentTarget.parentElement ?? event.currentTarget).getBoundingClientRect())}><Icon name="edit" size={15} /></button>}
       </li>)}
     </ul>}
     {message.role === 'assistant' ? <>
@@ -629,7 +656,7 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
       : null}
     {message.role === 'user' && (!sentNotes?.length || messageText(message).trim() || (Array.isArray(message.content) && message.content.some(block => block.type === 'image'))) && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
   </article>;
-}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.canEditAnnotation === next.canEditAnnotation && previous.reviewIndex === next.reviewIndex && previous.onJumpReview === next.onJumpReview && previous.bookmark === next.bookmark && previous.onEditAnnotation === next.onEditAnnotation);
+}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.reviewIndex === next.reviewIndex && previous.onJumpReview === next.onJumpReview && previous.bookmark === next.bookmark && previous.onEditAnnotation === next.onEditAnnotation);
 
 function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?: string; onDequeue: () => void }) {
   return <button type="button" className="message user queued-message" aria-label="Restore pending follow-up message" title={disabled ?? 'Return this follow-up to the composer'} disabled={!!disabled} onClick={onDequeue}>
@@ -669,8 +696,8 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(new Set<string>());
   const [pins, setPins] = useState(new Set<string>());
-  const [sentJump, setSentJump] = useState<{ note: PromptAnnotation; edit?: AnnotationEdit; reviewer?: boolean }>();
-  const editAnnotation = useCallback((note: PromptAnnotation, edit: AnnotationEdit) => setSentJump({ note, edit }), []);
+  const [sentJump, setSentJump] = useState<{ note: PromptAnnotation; edit?: AnnotationEdit; rect?: DOMRect; reviewer?: boolean }>();
+  const editAnnotation = useCallback((note: PromptAnnotation, edit: AnnotationEdit, rect: DOMRect) => setSentJump({ note, edit, rect }), []);
   const jumpAnnotation = useCallback((note: PromptAnnotation) => setSentJump({ note }), []);
   const jumpReview = useCallback((note: PromptAnnotation) => setSentJump({ note, reviewer: true }), []);
   const reviewIndex = useMemo(() => {
@@ -1026,7 +1053,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         const preceding = plan.beforeUser.get(index);
         return <Fragment key={messageKey(message, offset + index)}>
           {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
-          <MessageView sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} canEditAnnotation={canRewrite && !transcript.busy} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
+          <MessageView sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}

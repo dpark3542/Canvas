@@ -99,4 +99,4 @@ Click a tool row for its formatted input and output, or switch to **Raw** to see
 { "id": "npm", "match": "shell", "target": "npm", "icon": "💡", "headline": "Running {command}", "output": "text" }
 ```
 
-Refresh the Canvas page to load new files. The bundled renderers stay in code. Previously saved rules in `ui.json` still work and take priority over new files. Add new targets rather than changing existing rules; files that conflict with a bundled renderer, saved rule, or another file are skipped.
+Adding, editing, or removing a custom file updates open chats and the settings list automatically. The bundled renderers stay in code. Previously saved rules in `ui.json` still work and take priority over new files. Files that conflict with a bundled renderer, saved rule, or another file are skipped.

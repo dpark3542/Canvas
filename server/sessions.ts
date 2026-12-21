@@ -191,6 +191,7 @@ export class MetadataStore {
     version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionContexts: {}, sessionBookmarks: {},
   };
   private fileToolRenderingRules: NonNullable<Metadata['toolRenderingRules']> = [];
+  private toolRenderingFingerprint?: string;
   private writes: Promise<unknown> = Promise.resolve();
   path: string;
 
@@ -215,8 +216,13 @@ export class MetadataStore {
     }
     await this.reloadToolRenderingFiles();
   }
-  async reloadToolRenderingFiles() {
-    this.fileToolRenderingRules = await readToolRenderingFiles(resolve(dirname(this.path), 'tool-rendering'), this.value.toolRenderingRules ?? []);
+  async reloadToolRenderingFiles(): Promise<boolean> {
+    const next = await readToolRenderingFiles(resolve(dirname(this.path), 'tool-rendering'), this.value.toolRenderingRules ?? [], this.toolRenderingFingerprint);
+    if (!next) return false;
+    this.toolRenderingFingerprint = next.fingerprint;
+    if (JSON.stringify(next.rules) === JSON.stringify(this.fileToolRenderingRules)) return false;
+    this.fileToolRenderingRules = next.rules;
+    return true;
   }
   get(): Metadata {
     return structuredClone({ ...this.value, toolRenderingRules: [...(this.value.toolRenderingRules ?? []), ...this.fileToolRenderingRules] });

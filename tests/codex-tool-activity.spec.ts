@@ -199,14 +199,14 @@ test('formats known shell outputs and preserves exact raw output on demand', asy
         await expect(dialog.locator('pre[data-language="python"] [data-source-line="4"]')).toContainText('def work():');
         await expect(dialog.locator('pre[data-language="python"] [data-source-line="5"]')).toContainText('return 42');
       }],
-      ['rg -n needle src', 'src/main.ts:11:const needle = 42;\nsrc/other.ts:8:needle()\n', async (dialog: Locator) => {
+      ['rg -n needle src | head', 'src/main.ts:11:const needle = 42;\nsrc/other.ts:8:needle()\n', async (dialog: Locator) => {
         await expect(dialog.locator('.tool-search-path')).toHaveText(['src/main.ts', 'src/other.ts']);
         await expect(dialog.locator('mark')).toHaveText(['needle', 'needle']);
         const match = dialog.locator('.tool-search-results pre[data-language="typescript"]').first();
         await expect(match).toHaveText('const needle = 42;');
         await expect(match.locator('code span[style*="color"]').first()).toBeVisible();
       }],
-      ['jq . data.json', '{"big":9007199254740993,"ok":true}', async (dialog: Locator) => {
+      ['jq . data.json | head', '{"big":9007199254740993,"ok":true}', async (dialog: Locator) => {
         await expect(dialog.locator('pre[data-language="json"]')).toContainText('9007199254740993');
         await expect.poll(() => dialog.locator('pre[data-language="json"]').textContent()).toBe('{\n  "big": 9007199254740993,\n  "ok": true\n}');
       }],
@@ -216,6 +216,7 @@ test('formats known shell outputs and preserves exact raw output on demand', asy
       await check(dialog);
       await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
       await expect.poll(() => dialog.locator('.tool-card-output pre').textContent()).toBe(raw);
+      await expect(dialog.locator('.tool-arguments')).toHaveJSProperty('textContent', command);
       await dialog.getByRole('button', { name: 'Formatted', exact: true }).click();
       await check(dialog);
       await dialog.getByRole('button', { name: 'Close expanded view' }).click();

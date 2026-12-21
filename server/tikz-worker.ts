@@ -1,16 +1,22 @@
 import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
-import { parentPort, workerData } from 'node:worker_threads';
+import { once } from 'node:events';
+import { parentPort } from 'node:worker_threads';
 
 const require = createRequire(import.meta.url);
-const { default: tex2svg } = require('node-tikzjax') as typeof import('node-tikzjax');
+const { default: tex2svg, load } = require('node-tikzjax') as typeof import('node-tikzjax');
 const fontDir = resolve(dirname(require.resolve('node-tikzjax')), '../css');
+const port = parentPort!;
 
 try {
+  await load();
+  const request = once(port, 'message');
+  port.postMessage('ready');
+  const [picture] = await request;
   // TikZJax runs TeX in WASM, with only its bundled TeX files in memory.
   // Never use a shell, system TeX, or a path supplied by the transcript.
-  const source = '\\begin{document}\n' + workerData + '\n\\end{document}';
+  const source = '\\begin{document}\n' + picture + '\n\\end{document}';
   let svg = await tex2svg(source, { disableOptimize: true });
   if (!svg.startsWith('<svg ') || Buffer.byteLength(svg) > 512 * 1024) throw new Error();
   // SVG image mode cannot fetch fonts from the page. Embed only the fonts
@@ -27,7 +33,7 @@ try {
     if (rules.length) svg = svg.replace(/^<svg [^>]*>/, tag => tag + '<style>' + rules.join('') + '</style>');
   }
   if (Buffer.byteLength(svg) > 1024 * 1024) throw new Error();
-  parentPort!.postMessage(Buffer.from(svg).toString('base64'));
+  port.postMessage(Buffer.from(svg).toString('base64'));
 } catch {
-  parentPort!.postMessage(null);
+  port.postMessage(null);
 }

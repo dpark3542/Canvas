@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 're
 import { createPortal } from 'react-dom';
 import type { PromptAnnotation } from '../shared.ts';
 import type { AnnotationEdit } from './Conversation.tsx';
-import { matches } from './shortcuts.ts';
+import { matches, shortcuts } from './shortcuts.ts';
 import { AnnotationMath } from './AnnotationMath.tsx';
 import { Icon } from './Icon.tsx';
 import { annotationRange, scrollToAnnotation, selectedAnnotation, type Annotation } from './annotations.ts';
@@ -13,13 +13,13 @@ type SentTarget = { source?: string; anchored?: string; ready: boolean };
 
 export function Annotations({ root, annotations, focus, sentJump, historyStatus, onAdd, onInspect, onPrepare, onPrepareSent, onSave, onUnavailable }: {
   root: RefObject<HTMLDivElement | null>; annotations: Annotation[]; focus?: { id: string; request: number };
-  sentJump?: { note: PromptAnnotation; edit?: AnnotationEdit; reviewer?: boolean };
+  sentJump?: { note: PromptAnnotation; edit?: AnnotationEdit; rect?: DOMRect; reviewer?: boolean };
   historyStatus?: string;
   onAdd: (annotation: Annotation) => void; onSave?: (edit: AnnotationEdit, comment: string) => Promise<unknown>; onInspect: (sourceKey: string) => void;
   onPrepare: (sourceKey: string) => boolean; onPrepareSent: (note: PromptAnnotation) => SentTarget; onUnavailable: (sent?: boolean) => void;
 }) {
   const [selected, setSelected] = useState<SelectionNote>();
-  const [draft, setDraft] = useState<SelectionNote & { edit?: AnnotationEdit; original?: string }>();
+  const [draft, setDraft] = useState<Omit<SelectionNote, 'range'> & { range?: Range; edit?: AnnotationEdit; original?: string }>();
   const [saveError, setSaveError] = useState('');
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
@@ -135,19 +135,29 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
         : article && [...article.querySelectorAll<HTMLElement>('[data-annotation-source]')]
           .map(element => annotationRange(element, { quote: note.quote, start: 0, end: note.quote.length, prefix: '', suffix: '' }))
           .find(Boolean);
+      const openEdit = (rect: DOMRect, range?: Range) => {
+        if (!sentJump?.edit || saving.current) return;
+        setSelected(undefined); setHover(undefined); setSaveError('');
+        setComment(note.comment);
+        setDraft({
+          anchor: { sourceKey: anchored ?? source ?? '', start: 0, end: note.quote.length, prefix: '', suffix: '', ...note.anchor, quote: note.quote, source: note.source },
+          rect, range, edit: sentJump.edit, original: note.comment,
+        });
+      };
       if (range) {
         finished = true; observer.disconnect(); clearTimeout(unavailable);
         if (sentJump?.edit) {
           scrollToAnnotation(container!, range, reduce ? 'instant' : 'smooth');
-          setSelected(undefined); setHover(undefined); setSaveError('');
-          setComment(note.comment);
-          setDraft({
-            anchor: { sourceKey: anchored ?? source ?? '', start: 0, end: note.quote.length, prefix: '', suffix: '', ...note.anchor, quote: note.quote, source: note.source },
-            rect: range.getBoundingClientRect(), range, edit: sentJump.edit, original: note.comment,
-          });
+          openEdit(range.getBoundingClientRect(), range);
         } else reveal(range);
       } else if (ready && !unavailable) {
-        unavailable = setTimeout(() => { finished = true; observer.disconnect(); callbacks.current.onUnavailable(true); }, 1500);
+        unavailable = setTimeout(() => {
+          finished = true; observer.disconnect();
+          // The historical excerpt is helpful for navigation, not required
+          // to edit the saved comment and resend its original turn.
+          if (sentJump?.edit && sentJump.rect) openEdit(sentJump.rect);
+          else callbacks.current.onUnavailable(true);
+        }, 1500);
       } else if (!ready) {
         clearTimeout(unavailable); unavailable = undefined;
       }
@@ -201,7 +211,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
   }, [root, annotations]);
   useEffect(() => { setHover(old => old && annotations.some(note => note.id === old.note.id) ? old : undefined); }, [annotations]);
   useEffect(() => {
-    if ('highlights' in CSS && draft) CSS.highlights.set('canvas-annotation-selection', new Highlight(draft.range));
+    if ('highlights' in CSS && draft?.range) CSS.highlights.set('canvas-annotation-selection', new Highlight(draft.range));
     return () => { if ('highlights' in CSS) CSS.highlights.delete('canvas-annotation-selection'); };
   }, [draft]);
   useLayoutEffect(() => {
@@ -211,8 +221,8 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     const gap = 8;
     function position() {
       const pane = container!.getBoundingClientRect();
-      const selection = draft!.range.getBoundingClientRect();
-      const quote = selection.width && selection.height ? selection : draft!.rect;
+      const selection = draft!.range?.getBoundingClientRect();
+      const quote = selection?.width && selection.height ? selection : draft!.rect;
       const viewportLeft = viewport?.offsetLeft ?? 0, viewportTop = viewport?.offsetTop ?? 0;
       const left = Math.max(pane.left, viewportLeft) + gap;
       const right = Math.min(pane.right, viewportLeft + (viewport?.width ?? innerWidth)) - gap;
@@ -277,14 +287,15 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
       <textarea ref={textarea} aria-label="Comment" aria-description={draft.edit ? "Enter resends this turn with the edited annotation and replaces later replies. Shift+Enter inserts a new line." : "Enter adds the annotation. Shift+Enter inserts a new line."} readOnly={busy} placeholder="Write a comment…" rows={2} maxLength={8000} value={comment} onChange={event => { setComment(event.target.value); setSaveError(''); }} onKeyDown={event => {
         if (event.key === 'Escape') return; // Handled by the editor form.
         event.stopPropagation();
-        if (matches(event.nativeEvent, 'send')) {
+        if (matches(event.nativeEvent, 'send') && event.keyCode !== 229) {
           event.preventDefault(); if (!event.repeat) void submitAnnotation();
         }
       }} />
       {saveError && <div role="alert">{saveError}</div>}
       <div className="annotation-editor-actions">
         <button type="button" disabled={busy} onClick={() => { closeEditor(); root.current?.focus({ preventScroll: true }); }}>Cancel</button>
-        <button className="primary" disabled={busy || !comment.trim() || comment.trim() === draft.original} title={draft.edit ? "Replace later replies and resend this turn" : undefined}>{draft.edit ? (busy ? "Resending…" : "Save and resend") : "Add annotation"}</button>
+        {draft.edit ? <button className="send" type="submit" aria-label="Send prompt" aria-busy={busy} title={`Send · ${shortcuts.send.label}`} disabled={busy || !comment.trim() || comment.trim() === draft.original}><Icon name="arrow" size={21} /></button>
+          : <button className="primary" disabled={!comment.trim()}>Add annotation</button>}
       </div>
     </form>}
   </>;

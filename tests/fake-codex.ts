@@ -52,6 +52,7 @@ export class FakeCodex implements CodexRpc {
   omitHistoryItemTimes = false;
   ignoreForkSettings = false;
   interruptDelayMs = 0;
+  queueHandoff = (resume: () => void) => { setTimeout(resume, 0); };
   updateTimestampOnResume = false;
   config: Record<string, unknown> = {};
   private sequence = 0;
@@ -514,8 +515,8 @@ export class FakeCodex implements CodexRpc {
     if (prompt === 'tool-rendering-output') {
       for (const [command, aggregatedOutput] of [
         ['nl -ba script.py', '     4\tdef work():\n     5\t    return 42\n'],
-        ['rg -n needle src', 'src/main.ts:11:const needle = 42;\nsrc/other.ts:8:needle()\n'],
-        ['jq . data.json', '{"big":9007199254740993,"ok":true}'],
+        ['rg -n needle src | head', 'src/main.ts:11:const needle = 42;\nsrc/other.ts:8:needle()\n'],
+        ['jq . data.json | head', '{"big":9007199254740993,"ok":true}'],
       ]) {
         this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [{ type: 'unknown' }], aggregatedOutput, exitCode: 0 });
       }
@@ -662,7 +663,12 @@ export class FakeCodex implements CodexRpc {
     if (status === 'completed' && thread.queue.length) {
       const queued = thread.queue.shift()!;
       this.emit('thread/queue/changed', { threadId: thread.id });
-      setTimeout(() => this.startQueued(thread, queued), 0);
+      this.queueHandoff(() => this.startQueued(thread, queued));
+    }
+  }
+  repeatActiveTurnStarted() {
+    for (const { thread, turn } of this.held.values()) {
+      this.emit('turn/started', { threadId: thread.id, turn: copy(turn) });
     }
   }
   startOutsideCanvas(threadId: string, message: string) {

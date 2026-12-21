@@ -11,7 +11,7 @@ import { inlinePython } from './python-command.ts';
 import { prettyToolJson } from './tool-json.ts';
 import { TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
-import { languageForFile, numberedLines, searchGroups, shellDisplaySteps, splitMatchedTokens, type ShellDisplayStep, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
+import { shellDisplayProducer, languageForFile, numberedLines, searchGroups, shellDisplaySteps, splitMatchedTokens, type ShellDisplayStep, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
 import './tool-activity.css';
 
 export function ToolOutput({ content, mcp, rule, command, raw }: { content: unknown; mcp?: boolean; rule?: ToolRenderingRule; command?: string; raw?: boolean }) {
@@ -232,7 +232,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
   const hasOutput = !!output?.some(block => block?.type === 'image' || (block?.type === 'text' ? !!block.text : mcp));
   const copyable = output?.flatMap(block => block?.type === 'text' && typeof block.text === 'string' ? [block.text] : (rawMode || (mcp && block?.type !== 'image')) ? [JSON.stringify(block, null, 2)] : []).join('\n');
   const missingArguments = execution?.record && execution.record.arguments === undefined && args === undefined;
-  const script = rawMode ? undefined : (!rule?.input || rule.input === 'auto' || rule.input === 'python') && command ? inlinePython(command)
+  const script = rawMode ? undefined : (!rule?.input || rule.input === 'auto' || rule.input === 'python') && command ? inlinePython(shellDisplayProducer(command))
     : rule?.input === 'python' && typeof args === 'string' ? args : undefined;
   const streamingArgs = raw !== undefined && !execution;
   const originalArgs = command ?? (raw || (typeof args === 'string' ? args : JSON.stringify(args, null, 2)));

@@ -88,3 +88,62 @@ test('display-only command groups keep pipelines and quotes together', () => {
     'echo "$(cat a; cat b)"; cat c', 'if cat a; then cat b; fi', 'cat a \\\ncat b; cat c',
   ]) assert.equal(shellDisplaySteps(input), undefined, input);
 });
+
+test('rg pipelines with a literal line limit retain the search and its output renderer', () => {
+  for (const suffix of ['head', 'head -20', 'head -n 20', 'head -n20', 'head --lines=20', 'head --lines 20', '/usr/bin/head -n 20', 'tail -n 20']) {
+    const command = `rg -n "left|right" src | ${suffix}`;
+    const view = toolPresentation('bash', { command }, 'complete');
+    assert.equal(view.icon, 'search', command);
+    assert.equal(view.label, 'Searched for');
+    assert.equal(view.hint, 'left|right');
+    assert.equal(view.rule?.output, 'search-results');
+    assert.equal('sourceCommand' in view && view.sourceCommand, command);
+    assert.deepEqual(shellDisplaySteps(command + '\ncat README.md')?.[0], { command, headlineCommand: 'rg -n "left|right" src' });
+  }
+  const raw = 'src/main.ts:11:8:const needle = 42;\n';
+  assert.deepEqual(searchGroups(raw, 'rg -n --column needle src | head'), searchGroups(raw, 'rg -n --column needle src'));
+  assert.deepEqual(searchGroups(raw, 'rg -n --column needle src | head')?.[0].lines[0].matches, [[6, 12]]);
+  const files = toolPresentation('bash', { command: 'rg --files src | head' }, 'complete');
+  assert.equal(files.icon, 'folder');
+  assert.equal(files.hint, 'src');
+  for (const command of ['rg foo | head other.txt', 'rg foo | head > report', 'rg foo | head | wc -l', 'rg foo || head', 'rg foo | head -n "$LIMIT"']) {
+    const view = toolPresentation('bash', { command }, 'complete');
+    assert.equal(view.icon, 'terminal', command);
+    assert.equal(view.rule, undefined);
+  }
+});
+
+test('literal output limits preserve the producer presentation, including custom rules', () => {
+  const rules = validateToolRenderingRules([{ id: 'make', match: 'shell', target: 'make', output: 'text', icon: 'code' }]);
+  for (const [producer, filter, icon, format] of [
+    ['git status --short', 'head -10', 'git', 'git-status'],
+    ['git diff --stat', 'tail -n 5', 'git', 'git-diff'],
+    ['ls src', 'head | tail -n 2', 'folder', undefined],
+    ['nl -ba src/app.ts', "sed -n '2,4p'", 'file', 'numbered-lines'],
+    ['jq . data.json', 'head -c 200', 'terminal', 'json'],
+    ['python3 script.py', 'tail -n 5', 'python', undefined],
+    ['node script.js', 'head', 'node', undefined],
+    ['npm test', 'head -n 5', 'npm', undefined],
+    ['Get-Content file.txt', 'Select-Object -First 8', 'file', undefined],
+    ['make test', 'tail --lines=10', 'terminal', 'text'],
+  ] as const) {
+    const command = producer + ' | ' + filter;
+    const view = toolPresentation('bash', { command }, 'complete', rules);
+    const plain = toolPresentation('bash', { command: producer }, 'complete', rules);
+    assert.equal(view.icon, icon, command);
+    assert.equal(view.customIcon, plain.customIcon, command);
+    assert.equal(view.label, plain.label, command);
+    assert.equal(view.rule?.output, format, command);
+    assert.equal('sourceCommand' in view ? view.sourceCommand : view.target, command);
+    assert.equal(shellDisplaySteps(command + '; echo done')?.[0].command, command);
+  }
+  for (const command of [
+    'git status | tail -f', 'ls | head other.txt', 'git status | head > out',
+    'ls | sed -n "1,5p" another-file', 'ls | sed -i "1,5d"',
+    'ls | sort | head', 'ls # comment | head', 'ls | Select-Object -First 4 -Property Name',
+  ]) {
+    const view = toolPresentation('bash', { command }, 'complete');
+    assert.equal(view.icon, 'terminal', command);
+    assert.equal(view.rule, undefined, command);
+  }
+});

@@ -329,3 +329,34 @@ test('immediate plain-text paste after three backticks keeps the full code body'
     await expect.poll(() => bubble.last().locator('[data-streamdown="code-block"] pre').innerText()).toBe('first without a closing fence\nlast without a closing fence');
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
+
+test('pasted code remains a full block next to prose or whitespace', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    const bubbles = page.getByRole('article', { name: 'You message', exact: true });
+    const send = async (value: string) => {
+      const count = await bubbles.count();
+      await prompt.fill(value);
+      await prompt.press('Enter');
+      await expect(bubbles).toHaveCount(count + 1);
+      return bubbles.last();
+    };
+    const marker = '```';
+    let bubble = await send('Terminal output: ' + marker + 'first line\nsecond line\n' + marker + '\n\nMore prose.');
+    await expect(bubble.getByText('Terminal output:', { exact: true })).toBeVisible();
+    await expect.poll(() => bubble.locator('pre').innerText()).toBe('first line\nsecond line');
+    await expect(bubble.getByText('More prose.', { exact: true })).toBeVisible();
+    bubble = await send(marker + '  indented code' + marker);
+    await expect.poll(() => bubble.locator('pre').innerText()).toBe('  indented code');
+    bubble = await send(marker + '\nfirst line\nlast line' + marker);
+    await expect.poll(() => bubble.locator('pre').innerText()).toBe('first line\nlast line');
+    bubble = await send(marker + '\nplot with literal ticks' + marker + '\n' + marker);
+    await expect.poll(() => bubble.locator('pre').innerText()).toBe('plot with literal ticks' + marker);
+    bubble = await send('Use ' + marker + 'inline literal' + marker + ' here.');
+    await expect(bubble.locator('p > code')).toHaveText('inline literal');
+    await expect(bubble.locator('pre')).toHaveCount(0);
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});

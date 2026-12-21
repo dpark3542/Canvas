@@ -98,6 +98,27 @@ test('Python commands use the Python icon in every state without changing labels
   }
 });
 
+test('Node.js and npm-family commands use distinct icons without relabeling the command', () => {
+  for (const [name, command, icon] of [
+    ['bash', 'node script.js', 'node'],
+    ['bash', "/bin/zsh -lc 'nodejs script.js'", 'node'],
+    ['powershell', String.raw`& "C:\Program Files\nodejs\node.exe" app.js`, 'node'],
+    ['bash', 'npm run build', 'npm'],
+    ['bash', 'npx eslint .', 'npm'],
+    ['bash', String.raw`pwsh -NoProfile -Command '& "C:\Program Files\nodejs\npx.cmd" eslint .'`, 'npm'],
+    ['bash', 'corepack npm run test', 'npm'],
+    ['bash', 'echo node npm npx', 'terminal'],
+    ['bash', 'node script.js && npm test', 'terminal'],
+    ['bash', 'pnpm test', 'terminal'],
+  ] as const) {
+    for (const state of ['running', 'complete', 'error'] as const) {
+      const display = toolPresentation(name, { command }, state);
+      assert.equal(display.icon, icon, command);
+      assert.equal(display.target, command);
+    }
+  }
+});
+
 test('sleep calls show the sleep emoji semantic and requested duration without hiding commands or guessing from compound expressions', () => {
   for (const [name, args, hint] of [
     ['sleep', { durationMs: 30_000 }, '30s'],

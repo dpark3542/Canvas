@@ -2049,7 +2049,6 @@ export class Agent {
     if (this.changing || this.submitting.has(run) || run.restoring.size || run.preventQueueStart) throw new Conflict('Wait for the current conversation change before editing.');
     const stoppingTurn = run.activeTurnId;
     const transport = this.transportEpoch;
-    if (typeof edit !== 'string' && (run.view.transcript.busy || run.activeTurns.size)) throw new Conflict('Finish or interrupt the current response before editing an annotation.');
     const checkNoContinuation = () => {
       if (run.queued.length || run.awaitingQueuedTurn || run.view.goal?.status === 'active') throw new Conflict('Clear queued prompts and pause any active goal before editing.');
     };
@@ -2338,11 +2337,7 @@ export class Agent {
         run.lifecycleRevision++;
         run.hasStarted = true;
         const turn = nativeTurn(params.turn);
-        if (turn) {
-          this.clearQueuedTurnWait(run);
-          run.awaitingQueuedTurn = false;
-          this.startTurn(run, turn);
-        }
+        if (turn) this.startTurn(run, turn);
         // A native follow-up can cross the stop boundary just as Codex starts
         // it. Interrupt that newly reported turn too; otherwise a stop could
         // leave one last follow-up running after its queue entry disappeared.
@@ -2603,6 +2598,10 @@ export class Agent {
   }
   private startTurn(run: Run, turn: NativeTurn) {
     if (run.finishedTurns.has(turn.id) || run.activeTurns.has(turn.id)) return;
+    // A delayed start notification for an already-admitted turn must not
+    // consume the wait for its queued successor.
+    this.clearQueuedTurnWait(run);
+    run.awaitingQueuedTurn = false;
     run.lifecycleRevision++;
     run.activeTurnId = turn.id;
     run.activeTurns.add(turn.id);

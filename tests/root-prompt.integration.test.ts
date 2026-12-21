@@ -38,6 +38,7 @@ test('sends the exact bundled root prompt silently before the first real prompt,
   assert.match(guide, /notify_agent_on_exit\(\{ session_id \}\)/);
   assert.match(guide, /If the current turn or active goal needs the result to proceed/);
   assert.match(guide, /MP4 and WebM/);
+  assert.match(guide, /Inline images render only in your final, user-facing reply, not in the work log/);
   assert.match(guide, /!\[Build time comparison\]\(\.\/build-times\.png\)/);
   assert.match(guide, /Never paste base64 or a `data:` URL/);
   assert.match(guide, /verify the file exists/);

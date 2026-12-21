@@ -197,6 +197,14 @@ test('edit a sent annotation at its original highlight and resend the annotation
     expect(pencil!.x + pencil!.width).toBeLessThanOrEqual(target!.x + target!.width);
     expect(await list.locator('..').getByRole('button', { name: 'Rewrite message' }).count()).toBe(0);
 
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('thinking-live');
+    await page.getByRole('button', { name: 'Send prompt', exact: true }).click();
+    await expect(page.getByText('streaming', { exact: true })).toBeVisible();
+    const beforeEdit = fixture.requests.length;
+    const editCalls = () => fixture.requests.slice(beforeEdit).map(request => request.method)
+      .filter(method => method === 'turn/interrupt' || method === 'thread/fork');
+    await card.hover();
     await edit.click();
     const editor = page.getByRole('dialog', { name: 'Edit annotation', exact: true });
     const field = editor.getByRole('textbox', { name: 'Comment', exact: true });
@@ -212,13 +220,16 @@ test('edit a sent annotation at its original highlight and resend the annotation
     await field.press('Escape');
     await expect(editor).toHaveCount(0);
     await expect(card).toContainText(notes[0].comment);
-    expect(fixture.requests.filter(request => request.method === 'thread/fork')).toHaveLength(0);
+    expect(editCalls()).toEqual([]);
+    expect(app.agent.view.transcript.busy).toBe(true);
     await card.hover();
     await edit.click();
     await field.fill('Revised annotation.');
     await field.press('End');
     await field.press('Shift+Enter');
     await field.press('End');
+    await expect(editor.getByRole('button', { name: 'Send prompt', exact: true })).toBeEnabled();
+    expect(editCalls()).toEqual([]);
     await field.press('Enter');
     await expect(editor).toHaveCount(0);
     await expect(list.getByRole('listitem').first()).toContainText('Revised annotation.');
@@ -227,7 +238,36 @@ test('edit a sent annotation at its original highlight and resend the annotation
     expect(splitAnnotatedPrompt(envelope.input[0].text)).toMatchObject({
       message: '', annotations: [{ ...notes[0], comment: 'Revised annotation.' }, notes[1]],
     });
+    expect(editCalls()).toEqual(['turn/interrupt', 'thread/fork']);
+    expect(app.agent.view.state?.sessionId).toBe(chat.id);
+    await expect(page.getByText('thinking-live', { exact: true })).toHaveCount(0);
     await page.reload();
     await expect(page.getByRole('list', { name: 'Sent annotations' }).getByRole('listitem').first()).toContainText('Revised annotation.');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('edit and resend even when the saved quote can no longer be located', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    const chat = fixture.codex.seedHistory(fixture.cwd, 1);
+    await app.agent.open({ path: chat.path });
+    const note = { quote: 'Unavailable excerpt', comment: 'Old comment', source: 'Codex message · 1' };
+    await app.agent.command(chat.id, { type: 'prompt', message: 'Keep this prompt', annotations: [note] });
+    await page.goto(`${app.url}/#${app.token}`);
+    const card = page.getByRole('list', { name: 'Sent annotations' }).getByRole('listitem');
+    await card.hover();
+    await card.getByRole('button', { name: 'Edit annotation 1' }).click();
+    const editor = page.getByRole('dialog', { name: 'Edit annotation' });
+    const comment = editor.getByRole('textbox', { name: 'Comment' });
+    await expect(comment).toHaveValue(note.comment);
+    await expect(editor.locator('blockquote')).toHaveText(note.quote);
+    await comment.fill('New comment');
+    await editor.getByRole('button', { name: 'Send prompt', exact: true }).click();
+    await expect(card).toContainText('New comment');
+    const envelope = fixture.requests.filter(request => request.method === 'turn/start').at(-1)?.params as { input: { text: string }[] };
+    expect(splitAnnotatedPrompt(envelope.input[0].text)).toMatchObject({
+      message: 'Keep this prompt', annotations: [{ ...note, comment: 'New comment' }],
+    });
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });

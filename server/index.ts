@@ -142,6 +142,11 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   sessions.discoverInBackground();
   const token = supervisor?.launchToken ?? randomBytes(32).toString('hex');
   let writes = 0, draining = false, updateStopping = false;
+  let toolRenderingClosing = false;
+  let toolRenderingRefresh: Promise<void> | undefined;
+  const refreshToolRendering = () => toolRenderingRefresh ??= (async () => {
+    if (await metadata.reloadToolRenderingFiles() && !toolRenderingClosing) publish('metadata', metadata.get());
+  })().finally(() => { toolRenderingRefresh = undefined; });
   const idleForUpdate = () => writes === 0 && agent.idleForUpdate();
   let port = 0;
   let vite: import('vite').ViteDevServer | undefined;
@@ -225,7 +230,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         if (path === '/api/bootstrap' && req.method === 'HEAD') { res.writeHead(204); return res.end(); }
         if (path === '/api/bootstrap' && req.method === 'GET') {
           sessions.discoverInBackground();
-          await metadata.reloadToolRenderingFiles();
+          await refreshToolRendering();
           return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd, homeDirectory: sessions.homeDirectory,
             ...(supervisor && supervisor.updates !== false ? { autoUpdateAvailable: true } : {}),
           });
@@ -602,9 +607,17 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   });
   port = (server.address() as { port: number }).port;
   agent.warmBackgroundModel();
+  // A small periodic scan also handles atomic saves, directory recreation, and
+  // filesystems where watch events are unreliable. No scans while no tab is open.
+  const toolRenderingTimer = setInterval(() => {
+    if (clients.size) void refreshToolRendering().catch(error => console.warn('Cannot refresh tool-rendering rules:', error));
+  }, 1000);
+  toolRenderingTimer.unref();
   return {
     server, agent, sessions, metadata, token, url: `http://127.0.0.1:${port}`,
     async close(reason = 'server shutdown') {
+      toolRenderingClosing = true;
+      clearInterval(toolRenderingTimer);
       const closed = new Promise<void>((done, fail) => server.close(error => error ? fail(error) : done()));
       const closingClients = [...clients];
       clients.clear();
