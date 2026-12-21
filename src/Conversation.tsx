@@ -1,8 +1,9 @@
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
 import { reasoningSummaryRows } from './reasoning.ts';
 import { workspaceFileLink } from './workspaceFileLink';
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Streamdown, defaultRehypePlugins, type Components } from 'streamdown';
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { createPortal } from 'react-dom';
+import { Streamdown, defaultComponents, defaultRehypePlugins, extractTableDataFromElement, tableDataToMarkdown, type Components } from 'streamdown';
 import type { Root, RootContent } from 'hast';
 import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
@@ -39,7 +40,7 @@ const mermaidConfig = {
 const textPlugins = { code, math: createMathPlugin({ singleDollarTextMath: true }) };
 const plugins = { ...textPlugins, mermaid: createMermaidPlugin({ config: mermaidConfig }), renderers: [{ language: 'tikz', component: Tikz }, { language: 'jsxgraph', component: JsxGraph }] };
 const mermaidOptions = { config: mermaidConfig };
-const markdownControls = { code: false, table: false, image: false, mermaid: { copy: false, download: false, fullscreen: false, panZoom: true } } as const;
+const markdownControls = { code: { copy: true, download: false }, table: false, image: false, mermaid: { copy: true, download: false, fullscreen: false, panZoom: true } } as const;
 export type BookmarkControl = { source: string; legacySource?: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
 
 function escaped(value: string, index: number) {
@@ -88,6 +89,21 @@ function normalizeMathSegment(value: string) {
 }
 function normalizeMarkdownSource(value: string, userAuthored: boolean) {
   let result = '', plain = '', fence: string | undefined;
+  let pastedFence = false;
+  function appendPastedLine(line: string) {
+    // A paste can leave the closing ticks glued to the last line as well.
+    // Only recognize this shorthand in user fences with an attached first
+    // line; ordinary Markdown fences may contain literal trailing ticks.
+    const closing = /(`{3,})[ \t]*(\r?\n)?$/.exec(line);
+    if (!closing || closing.index === 0 || closing[1].length !== fence?.length) {
+      result += line;
+      return;
+    }
+    const newline = closing[2] ?? '\n';
+    result += line.slice(0, closing.index) + newline + fence + (closing[2] ?? '');
+    fence = undefined;
+    pastedFence = false;
+  }
   for (const line of value.match(/[^\n]*(?:\n|$)/g) ?? []) {
     if (!line) continue;
     const opening = /^([ \t]*)(`{3,}|~{3,})/.exec(line);
@@ -101,15 +117,23 @@ function normalizeMarkdownSource(value: string, userAuthored: boolean) {
         // source instead of passing it to Markdown as a language or title.
         const first = line.slice(prefix.length);
         if (userAuthored && first.trim()) {
-          result += prefix + '\n' + indent + first;
+          result += prefix + '\n';
+          pastedFence = marker[0] === '`' && !/^[ \t]/.test(first);
+          if (pastedFence) appendPastedLine(indent + first);
+          else result += indent + first;
           continue;
         }
-      } else if (marker[0] === fence[0] && marker.length >= fence.length && !line.slice(prefix.length).trim()) fence = undefined;
+      } else if (marker[0] === fence[0] && marker.length >= fence.length && !line.slice(prefix.length).trim()) {
+        fence = undefined;
+        pastedFence = false;
+      }
       result += line; continue;
     }
-    if (fence) result += line;
+    if (pastedFence) appendPastedLine(line);
+    else if (fence) result += line;
     else plain += line;
   }
+  if (pastedFence) result += (result.endsWith('\n') ? '' : '\n') + fence;
   return result + normalizeMathSegment(plain);
 }
 const bookmarkNames: Record<Bookmark['kind'], string> = { code: 'code block', diagram: 'diagram', image: 'image', table: 'table' };
@@ -152,7 +176,9 @@ function EmbeddedImage({ src, alt, title }: { src: string; alt: string; title?: 
   const [failedSrc, setFailedSrc] = useState<string>();
   return <span className="embedded-image-block" data-image-label={alt || title}>
     {failedSrc === src
-      ? <span className="image-unavailable" title="Image could not be loaded">{alt || 'Image unavailable'}</span>
+      ? <span className="image-unavailable" title={alt || title}>{src.startsWith(chatImageEndpoint)
+        ? 'Image file could not be loaded. Check that it still exists and is a valid PNG, JPEG, GIF, or WebP (up to 12 MiB).'
+        : 'HTTPS image could not be loaded. Check that the link opens the image itself.'}</span>
       : <img className="embedded-image" src={src} alt={alt} title={title} referrerPolicy="no-referrer" decoding="async" loading="lazy" onError={() => setFailedSrc(src)} />}
   </span>;
 }
@@ -167,6 +193,18 @@ function imagePath(src: string | undefined) {
 const workspaceFileMarker = '#canvas-workspace-file-';
 const chatImageEndpoint = '/api/chat-image?';
 const chatVideoEndpoint = '/api/chat-video?';
+// Carry only a fixed reason through Markdown sanitization. Never carry the
+// blocked destination (which may be megabytes of base64) into the rendered UI.
+const imageErrorMarker = '/#canvas-image-error-';
+const imageErrors = {
+  data: 'Data URLs, including base64 images, aren’t supported. Use a local image file or a direct HTTPS image URL.',
+  http: 'HTTP images aren’t supported. Use a direct HTTPS image URL or a local image file.',
+  source: 'Image source isn’t supported. Use a local PNG, JPEG, GIF, or WebP file, or a direct HTTPS image URL.',
+};
+function imageSourceError(src?: string): keyof typeof imageErrors {
+  const source = src?.trim() ?? '';
+  return /^data:/i.test(source) ? 'data' : /^http:\/\//i.test(source) ? 'http' : 'source';
+}
 const standardRehype = Object.values(defaultRehypePlugins);
 // Resolve Markdown destinations before Streamdown normalizes relative URLs to
 // browser-root paths. Workspace paths are not browser URLs.
@@ -189,12 +227,22 @@ function embedWorkspaceReferences(session?: string, cwd?: string) {
         } catch { /* Malformed Markdown destination. */ }
         if (video) node.properties.src = chatVideoEndpoint + new URLSearchParams({ session, path: video });
         else if (path) node.properties.src = chatImageEndpoint + new URLSearchParams({ session, path });
-        else if (typeof src !== 'string' || !remoteMedia(src)) delete node.properties.src;
+        else if (typeof src !== 'string' || !remoteMedia(src)) {
+          node.properties.src = imageErrorMarker + imageSourceError(typeof src === 'string' ? src : undefined);
+        }
       }
       if ('children' in node) node.children.forEach(visit);
     }
     visit(tree);
   };
+}
+const StreamdownTable = defaultComponents.table;
+function MarkdownTable(props: ComponentProps<typeof StreamdownTable>) {
+  const [table, setTable] = useState<HTMLTableElement | null>(null);
+  const wrapper = table?.closest('[data-streamdown="table-wrapper"]');
+  const copy = wrapper && table && createPortal(<CopyButton label="Copy table" className="block-copy"
+    text={() => tableDataToMarkdown(extractTableDataFromElement(table))} />, wrapper);
+  return <><StreamdownTable {...props} ref={setTable} />{copy}</>;
 }
 export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, fileCwd, vscodeSSHHost, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; fileCwd?: string; vscodeSSHHost?: string; diagrams?: boolean; userAuthored?: boolean }) {
   const source = useMemo(() => {
@@ -208,6 +256,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
   const rehypePlugins = useMemo(() => ((imageSession || fileCwd) && !streaming)
     ? [embedWorkspaceReferences(imageSession, fileCwd), ...standardRehype] : standardRehype, [imageSession, fileCwd, streaming]);
   const components = useMemo<Components>(() => ({
+    table: MarkdownTable,
     img: ({ src, alt, title }) => {
       if (imageSession && !streaming && src?.startsWith(chatVideoEndpoint)) {
         const query = new URLSearchParams(src.slice(chatVideoEndpoint.length));
@@ -223,6 +272,9 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
         }
         const imageSrc = remote?.href ?? (src?.startsWith(chatImageEndpoint) ? src : undefined);
         if (imageSrc) return <EmbeddedImage key={imageSrc} src={imageSrc} alt={alt ?? ''} title={title} />;
+        const reason = src?.startsWith(imageErrorMarker) ? src.slice(imageErrorMarker.length) : '';
+        const message = Object.hasOwn(imageErrors, reason) ? imageErrors[reason as keyof typeof imageErrors] : imageErrors.source;
+        return <span className="image-unavailable image-embed-error" title={alt || title}>{message}</span>;
       }
       return <>{alt}</>;
     },

@@ -275,3 +275,126 @@ test('click and shortcut expand through a call and rendered equation before surr
     await fixture.close();
   }
 });
+
+test('fenced code expands word, line, block, then message, and copies only its source', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText(text: string) { document.body.dataset.copiedBlock = text; return Promise.resolve(); },
+      } });
+    });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    const code = 'const base = 10;\n  const total = base + 1;\nconsole.log(total);';
+    const message = ['Before the code.', '', '```typescript', code, '```', '', 'After the code.'].join('\n');
+    await prompt.fill(message);
+    await prompt.press('Enter');
+    const reply = page.getByRole('article', { name: 'Codex message', exact: true }).last();
+    const block = reply.locator('[data-streamdown="code-block"]');
+    const source = block.locator('[data-streamdown="code-block-body"] code');
+    await expect(source).toContainText('total');
+    await expect(source.locator('span[style]').first()).toBeVisible();
+    await source.evaluate(element => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let node: Node | null;
+      while ((node = walker.nextNode())) {
+        const at = node.textContent!.indexOf('total');
+        if (at >= 0) {
+          getSelection()!.setBaseAndExtent(node, at + 1, node, at + 1);
+          return;
+        }
+      }
+      throw new Error('Missing selection target');
+    });
+    const selection = () => page.evaluate(() => getSelection()?.toString());
+    const expand = async () => { await page.keyboard.press('Control+Period'); };
+    await expand();
+    await expect.poll(selection).toBe('total');
+    await expand();
+    await expect.poll(async () => (await selection())?.replace(/^ +/, '')).toBe('const total = base + 1;');
+    await expand();
+    await expect.poll(async () => (await selection())?.trimEnd()).toBe(code);
+    await expand();
+    await expect.poll(selection).toMatch(/^Fixture reply: Before the code\.[\s\S]*After the code\.$/);
+    await page.keyboard.press('Control+Shift+Period');
+    await expect.poll(async () => (await selection())?.trimEnd()).toBe(code);
+
+    const copy = block.getByRole('button', { name: /copy/i });
+    await expect(copy).toBeVisible();
+    await copy.click();
+    await expect(page.locator('body')).toHaveAttribute('data-copied-block', code + '\n');
+    await expect(reply.getByRole('button', { name: 'Copy message' })).toBeVisible();
+  } finally {
+    await page.close(); await app.close(); await fixture.close();
+  }
+});
+
+test('a wrapped sentence selects the visible line before the whole paragraph', async ({ page }) => {
+  await page.setViewportSize({ width: 460, height: 800 });
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    const message = 'Alpha follows beta and gamma while delta follows epsilon and zeta until the sequence eventually stops.';
+    await prompt.fill(message);
+    await prompt.press('Enter');
+    const paragraph = page.getByRole('article', { name: 'Codex message', exact: true }).last().getByText('Fixture reply: ' + message, { exact: true });
+    const line = await paragraph.evaluate(element => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      const node = element.firstChild!;
+      const text = node.textContent!;
+      const cursor = text.indexOf('Alpha') + 1;
+      getSelection()!.setBaseAndExtent(node, cursor, node, cursor);
+      const range = document.createRange();
+      const y = (index: number) => {
+        range.setStart(node, index); range.setEnd(node, index + 1);
+        return range.getBoundingClientRect().top;
+      };
+      const top = y(cursor);
+      const end = Array.from({ length: text.length }, (_, i) => i).find(i => y(i) > top + 1)!;
+      return text.slice(0, end).trim();
+    });
+    expect(line).toContain('Alpha');
+    expect(line).not.toContain('eventually');
+    const selection = () => page.evaluate(() => getSelection()?.toString());
+    await page.keyboard.press('Control+Period');
+    await expect.poll(selection).toBe('Alpha');
+    await page.keyboard.press('Control+Period');
+    await expect.poll(selection).toBe(line);
+    await page.keyboard.press('Control+Period');
+    await expect.poll(selection).toBe('Fixture reply: ' + message);
+  } finally {
+    await page.close(); await app.close(); await fixture.close();
+  }
+});
+
+test('table and diagram copy controls use the block contents without copying the reply', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText(text: string) { document.body.dataset.copiedBlock = text; return Promise.resolve(); },
+      } });
+    });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    const chart = 'graph LR\n    A --> B';
+    const table = '| Name | Count |\n| --- | --- |\n| Alpha | 2 |';
+    await prompt.fill(['Block examples.', '', table, '', '```mermaid', chart, '```', '', 'Do not copy this prose.'].join('\n'));
+    await prompt.press('Enter');
+    const reply = page.getByRole('article', { name: 'Codex message', exact: true }).last();
+    await reply.getByRole('button', { name: 'Copy table', exact: true }).click();
+    const asMarkdown = await page.locator('body').getAttribute('data-copied-block');
+    expect(asMarkdown).toMatch(/\| Name \| Count \|\n\| [\- ]+\| [\- ]+\|\n\| Alpha \| 2 \|/);
+    const diagram = reply.locator('[data-streamdown="mermaid-block"]');
+    await diagram.getByRole('button', { name: /copy/i }).click();
+    await expect(page.locator('body')).toHaveAttribute('data-copied-block', chart + '\n');
+  } finally {
+    await page.close(); await app.close(); await fixture.close();
+  }
+});

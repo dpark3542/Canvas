@@ -1,6 +1,6 @@
 export type TextRange = { start: number; end: number };
 type DirectedRange = TextRange & { backward: boolean };
-export type SemanticContext = { paragraphs?: TextRange[]; blocks?: TextRange[]; structures?: TextRange[] };
+export type SemanticContext = { paragraphs?: TextRange[]; blocks?: TextRange[]; structures?: TextRange[]; line?: TextRange };
 const contains = (outer: TextRange, inner: TextRange) => outer.start <= inner.start && outer.end >= inner.end;
 const equal = (a: TextRange, b: TextRange) => a.start === b.start && a.end === b.end;
 function trimRange(text: string, range: TextRange): TextRange {
@@ -73,13 +73,34 @@ export function expandOffsets(text: string, current: TextRange, context: Semanti
     candidates.push(trimRange(text, { start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length }));
   }
   candidates.push(...expressionRanges(source, paragraph.start), ...context.structures ?? [], ...paragraphs, ...context.blocks ?? [], { start: 0, end: text.length });
-  return candidates.filter(r => contains(r, current) && !equal(r, current)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
+  const line = context.line ?? logicalLine(text, current, paragraph);
+  // Don't take an expression or sentence that straddles the current line
+  // before offering the line itself. Don't require a duplicate step when
+  // the line has exactly the same extent as a word, sentence, or block.
+  const lineCore = line && trimRange(text, line);
+  const sameLineText = (range: TextRange) => lineCore && equal(trimRange(text, range), lineCore);
+  const nextLine = line && contains(line, current) && !sameLineText(current) ? line : undefined;
+  if (nextLine) candidates.push(nextLine);
+  return candidates.filter(r => contains(r, current) && !equal(r, current) &&
+    (!nextLine || contains(nextLine, r)) && (!sameLineText(r) || (nextLine && equal(r, nextLine))))
+    .sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
+}
+
+function logicalLine(text: string, range: TextRange, scope: TextRange): TextRange | undefined {
+  const breakBefore = range.start > 0 ? text.lastIndexOf('\n', range.start - 1) : -1;
+  const breakAfter = text.indexOf('\n', range.start);
+  const start = Math.max(scope.start, breakBefore + 1);
+  const end = Math.min(scope.end, breakAfter < 0 ? text.length : breakAfter);
+  // No boundary distinct from the paragraph.
+  if (start >= end || (start === scope.start && end === scope.end)) return;
+  return { start, end: text[end - 1] === '\r' ? end - 1 : end };
 }
 
 const paragraphSelector = 'p,pre,li,td,th,h1,h2,h3,h4,h5,h6';
-const blockSelector = '[data-markdown-block],ul,ol,blockquote,table,pre';
+const codeBlockSelector = '[data-streamdown="code-block"],[data-streamdown="raw-code-block"]';
+const blockSelector = codeBlockSelector + ',[data-markdown-block],[data-streamdown="table-wrapper"],[data-streamdown="mermaid-block"],ul,ol,blockquote,table,pre';
 const proseSelector = paragraphSelector + ',blockquote,summary,label';
-const ignoredSelector = 'button,input,textarea,select,script,style,svg,math,[hidden],[aria-hidden="true"],[data-selection-ignore],.katex-mathml,[data-streamdown="code-block-header"]';
+const ignoredSelector = 'button,input,textarea,select,script,style,svg,math,[hidden],[aria-hidden="true"],[data-selection-ignore],.katex-mathml,[data-streamdown="code-block-header"],[data-streamdown="code-block-actions"],[data-streamdown="mermaid-block-actions"]';
 type Span = { node: Text; start: number; end: number; math?: never; mathGlyph?: true } |
   { node: Element; start: number; end: number; math: true; mathGlyph?: never };
 type DomText = { text: string; spans: Span[]; paragraphs: TextRange[]; blocks: TextRange[]; structures?: TextRange[] };
@@ -88,7 +109,7 @@ export function domText(root: HTMLElement, includeMath: boolean | 'display-glyph
   const document = root.ownerDocument;
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT | (includeMath ? NodeFilter.SHOW_ELEMENT : 0));
   const spans: Span[] = [];
-  let text = '', previousBlock: Element | null = null;
+  let text = '', previousBlock: Element | null = null, previousCodeLine: Element | null = null;
   while (walker.nextNode()) {
     const node = walker.currentNode;
     const element = node instanceof Element ? node : node.parentElement;
@@ -114,6 +135,7 @@ export function domText(root: HTMLElement, includeMath: boolean | 'display-glyph
       text += display ? `\\[${tex}\\]` : `\\(${tex}\\)`;
       spans.push({ node: visual, start, end: text.length, math: true });
       previousBlock = block;
+      previousCodeLine = null;
       continue;
     }
     if (!(node instanceof Text) || !node.length || (includeMath && element.closest('.katex') && !rendered) ||
@@ -121,7 +143,13 @@ export function domText(root: HTMLElement, includeMath: boolean | 'display-glyph
     const range = document.createRange(); range.selectNodeContents(node);
     if (!range.getClientRects().length) continue; // closed details and display:none
     const block = (rendered && rendered.closest('.katex-display')) || element.closest(paragraphSelector);
+    // Highlighted Streamdown rows are DOM blocks without selectable newline
+    // nodes. Preserve that separator for selection, without changing saved
+    // annotation offsets, which use the other projections.
+    const codeLine = includeMath === 'math-glyphs' ? element.closest('[data-streamdown="code-block-body"] code > span.block') : null;
     if (spans.length && block !== previousBlock && (block || previousBlock)) text += '\n\n';
+    else if (codeLine && previousCodeLine && codeLine !== previousCodeLine && !text.endsWith('\n')) text += '\n';
+    previousCodeLine = codeLine;
     const start = text.length;
     text += node.data;
     spans.push({ node, start, end: text.length, ...(rendered ? { mathGlyph: true } : {}) });
@@ -150,7 +178,7 @@ export function domText(root: HTMLElement, includeMath: boolean | 'display-glyph
     }
     for (const range of math.values()) structures.push(range);
   }
-  return { text, spans, paragraphs: ranges(glyphs ? paragraphSelector + ',.katex-display' : paragraphSelector), blocks: ranges(blockSelector), structures };
+  return { text, spans, paragraphs: ranges(glyphs ? paragraphSelector + ',.katex-display,' + codeBlockSelector : paragraphSelector), blocks: ranges(blockSelector), structures };
 }
 export function offsetAt(spans: Span[], node: Node, offset: number, end = false): number {
   for (const span of spans) {
@@ -170,7 +198,9 @@ export function pointAt(spans: Span[], offset: number, end: boolean): [Node, num
   const boundary = (span: Span, end: boolean): [Node, number] => [span.node, end ? (span.math ? span.node.childNodes.length : span.node.length) : 0];
   for (let i = 0; i < spans.length; i++) {
     const span = spans[i];
-    if (!end && offset === span.end && spans[i + 1]?.start === offset && (span.math || span.mathGlyph || spans[i + 1]?.math || spans[i + 1]?.mathGlyph)) continue;
+    // At a text-node seam the start belongs to the following node. The
+    // previous node's end can select a browser-inserted visual newline.
+    if (!end && offset === span.end && spans[i + 1]?.start === offset) continue;
     if (offset < span.start) {
       const previous = spans[Math.max(0, i - 1)];
       return end ? boundary(previous, true) : boundary(span, false);
@@ -180,9 +210,74 @@ export function pointAt(spans: Span[], offset: number, end: boolean): [Node, num
   const last = spans.at(-1)!;
   return boundary(last, true);
 }
+/** Derive the current visual line from the rendered text, not from punctuation
+ * or text-node boundaries. A highlighted code line or bold phrase can span
+ * many DOM nodes, while a single text node can wrap onto several lines. */
+function renderedLine(content: DomText, current: TextRange): TextRange | undefined {
+  const { spans, paragraphs, text } = content;
+  const anchor = spans.find(span => span.end > current.start) ?? spans.at(-1);
+  if (!anchor || anchor.math || anchor.node.parentElement?.closest('.katex-display')) return;
+  const code = anchor.node.parentElement?.closest('pre,' + codeBlockSelector);
+  const scope = paragraphs.filter(p => contains(p, current)).reduce<TextRange | undefined>(
+    (smallest, range) => !smallest || range.end - range.start < smallest.end - smallest.start ? range : smallest, undefined);
+  if (!scope) return;
+  // For code, prefer the actual source line (including indentation). Use
+  // layout only if the renderer has not supplied a distinct line boundary.
+  const sourceLine = code && logicalLine(text, current, scope);
+  if (sourceLine && contains(sourceLine, current)) return sourceLine;
+  const probe = anchor.node.ownerDocument.createRange();
+  const bandAt = (span: Span, index: number) => {
+    if (span.math) return;
+    const formula = span.mathGlyph ? span.node.parentElement?.closest('.katex') : undefined;
+    if (formula) return formula.getBoundingClientRect();
+    const offset = Math.max(0, Math.min(index - span.start, span.node.length - 1));
+    probe.setStart(span.node, offset);
+    probe.setEnd(span.node, offset + 1);
+    return probe.getClientRects()[0];
+  };
+  const origin = bandAt(anchor, current.start);
+  if (!origin?.height) return;
+  const center = origin.top + origin.height / 2;
+  const tolerance = Math.min(7, Math.max(2, origin.height * .36));
+  const rowAt = (span: Span, offset: number) => {
+    const rect = bandAt(span, offset);
+    if (!rect?.height) return undefined;
+    const dy = rect.top + rect.height / 2 - center;
+    return Math.abs(dy) <= tolerance ? 0 : Math.sign(dy);
+  };
+  let start = Infinity, end = -Infinity;
+  for (const span of spans) {
+    if (span.end <= scope.start) continue;
+    if (span.start >= scope.end) break;
+    const left = Math.max(scope.start, span.start), right = Math.min(scope.end, span.end);
+    const first = rowAt(span, left), last = rowAt(span, right - 1);
+    if (first === undefined || last === undefined || first > 0 || last < 0) continue;
+    const lower = (min: number, max: number, after: boolean) => {
+      while (min < max) {
+        const mid = Math.floor((min + max) / 2);
+        const row = rowAt(span, mid);
+        if (row === undefined) return undefined;
+        if (row < 0 || (after && row === 0)) min = mid + 1;
+        else max = mid;
+      }
+      return min;
+    };
+    const from = first === 0 ? left : lower(left, right, false);
+    if (from === undefined || from === right || rowAt(span, from) !== 0) continue;
+    const to = last === 0 ? right : lower(from, right, true);
+    if (to === undefined) continue;
+    start = Math.min(start, from);
+    end = Math.max(end, to);
+  }
+  if (start >= end) return;
+  const range = code ? { start, end: start + text.slice(start, end).replace(/[\r\n]+$/, '').length } : trimRange(text, { start, end });
+  return range.end > range.start && contains(range, current) ? range : undefined;
+}
+
 type SelectionContext = {
   root: HTMLElement; text: string; range: DirectedRange; semantic: SemanticContext;
   spans?: Span[];
+  visualLine?: (range: TextRange) => TextRange | undefined;
   apply: (range: DirectedRange) => void;
 };
 function capture(document: Document): SelectionContext | undefined {
@@ -221,7 +316,7 @@ function capture(document: Document): SelectionContext | undefined {
     backward: offsetAt(content.spans, selection.anchorNode!, selection.anchorOffset) > offsetAt(content.spans, selection.focusNode!, selection.focusOffset),
   };
   return {
-    root, text: content.text, range, semantic: content, spans: content.spans,
+    root, text: content.text, range, semantic: content, spans: content.spans, visualLine: range => renderedLine(content, range),
     apply: target => {
       const [startNode, start] = pointAt(content.spans, target.start, false);
       const [endNode, end] = pointAt(content.spans, target.end, true);
@@ -259,7 +354,7 @@ export class SelectionExpansion {
     if (!samePosition(this.last, context)) this.history = [];
     let target: DirectedRange | undefined;
     if (direction === 'expand') {
-      const next = expandOffsets(context.text, context.range, context.semantic);
+      const next = expandOffsets(context.text, context.range, { ...context.semantic, line: context.visualLine?.(context.range) });
       if (next) { this.history.push(context.range); target = { ...next, backward: context.range.backward }; }
     } else target = this.history.pop();
     if (target) context.apply(target);

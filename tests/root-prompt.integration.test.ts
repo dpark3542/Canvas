@@ -38,6 +38,9 @@ test('sends the exact bundled root prompt silently before the first real prompt,
   assert.match(guide, /notify_agent_on_exit\(\{ session_id \}\)/);
   assert.match(guide, /If the current turn or active goal needs the result to proceed/);
   assert.match(guide, /MP4 and WebM/);
+  assert.match(guide, /!\[Build time comparison\]\(\.\/build-times\.png\)/);
+  assert.match(guide, /Never paste base64 or a `data:` URL/);
+  assert.match(guide, /verify the file exists/);
   assert.match(guide, /jsxgraph.*when they should manipulate the math/);
   assert(!JSON.stringify(app.agent.view.transcript.messages).includes('Session guidance.'));
   await send(first, 'Again.');

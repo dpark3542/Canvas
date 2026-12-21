@@ -198,7 +198,7 @@ test('opening or editing a chat leaves its sidebar position unchanged', async ({
     await prompt.hover();
     await prompt.getByRole('button', { name: 'Rewrite message' }).click();
     const rewrite = page.getByRole('dialog', { name: 'Edit your message' });
-    await rewrite.getByRole('textbox', { name: 'Replacement text' }).fill('Edited without moving');
+    await rewrite.getByRole('textbox', { name: 'Message', exact: true }).fill('Edited without moving');
     await rewrite.getByRole('button', { name: 'Save and send' }).click();
     await expect(page.getByText('Fixture reply: Edited without moving', { exact: true })).toBeVisible();
     await expect.poll(order).toEqual([newer, old]);

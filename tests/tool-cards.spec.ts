@@ -95,6 +95,14 @@ test('shell, search, and MCP share one tool detail layout without losing payload
       await expect(card.getByText('Result details', { exact: true })).toHaveCount(0);
       await expect(card.getByText('Success', { exact: true })).toHaveCount(0);
       await expect(overlay.locator(':scope > summary > .tool-symbol')).toHaveCount(1);
+      await expect(overlay.getByRole('button', { name: 'Formatted' })).toHaveAttribute('aria-pressed', 'true');
+      if (name === 'Lookup') {
+        await expect(card.getByRole('button', { name: 'Copy arguments' })).toBeVisible();
+        await expect(card.getByRole('button', { name: 'Copy output' })).toBeVisible();
+        await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+        const rawResult = await card.getByRole('region', { name: 'Tool output' }).textContent();
+        expect(JSON.parse(rawResult!)).toEqual({ content: [{ type: 'text', text: 'MCP result' }] });
+      }
       await overlay.getByRole('button', { name: 'Close expanded view' }).click();
       await expect(overlay).toHaveCount(0);
     }
@@ -121,5 +129,85 @@ test('native file edits show a unified diff per file without duplicating the raw
     await expect(diff.locator('pre').first()).toHaveCSS('overflow-y', 'visible');
     await expect(overlay.getByText('Arguments', { exact: true })).toHaveCount(0);
     await expect(overlay.getByText('Result details', { exact: true })).toHaveCount(0);
+    await expect(diff.getByRole('button', { name: 'Copy diff for src/diagram.ts' })).toBeVisible();
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(diff).toHaveCount(0);
+    await expect(overlay.locator('.tool-arguments')).toContainText('src/diagram.ts');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('compound shell input has one focus target and timer, and Raw copies native input and output', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'tool-group'), dev: true, codex: fixture.codex });
+  try {
+    await page.addInitScript(() => {
+      Object.defineProperty(navigator, 'clipboard', { value: {
+        writeText(text: string) { document.body.dataset.copiedToolText = text; return Promise.resolve(); },
+      } });
+    });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('grouped-shell-card');
+    await prompt.press('Enter');
+    await expect(page.getByText('Fixture shell group complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const group = page.locator('.codex-tool-row > summary').filter({ has: page.locator('.tool-group-stack') });
+    const steps = group.locator('.tool-group-row');
+    await expect(group).toHaveCount(1);
+    await expect(steps.locator('.tool-hint')).toHaveText(['Searched for TODO', 'Read README.md', 'Read package.json']);
+    await expect(group.locator('[data-tool-duration]:visible')).toHaveCount(1);
+    await expect(group).toHaveCSS('border-top-width', '0px');
+    await expect(group).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    const regular = page.locator('.codex-tool-row > summary').filter({ hasText: 'config.ts' });
+    const geometry = async () => {
+      const bounds = await steps.evaluateAll(nodes => nodes.map(node => {
+        const { x, y, height } = node.getBoundingClientRect();
+        return { x, y, height };
+      }));
+      const single = await regular.boundingBox();
+      return !!single && bounds.every((rect, index) => {
+        const nextY = bounds[index + 1]?.y ?? single.y;
+        return Math.abs(rect.x - single.x) < 1 && Math.abs(rect.height - single.height) < 1 &&
+          Math.abs(nextY - rect.y - rect.height - 6) < 1;
+      });
+    };
+    await expect.poll(geometry).toBe(true);
+    await expect(steps.nth(1)).toHaveCSS('border-top-width', '0px');
+    await expect(group.getByRole('button', { name: 'Raw' })).toBeHidden();
+    await steps.nth(1).click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    const formatted = overlay.getByRole('button', { name: 'Formatted' });
+    const raw = overlay.getByRole('button', { name: 'Raw', exact: true });
+    await expect(formatted).toHaveAttribute('aria-pressed', 'true');
+    await expect(overlay.locator('.tool-command-step')).toHaveCount(3);
+    await expect(overlay.getByText('Combined output', { exact: true })).toBeVisible();
+    await overlay.getByRole('button', { name: 'Copy command 2' }).click();
+    await expect(page.locator('body')).toHaveAttribute('data-copied-tool-text', 'tail -n 2 README.md');
+    const output = 'src/app.ts:4:// TODO\nsetup\nrun\n{\n  "name": "fixture"\n}\n';
+    await expect(overlay.getByRole('region', { name: 'Command output' })).toHaveJSProperty('textContent', output);
+    await raw.click();
+    await expect(raw).toHaveAttribute('aria-pressed', 'true');
+    await expect(overlay.locator('.tool-command-step')).toHaveCount(0);
+    const command = "/bin/zsh -lc \"rg -n TODO src | head -n 2 &&\ntail -n 2 README.md &&\nsed -n '1,3p' package.json\"";
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', command);
+    await overlay.getByRole('button', { name: 'Copy command', exact: true }).click();
+    await expect(page.locator('body')).toHaveAttribute('data-copied-tool-text', command);
+    await overlay.getByRole('button', { name: 'Copy command output' }).click();
+    await expect(page.locator('body')).toHaveAttribute('data-copied-tool-text', output);
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
+    for (const i of [0, 2]) {
+      await steps.nth(i).click();
+      await expect(formatted).toHaveAttribute('aria-pressed', 'true');
+      await expect(overlay.locator('.tool-command-step')).toHaveCount(3);
+      await overlay.getByRole('button', { name: 'Close expanded view' }).click();
+      await expect(overlay).toHaveCount(0);
+      await expect.poll(geometry).toBe(true);
+    }
+    await regular.click();
+    await expect(overlay.locator('[data-numbered-lines]')).toBeVisible();
+    await raw.click();
+    await expect(overlay.locator('[data-numbered-lines]')).toHaveCount(0);
+    await expect(overlay.getByRole('region', { name: 'Command output' })).toHaveJSProperty('textContent', '     1\texport const count = 40;\n');
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });

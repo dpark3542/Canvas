@@ -84,3 +84,15 @@ Browser tests use an in-process Codex app-server test double and do not spend pr
 On a local `main` checkout with an `origin` remote, run `npm run dev` and open the printed URL. Auto-update is on by default. Turn it on or off from the gear menu without restarting Canvas. While on, Canvas checks `origin/main` before opening the app and every three minutes after that. If Git is unreachable at startup, Canvas opens the local version. It installs dependencies and builds a candidate in a separate worktree, then waits for active and queued work to finish. Saved prompt text and annotations stay in the browser and do not block an update. Pending images, unfinished annotation or note edits, and drafts the browser could not save still block it. The **Updating Canvas** screen blocks input during the restart. The browser reloads once Canvas is ready, keeping the same URL and reopening the chat. The update launcher also switches to the new version without changing the URL or signing out open tabs. A launcher started before launcher handoff was added needs one normal restart to pick it up.
 
 Local changes and divergent history are never overwritten. If preparing an update fails, Canvas retries it on a later check without stopping the current app. If a candidate cannot launch, Canvas restarts the prior version. Auto-update runs newly fetched project code and dependency scripts. Turn it off for any origin you do not trust. On other branches or outside a Git checkout, the dev launcher runs without auto-updates.
+
+### Tool rendering rules
+
+Click a tool row for its formatted input and output, or switch to **Raw** to see the data retained by Canvas. A shell call with recognizable separate commands shows one row per command inside one clickable group. Its output stays together if Codex did not provide separate results.
+
+**Settings → Tool rendering** lists rules; it does not edit them. Add a new custom rule as one JSON object per file in `.canvas/tool-rendering/` (or the `tool-rendering/` subdirectory of `CANVAS_DATA_DIR`). Example: `npm.json`.
+
+```json
+{ "id": "npm", "match": "shell", "target": "npm", "icon": "💡", "headline": "Running {command}", "output": "text" }
+```
+
+Refresh the Canvas page to load new files. The bundled renderers stay in code. Previously saved rules in `ui.json` still work and take priority over new files. Add new targets rather than changing existing rules; files that conflict with a bundled renderer, saved rule, or another file are skipped.

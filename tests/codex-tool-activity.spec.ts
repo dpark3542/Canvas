@@ -229,8 +229,8 @@ test('literal file reads share the read icon in live and completed activity with
     await submit(page, 'no-tool-held');
     await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
     const preview = page.locator('.live-work-preview');
-    const commands = ['cat src/main.ts', "sed -n '5,20p' src/other.ts", "nl -ba src/example.py | sed -n '1,80p'"];
-    for (const [command, file] of commands.map((command, index) => [command, ['main.ts', 'other.ts', 'example.py'][index]])) {
+    const commands = ['cat src/main.ts', "sed -n '5,20p' src/other.ts", "nl -ba src/example.py | sed -n '1,80p'", 'cat src/one.ts; cat src/two.py'];
+    for (const [command, file] of commands.map((command, index) => [command, ['main.ts', 'other.ts', 'example.py', '2 files'][index]])) {
       fixture.codex.addProgressCommand(command);
       await expect(preview).toContainText(new RegExp('Read\\s*' + file.replace('.', '\\.' )));
       await expect(preview.locator('[data-tool-icon="file"]')).toHaveCount(1);
@@ -241,10 +241,14 @@ test('literal file reads share the read icon in live and completed activity with
     fixture.releaseTools();
     await page.getByTitle('Show activity').click();
     const rows = page.locator('.work-log-details .tool-block > summary');
-    await expect(rows.locator('[data-tool-icon="file"]')).toHaveCount(3);
-    await rows.filter({ hasText: 'example.py' }).click();
+    await expect(rows.locator('[data-tool-icon="file"]')).toHaveCount(5);
+    const group = rows.filter({ has: page.locator('.tool-group-stack') });
+    await expect(group.locator('.tool-group-row > .tool-hint')).toHaveText(['Read one.ts', 'Read two.py']);
+    await group.click();
     const dialog = page.getByRole('dialog', { name: 'Expanded tool call' });
-    await expect(dialog.locator('.tool-arguments')).toHaveText(commands[2]);
+    await expect(dialog.locator('.tool-arguments')).toHaveText(['cat src/one.ts', 'cat src/two.py']);
+    await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(dialog.locator('.tool-arguments')).toHaveText(commands[3]);
     await expect(dialog.getByRole('region', { name: 'Command output' })).toContainText('Checked.');
   });
 });

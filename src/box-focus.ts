@@ -136,6 +136,8 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         trigger.setAttribute('aria-haspopup', 'dialog');
         trigger.setAttribute('aria-expanded', 'false');
         function open(event: MouseEvent) {
+          // Let React handle interactive controls inside an already open header.
+          if (summary && event.target instanceof Element && event.target.closest('button')) return;
           event.preventDefault();
           event.stopPropagation();
           if (!box.matches(':popover-open')) expand(box, trigger, label);

@@ -23,9 +23,79 @@ const outputPath = (path: string) => literalPath(path) && !/^(?:\/dev\/|\/proc\/
 /** Conservative display-only recognition of literal file reads. A command
  * with unknown options, substitutions, edits, or unrelated stages remains
  * a shell call. Never interpret a shell expression as an executable action. */
-export function shellFileRead(command: string): { executable: string; paths: string[] } | undefined {
-  const body = shellCommandLabel(command);
-  if (!body || body.length > limit || /[\r\n]/.test(body)) return;
+export function shellFileRead(command: string): { executable?: string; paths: string[]; compound?: true } | undefined {
+  const stages = shellSequence(shellCommandLabel(command));
+  if (!stages?.length) return;
+  const reads = stages.map(singleShellFileRead);
+  const first = reads[0];
+  if (!first || reads.some(read => !read)) return;
+  if (reads.length === 1) return first;
+  return {
+    compound: true,
+    executable: reads.every(read => read?.executable === first.executable) ? first.executable : undefined,
+    paths: [...new Set(reads.flatMap(read => read?.paths ?? []))],
+  };
+}
+
+// A display-only scanner. For grouped rows, decline shell syntax whose
+// apparent line boundaries can differ from the actual invocation boundaries.
+function shellSequence(body: string, strict = false) {
+  if (!body || body.length > limit) return;
+  const stages: string[] = [];
+  let quote = '', start = 0;
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i];
+    if (ch === '\\' && /[\r\n"';&|]/.test(body[i + 1] ?? '')) return;
+    if (strict && quote !== "'" && (ch === '`' || ch === '$')) return;
+    if (quote) { if (ch === quote) quote = ''; continue; }
+    if (strict && /[#^<>(){}]/.test(ch)) return;
+    if (strict && ch === '\\' && /\s/.test(body[i + 1] ?? '')) return;
+    if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (ch === '\r' && body[i + 1] !== '\n') return;
+    const conditional = ch === '&' && body[i + 1] === '&';
+    if (!conditional && ch !== ';' && ch !== '\n' && ch !== '\r') continue;
+    const stage = body.slice(start, i).trim();
+    if (!stage || stages.length >= 64) return;
+    stages.push(stage);
+    if (conditional) i++;
+    // Newline after a chain operator or a blank line between reads is
+    // not a separate invocation. Leave any other operator for validation.
+    while (/\s/.test(body[i + 1] ?? '')) i++;
+    start = i + 1;
+    if (conditional && start === body.length) return;
+  }
+  if (quote) return;
+  if (start < body.length) stages.push(body.slice(start).trim());
+  return stages;
+}
+
+export type ShellDisplayStep = { command: string; headlineCommand: string };
+export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefined {
+  const stages = shellSequence(shellCommandLabel(command), true);
+  if (!stages || stages.length < 2) return;
+  const steps: ShellDisplayStep[] = [];
+  for (const stage of stages) {
+    if (singleShellFileRead(stage)) {
+      steps.push({ command: stage, headlineCommand: stage });
+      continue;
+    }
+    const args = simpleShellArgs(stage);
+    if (args && /^[\w.\/\\:-]+$/.test(args[0]) && !/^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|time|coproc|end|foreach|switch|begin|try|catch|finally)$/i.test(args[0])) {
+      steps.push({ command: stage, headlineCommand: stage });
+      continue;
+    }
+    // A known stdout filter is part of the preceding search, not another row.
+    // Validate candidates with the quote-aware argument parser on both sides.
+    const pipe = stage.lastIndexOf('|');
+    if (pipe < 0 || !/^(?:head|tail)\s+(?:-n\s+|--lines[= ]|-)\d+$/.test(stage.slice(pipe + 1).trim())) return;
+    const filtered = stage.slice(0, pipe).trim();
+    if (shellInspection(filtered)?.kind !== 'search') return;
+    steps.push({ command: stage, headlineCommand: filtered });
+  }
+  return steps;
+}
+
+function singleShellFileRead(body: string): { executable: string; paths: string[] } | undefined {
   const segments: string[] = [];
   let quote = '', start = 0;
   for (let i = 0; i < body.length; i++) {
@@ -252,14 +322,15 @@ const gitRules = {
 
 export function selectToolRenderingRule(rules: readonly ToolRenderingRule[], name: string, command: string, server?: string, shell = false): ToolRenderingRule | undefined {
   const args = shell && !server ? simpleShellArgs(command) : undefined;
-  const app = args ? executable(args[0]) : shell && !server ? (shellFileRead(command) ?? shellFileEdit(command))?.executable : undefined;
+  const read = shell && !server && !args ? shellFileRead(command) : undefined;
+  const app = args ? executable(args[0]) : read ? read.executable : shell && !server ? shellFileEdit(command)?.executable : undefined;
   const matches = (rule: ToolRenderingRule) => {
     if (rule.match === 'mcp') return !!server && rule.target === `${server}/${name.startsWith(server + '.') ? name.slice(server.length + 1) : name}`;
     if (rule.match === 'shell') return !!app && executable(rule.target) === app;
     return !server && rule.target === name;
   };
   const git = gitInspection(args);
-  return rules.find(matches) ?? (git ? gitRules[git] : BUILT_IN_TOOL_RENDERING_RULES.find(matches));
+  return rules.find(matches) ?? (git ? gitRules[git] : read?.compound ? undefined : BUILT_IN_TOOL_RENDERING_RULES.find(matches));
 }
 
 const suffixes: Record<string, ToolRenderingLanguage> = {

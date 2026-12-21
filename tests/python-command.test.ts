@@ -6,6 +6,8 @@ test('extracts literal Python from launcher wrappers, inline flags, and script i
   const script = 'def f(x):\n    return x + 1\n\nprint(f(4))';
   assert.equal(inlinePython("python3 - <<'PY'\n" + script + "\nPY"), script);
   assert.equal(inlinePython("python <<\"PY\"\n" + script + "\nPY"), script);
+  assert.equal(inlinePython("/bin/bash -lc 'python3 - <<PYTHON_EOF\n" + script + "\nPYTHON_EOF'"), script);
+  assert.equal(inlinePython("python3 - <<-'PY'\n\t" + script.replaceAll('\n', '\n\t') + "\n\tPY"), script);
   assert.equal(inlinePython("@'\r\n" + script.replaceAll('\n', '\r\n') + "\r\n'@ | py -3 -"), script);
   assert.equal(inlinePython("python.exe -c @'\n" + script + "\n'@"), script);
   assert.equal(inlinePython(`/bin/zsh -lc 'python -c "print(2 + 3)"'`), 'print(2 + 3)');
@@ -16,7 +18,7 @@ test('leaves file invocations, shell expansion, and mixed commands unchanged', (
   for (const command of [
     'python demo.py', 'python -m pytest', 'python -c "$SCRIPT"', 'python -c "print(`date`)"',
     "python -c 'print(2)' && echo done", "python -c 'print(2)' extra",
-    "python - <<PY\nprint('$HOME')\nPY", "python - <<'PY'\nprint(2)\nPY\necho done",
+    "python - <<PY\nprint('$HOME')\nPY", "python3 - <<PY\nprint('`date`')\nPY", "python - <<'PY'\nprint(2)\nPY\necho done",
     "python - <<'PY'\nprint(2)\nPY\necho done\nPY", "cat <<'PY'\nprint(2)\nPY",
   ]) assert.equal(inlinePython(command), undefined, command);
 });

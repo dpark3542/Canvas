@@ -68,7 +68,7 @@ test('edits replace the chat in place and retain the selected model and thinking
     await sent.hover();
     await sent.getByRole('button', { name: 'Rewrite message' }).click();
     const dialog = page.getByRole('dialog', { name: 'Edit your message' });
-    await dialog.getByRole('textbox', { name: 'Replacement text' }).fill(to);
+    await dialog.getByRole('textbox', { name: 'Message', exact: true }).fill(to);
     await dialog.getByRole('button', { name: 'Save and send' }).click();
     return dialog;
   }

@@ -17,11 +17,12 @@ test('assistant embeds images outside the chat cwd using absolute and relative p
     await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill([
       `![Absolute image](${markdownPath(outside)})`,
       `![Relative image](${markdownPath(relative(fixture.cwd, outside))})`,
+      `![Image with spaces](<${outside.replaceAll('\\', '/')}>)`,
     ].join('\n\n'));
     await page.getByRole('button', { name: 'Send prompt' }).click();
     const assistant = page.getByRole('article', { name: 'Codex message' }).last();
     const verify = async () => {
-      for (const name of ['Absolute image', 'Relative image']) {
+      for (const name of ['Absolute image', 'Relative image', 'Image with spaces']) {
         const image = assistant.getByRole('img', { name });
         await expect(image).toBeVisible();
         await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
@@ -31,6 +32,48 @@ test('assistant embeds images outside the chat cwd using absolute and relative p
     await verify();
     await page.reload();
     await verify();
+  } finally {
+    await page.close();
+    await app.close();
+    await fixture.close();
+  }
+});
+
+test('image embed failures explain the reason without rendering blocked sources', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'image-errors'), dev: true, codex: fixture.codex });
+  try {
+    let httpRequested = false;
+    await page.route('http://example.test/insecure.png', route => {
+      httpRequested = true;
+      return route.abort();
+    });
+    await page.route('https://example.test/not-an-image', route => route.fulfill({
+      contentType: 'text/html', body: '<html><title>Not an image</title></html>',
+    }));
+    await page.goto(`${app.url}/#${app.token}`);
+    await newUnsortedChat(page);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    const data = 'data:image/png;base64,' + testPng.toString('base64');
+    await prompt.fill([
+      `![Image blocked](${data})`,
+      '![Insecure image](http://example.test/insecure.png)',
+      '![Unsupported file](./diagram.svg)',
+      '![Missing file](./missing.png)',
+      '![Not a direct link](https://example.test/not-an-image)',
+    ].join('\n\n'));
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const assistant = page.getByRole('article', { name: 'Codex message' }).last();
+    for (const reason of [
+      'Data URLs, including base64 images, aren’t supported.',
+      'HTTP images aren’t supported.',
+      'Image source isn’t supported.',
+      'Image file could not be loaded.',
+      'HTTPS image could not be loaded.',
+    ]) await expect(assistant.getByText(reason, { exact: false })).toBeVisible();
+    await expect(assistant.locator('img[src^="data:"], img[src^="http:"], img[src*="diagram.svg"]')).toHaveCount(0);
+    expect(await assistant.innerHTML()).not.toContain(data);
+    expect(httpRequested).toBe(false);
   } finally {
     await page.close();
     await app.close();

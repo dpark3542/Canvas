@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { validateToolRenderingRules } from '../tool-rendering.ts';
 import { toolPresentation } from '../src/activity.ts';
-import { numberedLines, searchGroups, simpleShellArgs, splitMatchedTokens } from '../src/tool-renderers.ts';
+import { numberedLines, searchGroups, shellDisplaySteps, simpleShellArgs, splitMatchedTokens } from '../src/tool-renderers.ts';
 
 test('validates old metadata and only accepts exact matches, safe icons and template fields', () => {
   assert.deepEqual(validateToolRenderingRules(undefined), []);
@@ -70,4 +70,21 @@ test('interleaves source colors and exact match ranges without splitting a hit',
   assert.deepEqual(hits[0].pieces.map(part => part.color), ['keyword', undefined]);
   assert.equal(hits[1].pieces[0].color, 'string');
   assert.deepEqual(splitMatchedTokens('α🙂', undefined, [[1, 3]]).map(g => join(g.pieces)), ['α', '🙂']);
+});
+
+test('display-only command groups keep pipelines and quotes together', () => {
+  const commands = ['rg -n "a|b; c" src | head -n 2', 'tail -n 2 "my file.md"', "sed -n '1,3p' package.json"];
+  for (const separator of [' &&\n', '\n', '\r\n', '; ']) {
+    const steps = shellDisplaySteps(commands.join(separator));
+    assert.deepEqual(steps?.map(step => step.command), commands);
+    assert.equal(steps?.[0].headlineCommand, 'rg -n "a|b; c" src');
+  }
+  assert.deepEqual(shellDisplaySteps('cat a; cat b')?.map(step => step.command), ['cat a', 'cat b']);
+  assert.deepEqual(shellDisplaySteps('Get-Content "C:\\Users\\One.txt"; Get-Content "C:\\Users\\Two.txt"')?.map(step => step.headlineCommand),
+    ['Get-Content "C:\\Users\\One.txt"', 'Get-Content "C:\\Users\\Two.txt"']);
+  for (const input of [
+    'cat a', 'rg foo | head -n 2', 'echo "a; b"', 'cat a || cat b; cat c', 'cat a | unknown; cat b',
+    'cat a &&', 'cat a; cat <<EOF\ncat b; cat c\nEOF', 'cat a # no; cat b',
+    'echo "$(cat a; cat b)"; cat c', 'if cat a; then cat b; fi', 'cat a \\\ncat b; cat c',
+  ]) assert.equal(shellDisplaySteps(input), undefined, input);
 });

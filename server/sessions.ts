@@ -6,6 +6,7 @@ import { dirname, isAbsolute, resolve } from 'node:path';
 import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem } from '../shared.ts';
 import { folderPromptLimit, UNSORTED, unsortedFolder } from '../folders.ts';
 import { validateToolRenderingRules } from '../tool-rendering.ts';
+import { readToolRenderingFiles } from './tool-rendering-files.ts';
 import { validateMcpIconOverrides } from './mcp-icons.ts';
 import { boundedCodexRequest, type CodexRpc } from './codex.ts';
 
@@ -169,6 +170,7 @@ export class MetadataStore {
   private value: Metadata = {
     version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionContexts: {}, sessionBookmarks: {},
   };
+  private fileToolRenderingRules: NonNullable<Metadata['toolRenderingRules']> = [];
   private writes: Promise<unknown> = Promise.resolve();
   path: string;
 
@@ -191,12 +193,18 @@ export class MetadataStore {
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
     }
+    await this.reloadToolRenderingFiles();
   }
-  get(): Metadata { return structuredClone(this.value); }
+  async reloadToolRenderingFiles() {
+    this.fileToolRenderingRules = await readToolRenderingFiles(resolve(dirname(this.path), 'tool-rendering'), this.value.toolRenderingRules ?? []);
+  }
+  get(): Metadata {
+    return structuredClone({ ...this.value, toolRenderingRules: [...(this.value.toolRenderingRules ?? []), ...this.fileToolRenderingRules] });
+  }
   async flush() { await this.writes; }
   update(change: (value: Metadata) => Metadata): Promise<Metadata> {
     const operation = this.writes.then(async () => {
-      const changed = change(this.get());
+      const changed = change(structuredClone(this.value));
       const preferences = validatePreferences(changed);
       const next = { ...changed, ...preferences,
         sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),

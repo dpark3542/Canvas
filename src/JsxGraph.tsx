@@ -1,3 +1,4 @@
+import { CopyButton } from './CopyButton.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type JXG from 'jsxgraph';
 import type { CustomRendererProps } from 'streamdown';
@@ -157,6 +158,7 @@ function GraphBlock({ code }: { code: string }) {
 
 export function JsxGraph({ code, isIncomplete }: CustomRendererProps) {
   return <figure className="jsxgraph-diagram">
+    <CopyButton text={code} label="Copy JSXGraph source" className="block-copy" disabled={isIncomplete} />
     {isIncomplete ? <pre><code>{code}</code></pre> : <GraphBlock key={code} code={code} />}
   </figure>;
 }

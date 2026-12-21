@@ -294,6 +294,26 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"]), :is(.embedded-image-block, .embedded-video-block) { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); color: var(--text); }
 .block-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
 .block-bookmark:hover { background: var(--surface); color: var(--text); }
+/* Keep copy separate from message actions and give it its own slot beside
+   expand/bookmark. Streamdown still supplies the original code to copy. */
+.markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram, [data-streamdown="table-wrapper"]) {
+  --block-copy-end: 7px;
+}
+.markdown [data-focus-box] { --block-copy-end: 37px; }
+.markdown :has(> .block-bookmark) { --block-copy-end: 37px; }
+.markdown [data-focus-box]:has(> .block-bookmark) { --block-copy-end: 67px; }
+.markdown [data-box-expanded][data-focus-box] { --block-copy-end: 53px; }
+.markdown :is([data-streamdown="code-block-actions"], [data-streamdown="mermaid-block-actions"]) { display: contents; }
+.markdown :is(.block-copy, [data-streamdown="code-block-copy-button"]) {
+  position: absolute; z-index: 2; top: 7px; inset-inline-end: var(--block-copy-end, 7px);
+  display: grid; place-items: center; width: 25px; height: 25px; padding: 0; line-height: 1;
+  border: 1px solid var(--border); border-radius: 6px; color: var(--muted); background: var(--surface);
+  box-shadow: 0 1px 4px #0001; cursor: pointer;
+}
+.markdown :is(.block-copy, [data-streamdown="code-block-copy-button"]):hover { color: var(--text); background: var(--hover); }
+.markdown :is(.block-copy, [data-streamdown="code-block-copy-button"]):disabled { opacity: .45; cursor: default; }
+.markdown [data-box-expanded] :is(.block-copy, [data-streamdown="code-block-copy-button"]) { top: 14px; }
+.markdown :is(.tikz-diagram, .jsxgraph-diagram):has(> .block-copy):not([data-box-expanded]) { padding-top: 39px; }
 .markdown :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > div:first-of-type),
 .tool-block[data-box-expanded] .tool-card-section > .tool-section-label { min-height: 39px; display: flex; align-items: center; padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }
 .markdown [data-streamdown="code-block-body"],
@@ -303,7 +323,7 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown [data-streamdown="code-block-body"] span[style] { color: var(--sdm-c, inherit); }
 .markdown [data-streamdown="code-block-body"] code { display: block; font-size: inherit; }
 .markdown [data-streamdown="code-block-body"] code > span { display: block; }
-.markdown [data-streamdown="mermaid-block"] > div:nth-of-type(2) { padding: 12px; }
+.markdown [data-streamdown="mermaid-block"] > div:has(> [data-streamdown="mermaid"]) { padding: 12px; }
 .markdown [data-streamdown="mermaid"] { width: 100%; max-height: min(65vh, 560px); }
 .markdown [data-streamdown="mermaid"] > div { position: relative; display: flex; min-height: 100px; padding-bottom: 34px; box-sizing: content-box; overflow: hidden; }
 .markdown [data-streamdown="mermaid"] [role="application"] { display: flex; flex: 1; min-width: 0; align-items: center; justify-content: center; }
@@ -312,7 +332,7 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown [data-streamdown="mermaid"] > div > div:has(> button) { position: absolute; z-index: 1; right: 1px; bottom: 1px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
 .markdown [data-streamdown="mermaid"] button { display: grid; place-items: center; width: 25px; height: 25px; padding: 0; color: var(--text); }
 .markdown [data-streamdown="table-wrapper"] > div { overflow: auto; }
-.markdown [data-streamdown="table-wrapper"][data-bookmark-id]:not([data-box-expanded]) { padding-top: 39px; }
+.markdown [data-streamdown="table-wrapper"]:has(> .block-copy):not([data-box-expanded]) { padding-top: 39px; }
 .markdown [data-streamdown="table-wrapper"]:is([data-bookmark-id], [data-focus-box]):not([data-box-expanded]) > div { border-top: 1px solid var(--border); }
 .markdown table { width: 100%; border-collapse: collapse; text-align: left; font-size: 16px; }
 .markdown :is(th, td) { border-bottom: 1px solid var(--border); padding: 8px 12px; }
@@ -388,7 +408,6 @@ dialog p { font-size: 13px; line-height: 1.65; }
 dialog label { display: block; font-size: 13px; color: var(--muted); }
 dialog :is(input, select, textarea) { display: block; width: 100%; padding: 10px 11px; margin-top: 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--text); font-size: 14px; }
 dialog textarea { resize: vertical; line-height: 1.6; }
-.dialog-help { color: var(--muted); font-size: 12px; }
 .dialog-error { color: var(--error); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 24px; font-size: 13px; }
 .dialog-actions button { padding: 9px 15px; }
@@ -508,7 +527,8 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 .markdown .embedded-image-block[data-bookmark-id] { min-width: 34px; min-height: 34px; }
 .markdown .embedded-image-block[data-bookmark-id] > .image-unavailable { padding-right: 38px; }
 .markdown .embedded-image { display: block; max-width: 100%; max-height: 65vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; }
-.markdown .image-unavailable { color: var(--muted); }
+.markdown .image-unavailable { color: var(--muted); display: inline-block; }
+.markdown .image-embed-error { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--code); }
 
 .private-notes-list { display: grid; gap: 6px; margin: 0 0 8px; padding: 0; list-style: none; }
 .private-notes-list > li { position: relative; min-width: 0; padding: 8px 55px 8px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }

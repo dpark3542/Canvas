@@ -469,6 +469,16 @@ export class FakeCodex implements CodexRpc {
       this.answer(thread, turn, 'Fixture Git views ready.');
       return;
     }
+    if (prompt === 'grouped-shell-card') {
+      this.fixtureTool(thread, turn, {
+        type: 'commandExecution', command: "/bin/zsh -lc \"rg -n TODO src | head -n 2 &&\ntail -n 2 README.md &&\nsed -n '1,3p' package.json\"",
+        commandActions: [], aggregatedOutput: 'src/app.ts:4:// TODO\nsetup\nrun\n{\n  "name": "fixture"\n}\n', exitCode: 0,
+      });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'nl -ba src/config.ts', commandActions: [],
+        aggregatedOutput: '     1\texport const count = 40;\n', exitCode: 0 });
+      this.answer(thread, turn, 'Fixture shell group complete.');
+      return;
+    }
     if (prompt === 'tool-card-parity') {
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'git status --short', commandActions: [], aggregatedOutput: 'Shell result', exitCode: 0 });
       this.fixtureTool(thread, turn, { type: 'webSearch', query: 'Example search', results: [{ title: 'Search result', url: 'https://example.com' }] });
@@ -477,7 +487,7 @@ export class FakeCodex implements CodexRpc {
       return;
     }
     if (prompt === 'python-tool-overlay') {
-      this.fixtureTool(thread, turn, { type: 'commandExecution', command: "python3 - <<'PY'\ndef f(x):\n    return x + 1\n\nprint(f(4))\nPY", commandActions: [], aggregatedOutput: '5', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: "python3 - <<PY\ndef f(x):\n    return x + 1\n\nprint(f(4))\nPY", commandActions: [], aggregatedOutput: '5', exitCode: 0 });
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'python demo.py', commandActions: [], aggregatedOutput: 'Fixture Python file output', exitCode: 0 });
       this.answer(thread, turn, 'The Python commands finished.\n\n```python\nprint(5)\n```');
       return;

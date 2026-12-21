@@ -83,8 +83,7 @@ export function RewriteDialog({ initial, onSubmit, onClose }: { initial: string;
   const [error, setError] = useState('');
   return <Dialog title="Edit your message" onClose={() => { if (!busy) onClose(); }}>
     <form onSubmit={event => { event.preventDefault(); setBusy(true); setError(''); void onSubmit(text).then(onClose, e => setError(e.message)).finally(() => setBusy(false)); }}>
-      <label>Replacement text<textarea data-dialog-autofocus rows={10} required value={text} disabled={busy} onChange={event => setText(event.target.value)} /></label>
-      <p className="dialog-help">This replaces your message and the replies that follow it. Existing images stay attached. Changes to files are not undone.</p>
+      <textarea aria-label="Message" data-dialog-autofocus rows={10} required value={text} disabled={busy} onChange={event => setText(event.target.value)} />
       {error && <p className="dialog-error" role="alert">{error}</p>}
       <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={busy || !text.trim()}>{busy ? 'Sending…' : 'Save and send'}</button></div>
     </form>

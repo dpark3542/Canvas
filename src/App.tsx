@@ -24,6 +24,7 @@ import { SelectionExpansion } from './selection.ts';
 import { matches, shortcuts } from './shortcuts.ts';
 import { SessionHeaderTitle } from './SessionHeaderTitle.tsx';
 import { useUnreadNotifications } from './unreadNotifications.ts';
+import { useWorkWakeLock } from './useWorkWakeLock.ts';
 import { listenForSessionMouseButtons, SessionHistory } from './sessionHistory.ts';
 
 import { listenForDoubleShift, SearchAll } from './SearchAll.tsx';
@@ -84,6 +85,8 @@ export function App() {
   const [followSent, setFollowSent] = useState<{ sessionId: string; turn: number }>();
   const [notice, setNotice] = useState('');
   const [connected, setConnected] = useState(false);
+  // Use server-observed work, including turns in chats not currently open.
+  useWorkWakeLock(connected && (serverView.transcript.busy || serverView.runningSessions.length > 0));
   const [pending, setPending] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [attachmentReads, setAttachmentReads] = useState(0);
@@ -687,10 +690,7 @@ export function App() {
   const pendingWake = connected ? view.wakePendingSessions?.find(wake => wake.sessionId === active) : undefined;
   return <><div ref={focusRoot} className={`app ${sidebarHidden ? 'sidebar-hidden' : ''}${rightPaneOpen ? ' right-pane-open' : ''}`} style={{ '--sidebar-width': `${width}px`, '--right-pane-open-width': `${rightWidth}px` } as CSSProperties}>
     <div className="sidebar-slot" id="session-sidebar" inert={sidebarHidden} aria-hidden={sidebarHidden}>
-      {metadata && <Sidebar metadata={metadata} toolRendering={<ToolRenderingSettings rules={metadata.toolRenderingRules ?? noToolRenderingRules} save={async operation => {
-        const saved = await api<Metadata>('/api/tool-rendering', { operation });
-        setMetadata(current => current && { ...current, toolRenderingRules: saved.toolRenderingRules });
-      }} />} loadMcpServers={loadMcpServers} saveMcpIcon={async (server, src) => {
+      {metadata && <Sidebar metadata={metadata} toolRendering={<ToolRenderingSettings rules={metadata.toolRenderingRules ?? noToolRenderingRules} />} loadMcpServers={loadMcpServers} saveMcpIcon={async (server, src) => {
         const saved = await api<Metadata>('/api/mcp-icon', { server, src });
         setMetadata(current => current && { ...current, mcpIconOverrides: saved.mcpIconOverrides });
       }} homeDirectory={boot?.homeDirectory ?? ''} vscodeSSHHost={vscodeSSHHost} saveVSCodeSSHHost={saveVSCodeSSHHost} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} sessionDiscovery={sessionDiscovery} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={deleteChat} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
@@ -742,7 +742,7 @@ export function App() {
   </div>
     {searchOpen && <SearchAll sessions={allSessions} metadata={metadata} onClose={() => setSearchOpen(false)} onChoose={openSearchResult} />}
     <Updater enabled={!!boot} sessionId={sessionId} promptText={draft.text} isBlocked={() =>
-    !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.annotation-editor, .session-header-edit, .canvas-settings-dialog[open] .inline-preference-edit, .canvas-settings-dialog[open] [data-tool-rendering-dirty="true"], .sidebar-row-context:popover-open .inline-preference-edit') ||
+    !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.annotation-editor, .session-header-edit, .canvas-settings-dialog[open] .inline-preference-edit, .sidebar-row-context:popover-open .inline-preference-edit') ||
     view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' ||
     !!view.state?.pendingMessageCount || hasUnsentNoteDraft(undefined, metadata?.archivedSessions) ||
     hasUnsavedPromptDraft(draftKey, draft, drafts)

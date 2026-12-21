@@ -76,3 +76,9 @@ test('centralized shortcuts reject extra modifiers and composing input', () => {
   assert(!matches({ ...period, ctrlKey: true }, 'expand'));
   assert(!matches({ ...period, isComposing: true }, 'expand'));
 });
+
+test('a line comes before a longer sentence, with no indentation-only expansion', () => {
+  const text = '  First line of the only sentence\nfollowed by a second line.';
+  const line = { start: 0, end: text.indexOf('\n') };
+  assert.deepEqual(expansions(text, text.indexOf('only') + 1, { line }), ['only', text.slice(0, line.end), text]);
+});

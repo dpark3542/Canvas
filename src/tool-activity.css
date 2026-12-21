@@ -54,3 +54,26 @@
 .tool-search-path { margin: 4px 0; overflow-wrap: anywhere; font-weight: 600; }
 .tool-search-results > div + div { margin-top: 8px; }
 .tool-search-results mark { color: inherit; background: #feeda6; border-radius: 2px; }
+
+/* These use the transcript's normal row rhythm. Only the underlying
+   disclosure and its fullscreen target are shared. */
+.tool-block-grouped:not([data-box-expanded]) > summary { display: block; }
+.tool-group-stack { display: grid; gap: var(--activity-row-gap, 6px); min-width: 0; }
+.tool-group-row, .tool-group-title, .tool-step-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tool-group-row { min-height: var(--activity-row-height, 28px); justify-self: start; max-width: 100%; }
+.tool-block-grouped:not([data-box-expanded]) > summary:hover { color: inherit; }
+.tool-group-row:hover { color: var(--text); }
+.tool-group-title, .tool-group-duration, .tool-block > summary > .tool-output-mode { display: none; }
+.tool-block[data-box-expanded] > summary > .tool-group-stack { display: none; }
+.tool-block[data-box-expanded] > summary > :is(.tool-group-title, .tool-group-duration, .tool-output-mode) { display: flex; }
+.tool-block[data-box-expanded] > summary > .tool-output-mode,
+.codex-nested-tool > .activity-row > .tool-output-mode {
+  margin: 0 0 0 auto; padding: 2px; flex: none; background: var(--hover); border-radius: 7px;
+}
+.tool-block[data-box-expanded] > summary > .tool-output-mode + .canvas-box-close { margin-inline-start: 3px; }
+.tool-output-mode button[aria-pressed="true"] { background: var(--surface); box-shadow: 0 1px 2px #0002; }
+.tool-command-steps { display: grid; gap: 8px; min-width: 0; padding: 14px; }
+.tool-command-step { min-width: 0; border: 1px solid var(--border); border-radius: 7px; }
+.tool-step-title { padding: 7px 12px; border-bottom: 1px solid var(--border); }
+.tool-file-path:has(.tool-copy) { display: flex; justify-content: space-between; gap: 6px; }
+.tool-group-duration { flex: none; }

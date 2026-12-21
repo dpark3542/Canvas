@@ -1,4 +1,3 @@
-import { validateToolRenderingRules } from '../tool-rendering.ts';
 import { eligibleContext } from '../contexts.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
@@ -229,6 +228,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         res.setHeader('Cache-Control', 'no-store');
         if (path === '/api/bootstrap' && req.method === 'GET') {
           sessions.discoverInBackground();
+          await metadata.reloadToolRenderingFiles();
           return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd, homeDirectory: sessions.homeDirectory,
             ...(supervisor && supervisor.updates !== false ? { autoUpdateAvailable: true } : {}),
           });
@@ -481,25 +481,6 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
               const overrides = icon === null ? { ...current.mcpIconOverrides } : { ...current.mcpIconOverrides, [server]: icon };
               if (icon === null) delete overrides[server];
               return { ...current, mcpIconOverrides: overrides };
-            });
-            publish('metadata', next);
-            return json(res, 200, next);
-          }
-          case '/api/tool-rendering': {
-            const operation = input.operation;
-            if (!operation || typeof operation !== 'object' || Array.isArray(operation)) throw new Error('Invalid tool rendering operation.');
-            const op = operation as Record<string, unknown>;
-            const next = await metadata.update(current => {
-              const rules = current.toolRenderingRules ?? [];
-              if (op.type === 'save') {
-                const rule = validateToolRenderingRules([op.rule])[0];
-                return { ...current, toolRenderingRules: validateToolRenderingRules([...rules.filter(item => item.id !== rule.id), rule]) };
-              }
-              if (op.type === 'remove') {
-                const id = text(op.id, 'rule ID');
-                return { ...current, toolRenderingRules: rules.filter(rule => rule.id !== id) };
-              }
-              throw new Error('Invalid tool rendering operation.');
             });
             publish('metadata', next);
             return json(res, 200, next);

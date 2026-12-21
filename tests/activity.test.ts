@@ -144,6 +144,11 @@ test('simple shell file reads look like the native read tool and retain their co
     ["cat src/main.py | head -n 15", 'main.py'],
     ["Get-Content -LiteralPath 'C:/project/demo.ps1' -TotalCount 10", 'demo.ps1'],
     ['cat a.txt b.txt', '2 files'],
+    ["/bin/zsh -lc 'cat a.txt && cat b.txt'", '2 files'],
+    ['cat a.txt;\n\ncat b.txt', '2 files'],
+    ['cat a.txt; cat a.txt', 'a.txt'],
+    ["nl -ba a.ts | head -n 10\ncat 'two words.py'", '2 files'],
+    [`powershell -NoProfile -Command "Get-Content -LiteralPath 'C:/one file.txt'; cat 'C:/two file.txt'"`, '2 files'],
     ["/bin/zsh -lc 'nl -ba main.cpp'", 'main.cpp'],
   ]) {
     for (const [state, label] of [['running', 'Reading'], ['complete', 'Read'], ['error', 'Read failed'], ['incomplete', 'Read not completed']] as const) {
@@ -158,6 +163,9 @@ test('simple shell file reads look like the native read tool and retain their co
   for (const command of [
     "sed -i 's/a/b/' file", "sed 's/a/b/' file", "sed -n '1w out.txt' file",
     'cat file > other', 'cat file | tee other', 'cat file && echo done',
+    'cat file || cat other', 'cat file &&', 'cat file; ; cat other',
+    'cat file\n# comment\ncat other', 'cat file; cat "$FILE"',
+    String.raw`cat file\; cat other`, "cat 'a;cat b'",
     'cat "$FILE"', 'cat *.txt', 'cat', 'nl -ba', 'tail -f file',
     "nl -ba file | sed -n '1p' other", "cat file; rm other",
   ]) assert.notEqual(toolPresentation('bash', { command }, 'complete').kind, 'read', command);

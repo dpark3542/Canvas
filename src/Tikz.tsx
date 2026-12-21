@@ -1,3 +1,4 @@
+import { CopyButton } from './CopyButton.tsx';
 import { useEffect, useState } from 'react';
 import type { CustomRendererProps } from 'streamdown';
 
@@ -31,6 +32,7 @@ export function Tikz({ code, isIncomplete }: CustomRendererProps) {
   }, [code, isIncomplete]);
   const ready = !isIncomplete && result?.code === code;
   return <figure className="tikz-diagram">
+    <CopyButton text={code} label="Copy TikZ source" className="block-copy" disabled={isIncomplete} />
     {ready && result.image
       ? <img src={`data:image/svg+xml;base64,${result.image}`} alt="TikZ diagram" />
       : <pre>{ready && <span role="status">Couldn’t render TikZ.{'\n'}</span>}<code>{code}</code></pre>}
