@@ -85,7 +85,10 @@ export const sidebarSizes = { min: 220, max: 480, left: 284, right: 276 } as con
 export type Preferences = {
   groups: Folder[]; sessionGroups: Record<string, string>; sessionOrder?: string[]; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean;
 };
+export type ReviewAnnotation = { itemId: string; quote: string; comment: string };
+export type SessionReview = { model?: Pick<Model, 'id' | 'provider'>; annotations: ReviewAnnotation[] };
 export type Metadata = Preferences & {
+  sessionReviews?: Record<string, SessionReview>;
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;
   sessionContexts: Record<string, ContextItem[]>; sessionBookmarks: Record<string, Bookmark[]>;
   sessionVersions?: Record<string, string[]>;

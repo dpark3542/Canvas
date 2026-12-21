@@ -119,7 +119,7 @@ export class FakeCodex implements CodexRpc {
       const id = this.id('ephemeral');
       this.ephemeralThreads.add(id);
       this.backgroundRequests.push({ method, params: copy(params) });
-      return { thread: { id } } as T;
+      return { thread: { id, environments: copy(params.environments) } } as T;
     }
     if (typeof params.threadId === 'string' && this.ephemeralThreads.has(params.threadId)) {
       this.backgroundRequests.push({ method, params: copy(params) });

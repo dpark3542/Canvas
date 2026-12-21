@@ -52,9 +52,9 @@ test('a cold existing chat paints before metadata-only resume and becomes usable
     expect(app.agent.view.state?.messageCount).toBe(40);
     expect(app.agent.snapshot().history.before).toBeTruthy();
     expect(app.agent.snapshot().transcript.queued.followUp).toEqual([{ id: 'one-queued', text: 'Native queued input' }]);
-    await expect(page.getByRole('combobox', { name: 'Model' })).toHaveCount(0);
+    await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toHaveCount(0);
     releaseModels();
-    await expect(page.getByRole('combobox', { name: 'Model' })).toContainText('Fixture');
+    await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toContainText('Fixture');
   } finally { releaseResume(); releaseModels(); await app.close(); await fixture.close(); }
 });
 

@@ -204,3 +204,15 @@ test('startup probe can skip multiple unusable results and keeps one working mod
     assert.deepEqual(turns.map(turn => turn.model), [...models, models[2]]);
   } finally { worker.close(); }
 });
+
+
+test('review sends no conversation data if Codex cannot attest to the empty environment', async () => {
+  const rpc = new Backend();
+  const worker = new CanvasBackground(rpc);
+  try {
+    await assert.rejects(worker.runReview('private review evidence', schema,
+      { id: 'standard', provider: 'openai' }, new AbortController().signal));
+    assert(!rpc.calls.some(call => call.method === 'turn/start'));
+    assert(!JSON.stringify(rpc.calls).includes('private review evidence'));
+  } finally { worker.close(); }
+});

@@ -21,7 +21,7 @@ const prompt = (page: Page) => page.getByRole('textbox', { name: 'Prompt', exact
 const conversation = (page: Page) => page.getByLabel('Conversation', { exact: true });
 async function connect(page: Page) {
   await page.goto(`${app.url}/#${app.token}`);
-  await expect(page.getByRole('combobox', { name: 'Model' })).toBeEnabled();
+  await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeEnabled();
 }
 async function attachExample(page: Page) {
   await page.locator('input[type=file]').setInputFiles({ name: 'example.png', mimeType: picture.mimeType, buffer: Buffer.from(picture.data, 'base64') });
@@ -30,12 +30,12 @@ async function attachExample(page: Page) {
 
 test('sends an attachment without requiring text, but not to a text-only model', async ({ page }) => {
   await connect(page);
-  await page.getByRole('combobox', { name: 'Model' }).selectOption({ label: 'Fixture text' });
+  await page.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'Fixture text' });
   await expect.poll(() => app.agent.view.state?.model?.id).toBe('fixture-text');
   await attachExample(page);
   await expect(page.getByText('This model does not accept images.', { exact: false })).toBeVisible();
   await expect(send(page)).toBeDisabled();
-  await page.getByRole('combobox', { name: 'Model' }).selectOption({ label: 'Fixture' });
+  await page.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'Fixture' });
   await expect(prompt(page)).toHaveValue('');
   await expect(send(page)).toBeEnabled();
   await send(page).click();

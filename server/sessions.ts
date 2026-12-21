@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem } from '../shared.ts';
+import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
 import { folderPromptLimit, UNSORTED, unsortedFolder } from '../folders.ts';
 import { validateToolRenderingRules } from '../tool-rendering.ts';
 import { readToolRenderingFiles } from './tool-rendering-files.ts';
@@ -166,6 +166,24 @@ function validateSessionIds(value: unknown, label: string): string[] {
   return [...new Set(value)];
 }
 
+function validateSessionReviews(value: unknown): Record<string, SessionReview> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).flatMap(([key, entry]) => {
+    if (!key || !entry || typeof entry !== 'object' || !Array.isArray(entry.annotations)) return [];
+    const model = entry.model;
+    const annotations = entry.annotations.filter((note: unknown) => {
+      if (!note || typeof note !== 'object') return false;
+      const item = note as Record<string, unknown>;
+      return typeof item.itemId === 'string' && item.itemId.length > 0 && item.itemId.length <= 250 &&
+        typeof item.quote === 'string' && !!item.quote.trim() && item.quote.length <= 2000 &&
+        typeof item.comment === 'string' && !!item.comment.trim() && item.comment.length <= 3000;
+    });
+    const valid = model && typeof model.id === 'string' && !!model.id && model.id.length <= 200 &&
+      typeof model.provider === 'string' && !!model.provider && model.provider.length <= 200;
+    return [[key, { ...(valid ? { model: { id: model.id, provider: model.provider } } : {}), annotations }]];
+  }));
+}
+
 export class MetadataStore {
   private value: Metadata = {
     version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionContexts: {}, sessionBookmarks: {},
@@ -184,7 +202,7 @@ export class MetadataStore {
       if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(value => !value || !Number.isSafeInteger(value.completed) || !Number.isSafeInteger(value.read) || value.read < 0 || value.completed < 0)) throw new Error('Invalid session activity.');
       const preferences = validatePreferences(stored);
       this.value = { ...preferences, version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
-        sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
+        sessionReviews: validateSessionReviews(stored.sessionReviews), sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
         namedEmptySessions: validateSessionIds(stored.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(stored.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(stored.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(stored.folderPromptSessions, 'folder prompt delivery records'),
@@ -207,7 +225,7 @@ export class MetadataStore {
       const changed = change(structuredClone(this.value));
       const preferences = validatePreferences(changed);
       const next = { ...changed, ...preferences,
-        sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
+        sessionReviews: validateSessionReviews(changed.sessionReviews), sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
         namedEmptySessions: validateSessionIds(changed.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(changed.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(changed.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(changed.folderPromptSessions, 'folder prompt delivery records'),

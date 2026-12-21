@@ -15,10 +15,10 @@ test.afterAll(async () => { await app?.close(); await fixture?.close(); });
 test('model controls and steered live prompt remain usable with Codex', async ({ page }) => {
   await page.goto(`${app.url}/#${app.token}`);
   await newUnsortedChat(page);
-  await expect(page.getByRole('combobox', { name: 'Model' })).toBeEnabled();
-  await page.getByRole('combobox', { name: 'Model' }).selectOption({ label: 'Fixture text' });
+  await expect(page.getByRole('combobox', { name: 'Model', exact: true })).toBeEnabled();
+  await page.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'Fixture text' });
   await expect.poll(() => app.agent.view.state?.model?.id).toBe('fixture-text');
-  await page.getByRole('combobox', { name: 'Model' }).selectOption({ label: 'Fixture' });
+  await page.getByRole('combobox', { name: 'Model', exact: true }).selectOption({ label: 'Fixture' });
   await expect.poll(() => app.agent.view.state?.model?.id).toBe('fixture');
   const prompt = page.getByRole('textbox', { name: 'Prompt' });
   await prompt.fill('thinking-live');

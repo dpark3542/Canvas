@@ -340,6 +340,20 @@ export function App() {
           if (drawer === 'sidebar') setMobileSidebarOpen(false); else setRightPaneOpen(false);
           return;
         }
+        // Native popovers get their own Escape first. Keyboard handling in
+        // focused editors and pickers must not also change the work log.
+        if (event.repeat || document.querySelector(':popover-open, .annotation-editor, .capability-picker') ||
+            target?.closest('select, .session-header-edit')) return;
+        const open = [...document.querySelectorAll<HTMLButtonElement>('.conversation .work-log-toggle[aria-expanded="true"]')];
+        const focusedLog = focused?.closest('.work-log');
+        const control = open.find(button => button.closest('.work-log') === focusedLog) ??
+          open.reduce<HTMLButtonElement | undefined>((latest, button) =>
+            !latest || Number(button.dataset.workOpenedAt ?? 0) >= Number(latest.dataset.workOpenedAt ?? 0) ? button : latest, undefined);
+        if (control) {
+          event.preventDefault();
+          control.click();
+          if (focusedLog?.contains(control)) control.focus({ preventScroll: true });
+        }
       } else if (matches(event, 'sidebar') && metadata) { event.preventDefault(); toggleSidebar(); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
@@ -628,6 +642,7 @@ export function App() {
   const title = previewSession ? sessionTitle(previewSession) : view.state?.sessionName || (selected ? sessionTitle(selected) : 'New chat');
   const hasMessages = visibleMessages(view.transcript.messages).length > 0;
   const sessionContexts = active ? metadata?.sessionContexts[active] ?? [] : [];
+  const sessionReview = sessionId ? metadata?.sessionReviews?.[sessionId] : undefined;
   const sessionBookmarks = active ? metadata?.sessionBookmarks[active] ?? [] : [];
   const toggleBookmark = useCallback((bookmark: Bookmark) => {
     if (!active || !metadata) return;
@@ -712,10 +727,14 @@ export function App() {
       <ToolRenderingScope rules={metadata?.toolRenderingRules ?? noToolRenderingRules}>{sessionPreview
         ? <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={sessionPreview.history.revision} transcript={sessionPreview.transcript} history={sessionPreview.history} cwd={sessionPreview.cwd}
           onLoadEarlier={async () => { throw new Error('Wait for the conversation to finish loading.'); }} onAddAnnotation={() => {}} onRewrite={() => {}} onReadingChange={() => {}} onAnnotationUnavailable={() => {}} onDequeue={() => {}} />
-        : <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} followSent={followSent?.sessionId === sessionId ? followSent?.turn : undefined} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} searchFocus={searchFocus?.path === active ? searchFocus?.key : undefined} onSearchFocusDone={finishSearchJump} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} onSaveAnnotation={(edit, comment) => transact(() => api('/api/rewrite', { sessionId, revision: view.history.revision, position: edit.position, annotation: { index: edit.index, comment } }))} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}</ToolRenderingScope>
+        : <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} reviewAnnotations={sessionReview?.annotations} followSent={followSent?.sessionId === sessionId ? followSent?.turn : undefined} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} searchFocus={searchFocus?.path === active ? searchFocus?.key : undefined} onSearchFocusDone={finishSearchJump} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} onSaveAnnotation={(edit, comment) => transact(() => api('/api/rewrite', { sessionId, revision: view.history.revision, position: edit.position, annotation: { index: edit.index, comment } }))} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}</ToolRenderingScope>
       <div className="composer-area" hidden={!!sessionPreview}>
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
-        <Composer key={draftKey} statusRows={(view.goal || pendingWake) && <>
+        <Composer key={draftKey} reviewModel={sessionReview?.model}
+          onReviewModel={sessionId ? model => perform(async () => {
+            const next = await api<Metadata>('/api/review-model', { sessionId, model });
+            setMetadata(next);
+          }) : undefined} statusRows={(view.goal || pendingWake) && <>
           {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
           {pendingWake && <BackgroundWakeCard wake={pendingWake} activeGoal={view.goal?.status === 'active'} />}
         </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />

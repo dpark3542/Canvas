@@ -35,6 +35,8 @@ npm run dev
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.
 - With the conversation pane focused, Up and Down jump to your previous and next sent messages. Text fields keep their normal arrow behavior.
 - Scroll away from the bottom to reveal the down arrow above the composer. It jumps to the latest message and resumes following live output.
+- Choose a **Review** model beside the reply model to check consequential mistakes privately. Blue annotations attach to the exact claim; their contents are never sent to the reply model. **Off** stops pending reviews and keeps existing annotations.
+- Escape closes the frontmost dialog or expanded view first, then an open Working or Worked log on the next press.
 - Editing a sent message replaces that turn and later replies in the same Canvas chat. Opening the editor leaves live work running; sending the edit stops the current response before starting the replacement. The edited message keeps its images and uses the current model and thinking level. Earlier versions are retained in Codex, not shown as extra Canvas chats.
 - Canvas preloads one recent page for up to five chats per folder. Opening an existing chat reuses that page and resumes with metadata only; older pages load as needed to fill the pane or on scroll. Older Codex versions without paged reads use full resume. It supports background runs while switching conversations, and retains folders, drafts, Context, bookmarks, unread receipts, and preferences.
 - Click selectable text or use Ctrl/⌘+. to grow a text selection; Ctrl/⌘+Shift+. shrinks it. Mouse back and forward buttons revisit chats in the current tab.

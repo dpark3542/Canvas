@@ -21,6 +21,7 @@ import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
 import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
 import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
 import { attachmentType, openCanvasAttachment } from './attachments.ts';
+import { reviewResults, reviewSchema, reviewSnapshotLimit } from './review.ts';
 
 // Codex 0.172+ does not register update_plan by default. Opt in for Canvas
 // conversations, not the user's other clients or Canvas background workers.
@@ -32,6 +33,7 @@ const progressToolConfig = { 'tools.update_plan.enabled': true, model_reasoning_
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
 // Canvas only reads fields it displays and leaves unknown fields owned by Codex.
 type Native = Record<string, unknown>;
+type ReviewJob = { run: Run; pending: Map<string, string>; generation: number; controller?: AbortController };
 type NativeThread = Native & { id: string; cwd: string };
 type NativeItem = Native & { id: string; type: string };
 type NativeEntry = { turnId: string; item: NativeItem; startedAtMs?: number | null; completedAtMs?: number | null };
@@ -223,6 +225,8 @@ export class Agent {
   private readonly exitChecks = new WeakSet<Run>();
   private readonly exitCheckAgain = new WeakSet<Run>();
   private readonly stopExitTool?: () => void;
+  private readonly reviewJobs = new Map<string, ReviewJob>();
+  private readonly reviewSettingChanges = new Map<string, object>();
   private readonly contextJobs = new Map<string, { messages: string[]; controller: AbortController }>();
   private contextSettingEpoch = 0;
   private readonly usage: CodexUsageService;
@@ -725,6 +729,7 @@ export class Agent {
   }
   private dispatch(run: Run, event: CanvasAgentEvent) {
     if (run.disposed) return;
+    if (event.type === 'agent_start' || event.type === 'message_start' && event.message.role === 'user') this.reviewInputChanged(run);
     // A run can serve many turns. Settlement only guards duplicate completion
     // for one turn boundary, so a new turn must make it eligible again.
     if (event.type === 'agent_start' || event.type === 'compaction_start' && !run.view.transcript.busy) run.settling = false;
@@ -734,6 +739,7 @@ export class Agent {
     if (active && !this.holdingTranscript) this.publish('agent', event);
     if (event.type === 'agent_start' || event.type === 'agent_settled' || event.type === 'compaction_start') this.publishRuns();
     if (event.type === 'agent_settled') {
+      this.startReview(run);
       if (active || this.background.has(run.thread.id)) void this.complete(run.key, suppressGoalNotification(run.view.goal?.status)).catch(error => this.error(error));
       this.refreshState(run, active);
       if (active) {
@@ -1062,6 +1068,7 @@ export class Agent {
     this.publish('snapshot', this.snapshot());
     this.queuePreloads();
     for (const run of this.runs.values()) this.checkExit(run);
+    for (const job of this.reviewJobs.values()) if (!job.run.view.transcript.busy) this.startReview(job.run);
   }
   private async rememberActive(folderId?: string) {
     const path = this.active?.key;
@@ -1543,9 +1550,14 @@ export class Agent {
       const model = (!run.view.transcript.busy && !run.queued.length && this.nextTurnSettings.get(run.key)?.model) || this.modelFor(run);
       if (command.images?.length && model?.input && !model.input.includes('image')) throw new Conflict('This model does not accept images. Choose an image-capable model first.');
       if (this.submitting.has(run)) throw new Conflict('A prompt is already being submitted.');
-      const result = await this.submit(run, command);
-      if (result.disposition !== 'followUp') this.recordContexts(run, splitAnnotatedPrompt(command.message).message);
-      return result;
+      if (command.streamingBehavior !== 'followUp') this.reviewInputChanged(run);
+      try {
+        const result = await this.submit(run, command);
+        if (result.disposition !== 'followUp') this.recordContexts(run, splitAnnotatedPrompt(command.message).message);
+        return result;
+      } finally {
+        if (!run.view.transcript.busy) this.startReview(run);
+      }
     }
     switch (command.type) {
       case 'goal': return this.changeGoal(run, command);
@@ -1819,6 +1831,171 @@ export class Agent {
     }
   }
 
+  async setReviewModel(sessionId: string, selected: { id: string; provider: string } | null) {
+    const run = this.active;
+    if (!run || run.disposed || run.key !== sessionId || this.changing) throw new Conflict('The conversation changed. Try again.');
+    const update = {};
+    this.reviewSettingChanges.set(sessionId, update);
+    const current = () => this.reviewSettingChanges.get(sessionId) === update && this.active === run && !this.changing && !run.disposed;
+    try {
+      const model = selected && (await this.modelSnapshot()).find(value => value.id === selected.id && value.provider === selected.provider);
+      if (selected && (!model || model.input && !model.input.includes('text'))) throw new Error('Choose an available reviewer model.');
+      if (!current()) throw new Conflict('The conversation changed. Try again.');
+      this.cancelReviews(sessionId);
+      const metadata = await this.sessions.metadata.update(value => current() ? ({
+        ...value, sessionReviews: { ...value.sessionReviews, [sessionId]: {
+          ...(model ? { model: { id: model.id, provider: model.provider } } : {}),
+          annotations: value.sessionReviews?.[sessionId]?.annotations ?? [],
+        } },
+      }) : value);
+      if (current()) {
+        // Discard any job queued from the old setting while the write settled.
+        this.cancelReviews(sessionId);
+        this.publish('metadata', metadata);
+      }
+      return metadata;
+    } finally {
+      if (this.reviewSettingChanges.get(sessionId) === update) this.reviewSettingChanges.delete(sessionId);
+    }
+  }
+
+  private cancelReviews(key: string) {
+    const job = this.reviewJobs.get(key);
+    this.reviewJobs.delete(key);
+    job?.controller?.abort();
+  }
+
+  private reviewInputChanged(run: Run) {
+    const job = this.reviewJobs.get(run.key);
+    if (!job || job.run.thread.id !== run.thread.id) return;
+    job.run = run;
+    job.generation++;
+    job.controller?.abort();
+  }
+
+  private collectReview(run: Run, turnId: string) {
+    if (this.reviewSettingChanges.has(run.key) || !this.sessions.metadata.get().sessionReviews?.[run.key]?.model) return;
+    let job = this.reviewJobs.get(run.key);
+    if (!job || job.run.thread.id !== run.thread.id) {
+      this.cancelReviews(run.key);
+      job = { run, pending: new Map(), generation: 0 };
+      this.reviewJobs.set(run.key, job);
+    }
+    job.run = run;
+    for (const segment of run.assistants.get(turnId) ?? []) {
+      for (const block of segment.message.content) {
+        if (block.type === 'text' && block.itemId && block.text.trim()) job.pending.set(block.itemId, block.text);
+      }
+    }
+  }
+
+  private async reviewHistory(threadId: string, signal: AbortSignal) {
+    const pages: NativeTurn[][] = [], cursors = new Set<string>();
+    let cursor: string | undefined, bytes = 0;
+    const inputItem = (item: NativeItem) => !['reasoning', 'plan', 'hookPrompt', 'contextCompaction', 'enteredReviewMode', 'exitedReviewMode'].includes(item.type);
+    const clean = (turns: NativeTurn[]) => turns.map(({ id, status, items }) => ({
+      id, status, items: array(items).map(nativeItem).filter((item): item is NativeItem => !!item && inputItem(item)),
+    }));
+    // Images are counted independently. They are not loaded from arbitrary
+    // paths or fetched over the network for review.
+    const textSize = (turns: NativeTurn[]) => Buffer.byteLength(JSON.stringify(clean(turns), (key, value) =>
+      key === 'url' && typeof value === 'string' && value.startsWith('data:image/') ? '[image]' : value));
+    do {
+      signal.throwIfAborted();
+      let response: { data?: unknown[]; nextCursor?: unknown };
+      try {
+        response = await boundedCodexRequest(this.codex, 'thread/turns/list', {
+          threadId, limit: 30, sortDirection: 'desc', itemsView: 'full', ...(cursor ? { cursor } : {}),
+        }, 8_000, signal);
+      } catch (error) {
+        if (cursor || signal.aborted || !(error instanceof Error) || !/method not found|unknown method|does not implement|unsupported method/i.test(error.message)) throw error;
+        const fallback = await boundedCodexRequest<{ thread?: unknown }>(this.codex, 'thread/read', { threadId, includeTurns: true }, 8_000, signal);
+        if (!Array.isArray(record(fallback.thread)?.turns)) throw new Error('No review transcript.');
+        return clean(array(record(fallback.thread)?.turns).map(nativeTurn).filter((value): value is NativeTurn => !!value));
+      }
+      if (!Array.isArray(response.data)) throw new Error('No review transcript.');
+      const turns = response.data.map(value => nativeTurn(record(value)?.turn ?? value)).filter((value): value is NativeTurn => !!value).reverse();
+      bytes += textSize(turns);
+      if (bytes > reviewSnapshotLimit) throw new Error('Review transcript too large.');
+      pages.unshift(turns);
+      cursor = text(response.nextCursor) || undefined;
+      if (cursor && cursors.has(cursor)) throw new Error('Repeated review history cursor.');
+      if (cursor) cursors.add(cursor);
+    } while (cursor);
+    return clean(pages.flat());
+  }
+
+  private startReview(run: Run) {
+    const key = run.key, job = this.reviewJobs.get(key);
+    const model = this.sessions.metadata.get().sessionReviews?.[key]?.model;
+    if (!model || !job || job.run.thread.id !== run.thread.id || job.controller || !job.pending.size || this.stopped || this.changing || this.submitting.has(run)) return;
+    const controller = new AbortController(), generation = job.generation;
+    const candidates = new Map(job.pending);
+    job.controller = controller;
+    const current = () => !this.stopped && !controller.signal.aborted && this.reviewJobs.get(key) === job && job.generation === generation;
+    void (async () => {
+      const history = await this.reviewHistory(run.thread.id, controller.signal);
+      const prior = this.sessions.metadata.get().sessionReviews?.[key]?.annotations ?? [];
+      if (!current()) return;
+      const native = new Map(history.flatMap(turn => turn.items.flatMap(item => item.type === 'agentMessage' && typeof item.text === 'string' ? [[item.id, item.text] as const] : [])));
+      // Prefer exact committed text, retaining an interrupted item that only
+      // exists in the live Canvas transcript. New user inputs invalidate this
+      // whole attempt before publication, not the earlier target IDs.
+      for (const [id, body] of candidates) if (native.get(id)?.includes(body)) candidates.set(id, native.get(id)!);
+      const images: string[] = [];
+      let imageBytes = 0;
+      for (const { items } of history) for (const item of items) {
+        if (item.type !== 'userMessage') continue;
+        const content = [];
+        for (const raw of array(item.content)) {
+          const input = record(raw);
+          if (input?.type !== 'image' && input?.type !== 'localImage') { content.push(raw); continue; }
+          const display = this.displayInputs([input]).find(block => block.type === 'image');
+          const image = display && images.length < 12 && imageBytes < IMAGE_TOTAL_BYTES
+            ? await this.restoreImage(display).catch(() => undefined) : undefined;
+          if (image && imageBytes + Buffer.byteLength(image.data, 'base64') <= IMAGE_TOTAL_BYTES) {
+            imageBytes += Buffer.byteLength(image.data, 'base64');
+            images.push(`data:${image.mimeType};base64,${image.data}`);
+            content.push({ type: 'image', suppliedImage: images.length });
+          } else content.push({ type: 'image', unavailable: true });
+          if (!current()) return;
+        }
+        item.content = content;
+      }
+      const prompt = JSON.stringify({ transcript: history, visibleReplyTargets: [...candidates].map(([itemId, body]) => ({ itemId, text: body })), priorAnnotations: prior });
+      const raw = await this.textWorker.runReview(prompt, reviewSchema, model, controller.signal, images);
+      if (!current()) return;
+      const annotations = reviewResults(raw, candidates).filter(note => !prior.some(old => old.itemId === note.itemId && old.quote === note.quote));
+      if (!annotations.length) return;
+      let written = false;
+      const next = await this.sessions.metadata.update(metadata => {
+        const previous = metadata.sessionReviews?.[key];
+        if (!current() || previous?.model?.id !== model.id || previous?.model?.provider !== model.provider ||
+            metadata.archivedSessions?.includes(key)) return metadata;
+        written = true;
+        return { ...metadata, sessionReviews: { ...metadata.sessionReviews, [key]: { ...previous, annotations: [...previous.annotations, ...annotations] } } };
+      });
+      if (written && current()) this.publish('metadata', next);
+      else if (written) {
+        // Metadata writes yield to disk I/O. Revoke an unpublished result if
+        // new input or a model change landed while this write was in progress.
+        await this.sessions.metadata.update(metadata => {
+          const previous = metadata.sessionReviews?.[key];
+          return previous ? { ...metadata, sessionReviews: { ...metadata.sessionReviews, [key]: {
+            ...previous, annotations: previous.annotations.filter(old => !annotations.some(note =>
+              note.itemId === old.itemId && note.quote === old.quote && note.comment === old.comment)),
+          } } } : metadata;
+        });
+      }
+    })().catch(() => { /* Review never blocks or interrupts the main conversation. */ }).finally(() => {
+      if (current()) for (const id of candidates.keys()) job.pending.delete(id);
+      job.controller = undefined;
+      if (this.reviewJobs.get(key) !== job) return;
+      if (!job.pending.size) this.reviewJobs.delete(key);
+      else if (!job.run.view.transcript.busy) this.startReview(job.run);
+    });
+  }
+
   async rewrite(sessionId: string, revision: string, position: number, edit: string | { index: number; comment: string }) {
     const run = this.active;
     if (!run || run.disposed || run.key !== sessionId || revision !== this.historyRevision) throw new Conflict('The conversation changed. Reopen it before editing.');
@@ -1857,6 +2034,7 @@ export class Agent {
     this.changing = true;
     this.holdingTranscript = true;
     this.sessions.beginReplacement();
+    this.reviewInputChanged(run);
     let candidate: Run | undefined, candidateId: string | undefined, committed = false;
     try {
       const images: PromptImage[] = [];
@@ -1911,6 +2089,7 @@ export class Agent {
         sessionVersions: { ...metadata.sessionVersions, [key]: [...this.sessions.versions(key, metadata), fork.id] },
       }));
       committed = true;
+      if (this.reviewJobs.get(key)?.run !== candidate) this.cancelReviews(key);
       this.exitNotifications.cancel(run.thread.id);
       await this.retireActive();
       this.activate(candidate);
@@ -1920,6 +2099,7 @@ export class Agent {
       return { cwd: this.view.cwd, state: this.view.state };
     } finally {
       if (!committed && candidateId) {
+        if (candidate && this.reviewJobs.get(key)?.run === candidate) this.cancelReviews(key);
         // A rejected edit leaves the source intact and doesn't expose the
         // abandoned candidate as a second chat.
         if (candidate) await this.disposeRun(candidate, true);
@@ -1961,6 +2141,7 @@ export class Agent {
       if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active')) {
         throw new Conflict('Finish the current work, clear queued prompts, and pause any active goal before archiving this chat.');
       }
+      this.cancelReviews(path);
       // Archive is Canvas display metadata only. Never invoke native archive or delete.
       const next = await this.sessions.metadata.update(value => ({
         ...value,
@@ -1990,6 +2171,7 @@ export class Agent {
       if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active')) {
         throw new Conflict('Stop the chat, clear queued prompts, and pause any active goal before deleting it.');
       }
+      this.cancelReviews(path);
       // An edit forks the prior revision. Codex won't delete a thread while a
       // fork still references it, so delete this chat's revisions newest first.
       const versions = new Set(this.sessions.versions(path));
@@ -2008,7 +2190,8 @@ export class Agent {
         await this.disposeRun(run);
       }
       await this.sessions.metadata.update(value => ({
-        ...value, outputGuideSessions: (value.outputGuideSessions ?? []).filter(thread => !versions.has(thread)),
+        ...value, sessionReviews: Object.fromEntries(Object.entries(value.sessionReviews ?? {}).filter(([key]) => key !== path)),
+        outputGuideSessions: (value.outputGuideSessions ?? []).filter(thread => !versions.has(thread)),
         folderPromptSessions: (value.folderPromptSessions ?? []).filter(thread => !versions.has(thread)),
         namedEmptySessions: (value.namedEmptySessions ?? []).filter(entry => entry !== path),
         ...(value.sessionOrder ? { sessionOrder: value.sessionOrder.filter(entry => entry !== path) } : {}),
@@ -2605,6 +2788,7 @@ export class Agent {
     }
     if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
     this.finishAssistants(run, turn);
+    this.collectReview(run, turn.id);
     if (!run.activeTurns.size) return this.continueOrSettle(run, turn.status === 'interrupted');
   }
   private settle(run: Run, aborted = false) {
@@ -2672,6 +2856,7 @@ export class Agent {
     this.usage.stop();
     for (const job of this.contextJobs.values()) job.controller.abort();
     this.contextJobs.clear();
+    for (const key of this.reviewJobs.keys()) this.cancelReviews(key);
     this.textWorker.close();
     this.exitNotifications.clear();
     this.stopExitTool?.();

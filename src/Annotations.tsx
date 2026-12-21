@@ -13,7 +13,7 @@ type SentTarget = { source?: string; anchored?: string; ready: boolean };
 
 export function Annotations({ root, annotations, focus, sentJump, historyStatus, onAdd, onInspect, onPrepare, onPrepareSent, onSave, onUnavailable }: {
   root: RefObject<HTMLDivElement | null>; annotations: Annotation[]; focus?: { id: string; request: number };
-  sentJump?: { note: PromptAnnotation; edit?: AnnotationEdit };
+  sentJump?: { note: PromptAnnotation; edit?: AnnotationEdit; reviewer?: boolean };
   historyStatus?: string;
   onAdd: (annotation: Annotation) => void; onSave?: (edit: AnnotationEdit, comment: string) => Promise<unknown>; onInspect: (sourceKey: string) => void;
   onPrepare: (sourceKey: string) => boolean; onPrepareSent: (note: PromptAnnotation) => SentTarget; onUnavailable: (sent?: boolean) => void;
@@ -81,7 +81,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     if (!sentJump || !container) return;
     const note = sentJump.note;
     const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const name = 'canvas-sent-annotation', alpha = '--sent-annotation-alpha';
+    const name = sentJump.reviewer ? 'canvas-reviewer-annotation' : 'canvas-sent-annotation', alpha = '--sent-annotation-alpha';
     let frame = 0, fade = 0, expiry: ReturnType<typeof setTimeout> | undefined;
     let unavailable: ReturnType<typeof setTimeout> | undefined;
     const schedule = () => { if (!frame && !finished) frame = requestAnimationFrame(find); };

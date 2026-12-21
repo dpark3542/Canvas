@@ -9,7 +9,7 @@ import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
-import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type TextBlock, type Transcript } from '../shared.ts';
+import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type ReviewAnnotation, type TextBlock, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon, useLiveToolPresentation } from './ToolActivity.tsx';
 import { activityDuration, toolDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolState, type ToolCall } from './activity.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
@@ -351,6 +351,8 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
 export type RewriteRequest = { position: number; text: string };
 export type AnnotationEdit = { position: number; index: number };
 const noAnnotations: Annotation[] = [];
+const noReviewAnnotations: ReviewAnnotation[] = [];
+const noReviewIndex = new Map<string, ReviewAnnotation[]>();
 const noBookmarks: Bookmark[] = [];
 const noEntries: AssistantEntry[] = [];
 
@@ -533,7 +535,10 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
     })}
   </ul>;
   return <ActivityStack as="section" ref={workMotion.root} className="activity-surface work-log" data-work-id={group.id} data-work-state={state.kind}>
-    {(steps.length || checklist?.length) ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => { workMotion.prepareDisclosure(); onToggle(event.currentTarget); }} title={disclosed ? 'Hide activity' : 'Show activity'}>
+    {(steps.length || checklist?.length) ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => {
+      if (!disclosed) event.currentTarget.dataset.workOpenedAt = String(performance.now());
+      workMotion.prepareDisclosure(); onToggle(event.currentTarget);
+    }} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
     {checklist?.length ? <>
@@ -547,9 +552,9 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, canEditAnnotation, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
+const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, canEditAnnotation, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
   sessionId?: string; cwd: string; vscodeSSHHost?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
-  busy: boolean; now: number; canRewrite: boolean; canEditAnnotation: boolean; bookmark?: BookmarkControl;
+  busy: boolean; now: number; canRewrite: boolean; canEditAnnotation: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void; bookmark?: BookmarkControl;
   onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit) => void;
 }) {
   const key = messageKey(message, position);
@@ -585,9 +590,28 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
     {message.role === 'assistant' ? <>
       {entries.map(entry => entry.kind === 'work'
         ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
-        : <div key={entry.block} className="answer-block" data-annotation-source={`${key}|${entry.block}`}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`, assistant?.content[entry.block]?.type === 'text' ? (assistant.content[entry.block] as TextBlock).itemId : undefined)} />
-          {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
-        </div>)}
+        : (() => {
+          const block = assistant?.content[entry.block];
+          const itemId = block?.type === 'text' ? block.itemId : undefined;
+          const sourceKey = `${key}|${entry.block}`;
+          const notes = itemId ? (reviewIndex.get(itemId) ?? []).filter(note => {
+            const start = entry.text.indexOf(note.quote);
+            return start >= 0 && entry.text.indexOf(note.quote, start + 1) < 0;
+          }) : noReviewAnnotations;
+          return <Fragment key={entry.block}>
+            <div className="answer-block" data-annotation-source={sourceKey}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`, itemId)} />
+              {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
+            </div>
+            {!!notes.length && <ul className="sent-annotations reviewer-annotations" aria-label="Reviewer annotations" data-selection-ignore>{notes.map(note => {
+              const start = entry.text.indexOf(note.quote);
+              return <li key={note.quote}><button type="button" className="sent-annotation" title="Highlight corrected claim" onClick={() => onJumpReview({
+                quote: note.quote, comment: note.comment, source: `Codex message · ${position}`,
+                anchor: { sourceKey, start, end: start + note.quote.length, prefix: '', suffix: '' },
+              })}><span className="sent-annotation-quote"><Icon name="comment" size={14} /><span><AnnotationMath text={note.quote} /></span></span>
+                <span><AnnotationMath text={note.comment} /></span></button></li>;
+            })}</ul>}
+          </Fragment>;
+        })())}
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}
     </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><ShellHeadline label={message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'} command={shellCommandLabel(message.command)} /></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
       : message.role === 'compactionSummary' ? <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">Context compacted</div></ActivityStack>
@@ -596,7 +620,7 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
       : null}
     {message.role === 'user' && (!sentNotes?.length || messageText(message).trim() || (Array.isArray(message.content) && message.content.some(block => block.type === 'image'))) && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
   </article>;
-}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.canEditAnnotation === next.canEditAnnotation && previous.bookmark === next.bookmark && previous.onEditAnnotation === next.onEditAnnotation);
+}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.canEditAnnotation === next.canEditAnnotation && previous.reviewIndex === next.reviewIndex && previous.onJumpReview === next.onJumpReview && previous.bookmark === next.bookmark && previous.onEditAnnotation === next.onEditAnnotation);
 
 function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?: string; onDequeue: () => void }) {
   return <button type="button" className="message user queued-message" aria-label="Restore pending follow-up message" title={disabled ?? 'Return this follow-up to the composer'} disabled={!!disabled} onClick={onDequeue}>
@@ -604,10 +628,10 @@ function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?:
   </button>;
 }
 
-export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, mcpIconOverrides, history, onLoadEarlier, annotations = noAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, onSaveAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
+export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, mcpIconOverrides, history, onLoadEarlier, annotations = noAnnotations, reviewAnnotations = noReviewAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, onSaveAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
   transcript: Transcript; sessionId?: string; followSent?: number; cwd: string; vscodeSSHHost?: string; mcpIconOverrides?: Record<string, string>; history: HistoryPosition; onLoadEarlier: (before: string, signal: AbortSignal) => Promise<HistoryPage>;
   searchFocus?: string; onSearchFocusDone?: (found: boolean) => void;
-  annotations?: Annotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void; onSaveAnnotation?: (edit: AnnotationEdit, comment: string) => Promise<unknown>;
+  annotations?: Annotation[]; reviewAnnotations?: ReviewAnnotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void; onSaveAnnotation?: (edit: AnnotationEdit, comment: string) => Promise<unknown>;
   bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
   canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: (sent?: boolean) => void; onDequeue: (submissionId: string) => void; dequeueDisabled?: string;
 }) {
@@ -636,9 +660,19 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(new Set<string>());
   const [pins, setPins] = useState(new Set<string>());
-  const [sentJump, setSentJump] = useState<{ note: PromptAnnotation; edit?: AnnotationEdit }>();
+  const [sentJump, setSentJump] = useState<{ note: PromptAnnotation; edit?: AnnotationEdit; reviewer?: boolean }>();
   const editAnnotation = useCallback((note: PromptAnnotation, edit: AnnotationEdit) => setSentJump({ note, edit }), []);
   const jumpAnnotation = useCallback((note: PromptAnnotation) => setSentJump({ note }), []);
+  const jumpReview = useCallback((note: PromptAnnotation) => setSentJump({ note, reviewer: true }), []);
+  const reviewIndex = useMemo(() => {
+    if (!reviewAnnotations.length) return noReviewIndex;
+    const byItem = new Map<string, ReviewAnnotation[]>();
+    for (const note of reviewAnnotations) {
+      const notes = byItem.get(note.itemId) ?? [];
+      notes.push(note); byItem.set(note.itemId, notes);
+    }
+    return byItem;
+  }, [reviewAnnotations]);
   const [now, setNow] = useState(() => Date.now());
   const before = pages.length ? pages[0].before : history.before;
   const offset = pages[0]?.offset ?? history.offset;
@@ -707,7 +741,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     followedSend.current = followSent;
     jumpToLatest();
   }, [followSent, jumpToLatest]);
-  useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.tools, transcript.busy, expanded, pins]);
+  useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.tools, transcript.busy, expanded, pins, reviewIndex]);
   useEffect(() => {
     const element = scroller.current!;
     if (sticking.current) {
@@ -983,7 +1017,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         const preceding = plan.beforeUser.get(index);
         return <Fragment key={messageKey(message, offset + index)}>
           {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
-          <MessageView sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} canEditAnnotation={canRewrite && !transcript.busy} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
+          <MessageView sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} canEditAnnotation={canRewrite && !transcript.busy} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
