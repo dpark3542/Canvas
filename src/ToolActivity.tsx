@@ -2,7 +2,8 @@ import { gitDiffPatches, gitStatusGroups } from './git-tool-output.ts';
 import { code, type HighlightResult } from '@streamdown/code';
 import { useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
 import type { ToolExecution, Transcript } from '../shared.ts';
-import { executionDuration, integrationLabel, shellCommandLabel, toolArguments, toolDuration, toolIntegration, toolPresentation, toolState, type ToolState } from './activity.ts';
+import { executionDuration, integrationLabel, shellCommandLabel, toolArguments, toolIntegration, toolPresentation, toolState, type ToolState } from './activity.ts';
+import { formatDuration } from './duration.ts';
 import { Icon } from './Icon.tsx';
 import { McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
 import { copyText } from './CopyButton.tsx';
@@ -299,7 +300,7 @@ export function useLiveToolPresentation(name: string, args: unknown, state: Tool
 
 export function ToolCallDuration({ execution, state, title }: { execution?: ToolExecution; state: ToolState; title?: string }) {
   if (state !== 'complete' && state !== 'error') return null;
-  const duration = toolDuration(executionDuration(execution));
+  const duration = formatDuration(executionDuration(execution));
   return duration ? <span className="tool-meta" data-tool-duration title={title}>{duration}</span> : null;
 }
 

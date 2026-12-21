@@ -112,18 +112,19 @@ test('disconnect countdown drives real retries without moving the chat or sendin
     await draft.fill('a draft stays editable');
     await expect(send).toBeEnabled();
     const before = await conversation.boundingBox();
+    await page.clock.pauseAt(await page.evaluate(() => Date.now() + 1000));
     rejectNext = true;
     activeStream!.destroy();
-    await expect(warning).toContainText('Retry in 2s');
+    await expect(warning).toContainText('Retrying in 2s');
     await expect(send).toBeDisabled();
     expect(await conversation.boundingBox()).toEqual(before);
     expect((await warning.boundingBox())!.x + (await warning.boundingBox())!.width).toBeLessThanOrEqual(390);
     await draft.fill('not sent automatically');
-    await page.clock.runFor(1000);
-    await expect(warning).toContainText('Retry in 1s');
+    await page.clock.runFor(1250);
+    await expect(warning).toContainText('Retrying in 0s');
     expect(streams).toBe(1);
-    await page.clock.runFor(1100);
-    await expect(warning).toContainText('Retry in 4s');
+    await page.clock.runFor(800);
+    await expect(warning).toContainText(/Retrying in [34]s/);
     expect(streams).toBe(2);
     await page.clock.runFor(4100);
     await expect(warning).toHaveCount(0);
@@ -134,7 +135,7 @@ test('disconnect countdown drives real retries without moving the chat or sendin
 
     expired = true;
     activeStream!.destroy();
-    await expect(warning).toContainText('Retry in 2s');
+    await expect(warning).toContainText('Retrying in 2s');
     await page.clock.runFor(2100);
     await expect(warning).toContainText('Open a new launch URL');
     await page.clock.runFor(20_000);

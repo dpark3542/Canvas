@@ -1,18 +1,24 @@
 import { useEffect, useState } from 'react';
 import { Icon } from './Icon.tsx';
+import { formatDuration } from './duration.ts';
 
 export type ReconnectState = { kind: 'waiting'; at: number } | { kind: 'attempting' } | { kind: 'auth' };
 
 function RetryCountdown({ at }: { at: number }) {
-  const remaining = () => Math.max(0, Math.ceil((at - Date.now()) / 1000));
-  const [seconds, setSeconds] = useState(remaining);
+  const [label, setLabel] = useState(() => formatDuration(Math.max(0, at - Date.now())));
   useEffect(() => {
-    const tick = () => setSeconds(remaining());
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      const remaining = Math.max(0, at - Date.now());
+      setLabel(formatDuration(remaining));
+      // Update at the next whole-second boundary; the retry itself is
+      // independently triggered by the connection scheduler at the deadline.
+      if (remaining >= 1000) timer = setTimeout(tick, remaining % 1000 + 1);
+    };
     tick();
-    const clock = setInterval(tick, 125);
-    return () => clearInterval(clock);
+    return () => clearTimeout(timer);
   }, [at]);
-  return seconds > 0 ? <>Retry in {seconds}s</> : <>Reconnecting…</>;
+  return <>Retrying in {label}</>;
 }
 
 export function ConnectionWarning({ state }: { state: ReconnectState }) {

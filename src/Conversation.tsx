@@ -11,7 +11,8 @@ import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type ReviewAnnotation, type TextBlock, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon, useLiveToolPresentation } from './ToolActivity.tsx';
-import { activityDuration, toolDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolState, type ToolCall } from './activity.ts';
+import { activityDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolState, type ToolCall } from './activity.ts';
+import { formatDuration } from './duration.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
 import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
 import { Annotations } from './Annotations.tsx';
@@ -483,7 +484,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
     const block = activityBlock(step, messages);
     return block?.type === 'toolCall' ? tools[block.id] : block?.type === 'thinking' || block?.type === 'progress' ? block : undefined;
   });
-  const duration = toolDuration(activityDuration(timings, live ? now : undefined, group));
+  const duration = formatDuration(activityDuration(timings, live ? now : undefined, group));
   const label = live ? `Working${duration ? ` for ${duration}` : ''}…` : duration ? `Worked for ${duration}` : 'Worked';
   const row = (step: ActivityStep) => <ActivityLine key={step.key} step={step} messages={messages} offset={offset} tools={tools} argumentText={argumentText} busy={live} active={latest?.key} showAll onInspect={onInspect} />;
   const activityRows = (rows: ActivityStep[]) => groupActivity(rows, messages, tools).map(cluster => {
@@ -521,7 +522,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
           const end = interval.completedAtMs ?? (active ? Math.max(now, interval.startedAtMs) : undefined);
           return end === undefined ? [] : [Math.max(0, end - interval.startedAtMs)];
         });
-      const duration = elapsed.length ? toolDuration(elapsed.reduce((sum, value) => sum + value, 0)) || '0s' : '';
+      const duration = elapsed.length ? formatDuration(elapsed.reduce((sum, value) => sum + value, 0)) : '';
       const nestedPreview = item === previewRow ? preview : undefined;
       return <li key={index} data-step-status={status}>
         <div className="activity-row progress-step-row" title={shared ? 'Shared activity; individual step attribution unavailable' : undefined}>

@@ -2,6 +2,7 @@ import type { ToolRenderingRule } from '../tool-rendering.ts';
 import { selectToolRenderingRule, shellFileRead, shellFileEdit, shellInspection } from './tool-renderers.ts';
 import { shellCommandLabel } from './shell-command.ts';
 import { isPythonCommand } from './python-command.ts';
+import { formatDuration, wholeSeconds } from './duration.ts';
 export { shellCommandLabel } from './shell-command.ts';
 import type { ActivityTiming, Block, ToolExecution, Transcript } from '../shared.ts';
 
@@ -31,7 +32,7 @@ function shellSleepDuration(command: string) {
 }
 function requestedSleep(durationMs: unknown) {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return '';
-  return durationMs < 1000 ? `${durationMs}ms` : `${durationMs / 1000}s`;
+  return durationMs < 1000 ? formatDuration(durationMs) : `${durationMs / 1000}s`;
 }
 export function toolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[] = [], server?: string, clock?: { startedAtMs?: number; now: number }): ReturnType<typeof baseToolPresentation> & { customIcon?: string; rule?: ToolRenderingRule } {
   const presentation = baseToolPresentation(name, args, state, clock);
@@ -70,9 +71,7 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, clo
     // not invent a new start on refresh, or mark the tool done at zero.
     const remaining = state === 'running' && sleepDurationMs !== undefined && typeof started === 'number' && Number.isFinite(started) && clock && Number.isFinite(clock.now)
       ? Math.max(0, sleepDurationMs - Math.max(0, clock.now - started)) : undefined;
-    const quantum = sleepDurationMs !== undefined && sleepDurationMs < 1000 ? 100 : 1000;
-    const roundedRemaining = remaining === undefined ? undefined : Math.min(sleepDurationMs!, Math.ceil(remaining / quantum) * quantum);
-    const hint = roundedRemaining === undefined ? requested : roundedRemaining === 0 ? '0s' : requestedSleep(roundedRemaining);
+    const hint = remaining === undefined ? requested : `${wholeSeconds(remaining)}s`;
     // The right-hand tool timer remains measured elapsed time, even if
     // the interruptible native sleep returned earlier than requested.
     return { kind, label: state === 'error' ? 'Sleep failed' : state === 'incomplete' ? 'Sleep not completed' : working ? requested ? 'Sleeping for' : 'Sleeping' : 'Sleep', hint, target: kind === 'command' ? command : requested, icon: 'sleep' as const, working, sleepDurationMs };
@@ -105,13 +104,6 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, clo
   const icon = kind === 'command' ? (isPythonCommand(command) ? 'python' : 'terminal') : kind === 'search' ? 'search' : kind === 'list' ? 'folder' : kind === 'edit' || kind === 'write' ? 'edit' : kind === 'read' ? 'file' : 'tool';
   return { kind, label, hint, target, icon, working } as const;
 }
-export function toolDuration(durationMs: number | undefined) {
-  if (durationMs === undefined || !Number.isFinite(durationMs) || durationMs < 0) return '';
-  if (durationMs < 1000) return '<1s';
-  const seconds = Math.floor(durationMs / 1000);
-  return seconds < 60 ? `${seconds}s` : `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
 /** Prefer the native item lifecycle over its optional execution-only duration. */
 export function executionDuration(execution: ActivityTiming | undefined): number | undefined {
   const started = execution?.startedAtMs, completed = execution?.completedAtMs;

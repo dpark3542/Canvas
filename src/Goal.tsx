@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { goalObjectiveLimit, type GoalAction, type GoalStatus, type ThreadGoal } from '../goals.ts';
 import { Dialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
+import { formatDuration } from './duration.ts';
 import { StatusBadge } from './StatusBadge.tsx';
 import { ComposerStatusDetails, ComposerStatusRow } from './ComposerStatus.tsx';
 
@@ -15,7 +16,7 @@ export function GoalCard({ goal, disabled, onEdit, onAction }: {
   const usage = goal.tokenBudget === null ? undefined : `${goal.tokensUsed.toLocaleString()} / ${goal.tokenBudget.toLocaleString()} tokens`;
   const seconds = Math.floor(goal.timeUsedSeconds);
   const elapsed = seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`
-    : seconds >= 60 ? `${Math.floor(seconds / 60)}m ${seconds % 60}s` : seconds > 0 ? `${seconds}s` : undefined;
+    : formatDuration(goal.timeUsedSeconds * 1000);
   const action = goal.status === 'active' ? 'pause' : 'resume';
   const actionLabel = action === 'pause' ? 'Pause goal' : 'Resume goal';
   return <ComposerStatusRow label="Goal" hideStatusLabel status={statusLabels[goal.status]} icon={<StatusBadge state={goal.status === 'complete' ? 'read' : goal.status === 'active' ? 'working' : goal.status === 'paused' ? 'paused' : 'open'} />}

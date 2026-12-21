@@ -15,6 +15,7 @@ test('creates and controls a native Codex goal from the composer', async ({ page
     const card = page.getByRole('region', { name:'Goal', exact:true });
     await expect(card).toContainText('Finish the build with passing tests');
     await expect(card.getByRole('status')).toHaveText('Pursuing goal');
+    await expect(card.getByTitle('Time spent on goal')).toHaveText('0s');
     await expect(card.getByRole('status')).toHaveClass('sr-only');
     await expect(card.locator('.composer-status-icon')).toHaveAttribute('title', 'Pursuing goal');
     await expect(card.locator('.status-badge.indicator-working')).toBeVisible();
@@ -29,7 +30,8 @@ test('creates and controls a native Codex goal from the composer', async ({ page
     await prompt.press('Enter');
     const details = card.getByLabel('Goal details');
     await expect(details).toBeFocused();
-    await expect(card.locator('.composer-status-detail-panel')).toHaveText('Finish the build with passing tests');
+    await expect(card.locator('.composer-status-detail-panel')).toContainText('Finish the build with passing tests');
+    await expect(card.locator('.goal-details-metrics')).toHaveText('0s');
     await page.keyboard.press('Escape');
     await expect(card.locator('.composer-status-detail-panel')).toBeHidden();
 

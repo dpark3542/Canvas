@@ -1,7 +1,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ToolExecution } from '../shared.ts';
-import { activityDuration, executionDuration, toolArguments, toolDuration, toolKind, shellCommandLabel, toolPresentation, toolPreview, toolState } from '../src/activity.ts';
+import { activityDuration, executionDuration, toolArguments, toolKind, shellCommandLabel, toolPresentation, toolPreview, toolState } from '../src/activity.ts';
+import { formatDuration } from '../src/duration.ts';
 
 const result = { content: [{ type: 'text' as const, text: 'output' }], details: {} };
 
@@ -49,9 +50,9 @@ test('command previews materialize only three bounded tail lines; full results r
 });
 
 test('durations do not invent measurements for legacy history or invalid values', () => {
-  assert.equal(toolDuration(undefined), ''); assert.equal(toolDuration(NaN), ''); assert.equal(toolDuration(-1), '');
-  assert.equal(toolDuration(0), '<1s'); assert.equal(toolDuration(999), '<1s');
-  assert.equal(toolDuration(1000), '1s'); assert.equal(toolDuration(84_123), '1m 24s');
+  assert.equal(formatDuration(undefined), ''); assert.equal(formatDuration(NaN), ''); assert.equal(formatDuration(-1), '');
+  assert.equal(formatDuration(0), '0s'); assert.equal(formatDuration(999), '0s');
+  assert.equal(formatDuration(1000), '1s'); assert.equal(formatDuration(84_123), '1m 24s');
 });
 
 test('activity duration uses the native wall-clock span instead of the longest individual tool', () => {
@@ -102,8 +103,8 @@ test('sleep calls show the sleep emoji semantic and requested duration without h
     ['sleep', { durationMs: 30_000 }, '30s'],
     ['clock.sleep', { duration_ms: 1500 }, '1.5s'],
     ['bash', { command: "/bin/zsh -lc 'sleep 20'" }, '20s'],
-    ['bash', { command: 'sleep .5' }, '500ms'],
-    ['powershell', { command: 'Start-Sleep -Milliseconds 250' }, '250ms'],
+    ['bash', { command: 'sleep .5' }, '0s'],
+    ['powershell', { command: 'Start-Sleep -Milliseconds 250' }, '0s'],
     ['powershell', { command: 'Start-Sleep -Seconds 3' }, '3s'],
   ] as const) {
     for (const state of ['running', 'complete', 'error', 'incomplete'] as const) {
@@ -126,7 +127,9 @@ test('sleep countdown uses native item start, clamps at zero, and preserves comp
     const at = (now: number, state: 'running' | 'complete' | 'pending' = 'running', startedAtMs: number | undefined = 1000) => toolPresentation(name, args, state, [], undefined, { now, startedAtMs });
     assert.equal(at(1000).label, 'Sleeping for');
     assert.equal(at(1000).hint, '30s');
-    assert.equal(at(6200).hint, '25s');
+    assert.equal(at(6200).hint, '24s');
+    assert.equal(at(30000).hint, '1s');
+    assert.equal(at(30001).hint, '0s');
     assert.equal(at(40000).hint, '0s');
     assert.equal(at(40000).working, true);
     assert.equal(at(40000, 'complete').hint, '30s');
