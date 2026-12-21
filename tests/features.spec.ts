@@ -69,7 +69,7 @@ test('edits replace the chat in place and retain the selected model and thinking
     await sent.getByRole('button', { name: 'Rewrite message' }).click();
     const dialog = page.getByRole('dialog', { name: 'Edit your message' });
     await dialog.getByRole('textbox', { name: 'Message', exact: true }).fill(to);
-    await dialog.getByRole('button', { name: 'Save and send' }).click();
+    await dialog.getByRole('button', { name: 'Send prompt' }).click();
     return dialog;
   }
 
@@ -107,4 +107,50 @@ test('edits replace the chat in place and retain the selected model and thinking
   await expect(model).toHaveValue(modelValue);
   await expect(effort).toHaveValue('low');
   await expect(prompt).toHaveValue('Keep my unsent draft');
+});
+
+test('editing while Codex works interrupts only on send and waits before replacing the turn', async ({ page }) => {
+  await page.goto(`${app.url}/#${app.token}`);
+  await newUnsortedChat(page);
+  const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+  const conversation = page.getByLabel('Conversation', { exact: true });
+  const send = page.getByRole('button', { name: 'Send prompt', exact: true });
+  const sessionId = app.agent.view.state!.sessionId;
+  await prompt.fill('A turn to keep');
+  await send.click();
+  await expect(conversation.getByText('Fixture reply: A turn to keep')).toBeVisible();
+  await prompt.fill('thinking-live');
+  await send.click();
+  await expect(conversation.getByText('streaming', { exact: true })).toBeVisible();
+
+  const before = fixture.requests.length;
+  const edit = conversation.getByRole('article', { name: 'You message' }).filter({ hasText: 'thinking-live' }).getByRole('button', { name: 'Rewrite message' });
+  const dialog = page.getByRole('dialog', { name: 'Edit your message' });
+  const input = dialog.getByRole('textbox', { name: 'Message', exact: true });
+  await edit.click();
+  await input.fill('A discarded edit');
+  expect(app.agent.view.transcript.busy).toBe(true);
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(fixture.requests.slice(before).some(request => request.method === 'turn/interrupt')).toBe(false);
+  expect(app.agent.view.transcript.busy).toBe(true);
+
+  fixture.codex.interruptDelayMs = 450;
+  try {
+    await edit.click();
+    await input.fill('The revised prompt');
+    await input.press('Shift+Enter');
+    await input.press('End');
+    await input.pressSequentially('with a second line');
+    await expect(input).toHaveValue('The revised prompt\nwith a second line');
+    expect(fixture.requests.slice(before).some(request => request.method === 'turn/interrupt')).toBe(false);
+    await input.press('Enter');
+    await expect(dialog).toHaveCount(0);
+    await expect(conversation.getByText(/Fixture reply: The revised prompt\s+with a second line/)).toBeVisible();
+    await expect(conversation.getByText('Fixture reply: A turn to keep')).toBeVisible();
+    await expect(conversation.getByText('thinking-live')).toHaveCount(0);
+    expect(app.agent.view.state!.sessionId).toBe(sessionId);
+    expect(fixture.requests.slice(before).map(request => request.method).filter(method => method === 'turn/interrupt' || method === 'thread/fork')).toEqual([
+      'turn/interrupt', 'thread/fork',
+    ]);
+  } finally { fixture.codex.interruptDelayMs = 0; }
 });

@@ -51,6 +51,7 @@ export class FakeCodex implements CodexRpc {
   normalizeActiveHistoryAsInterrupted = false;
   omitHistoryItemTimes = false;
   ignoreForkSettings = false;
+  interruptDelayMs = 0;
   updateTimestampOnResume = false;
   config: Record<string, unknown> = {};
   private sequence = 0;
@@ -262,6 +263,7 @@ export class FakeCodex implements CodexRpc {
       }
       case 'thread/fork': {
         const source = this.requireThread(params);
+        if (source.turns.some(turn => turn.status === 'inProgress')) throw new Error('Cannot fork before the active turn ends.');
         const before = typeof params.beforeTurnId === 'string' ? params.beforeTurnId : undefined;
         const last = typeof params.lastTurnId === 'string' ? params.lastTurnId : undefined;
         let turns = copy(source.turns);
@@ -376,7 +378,10 @@ export class FakeCodex implements CodexRpc {
       }
       case 'turn/interrupt': {
         const thread = this.requireThread(params), turn = thread.turns.find(value => value.id === params.turnId);
-        if (turn && turn.status === 'inProgress') this.finish(thread, turn, 'interrupted');
+        if (turn && turn.status === 'inProgress') {
+          if (this.interruptDelayMs) setTimeout(() => this.finish(thread, turn, 'interrupted'), this.interruptDelayMs);
+          else this.finish(thread, turn, 'interrupted');
+        }
         return {} as T;
       }
       default: throw new Error(`Fake Codex does not implement ${method}`);

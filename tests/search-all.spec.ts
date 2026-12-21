@@ -154,7 +154,7 @@ test('Search All includes saved notes, Context, and bookmark labels without send
     await prompt.getByRole('button', { name: 'Rewrite message' }).click();
     const rewrite = page.getByRole('dialog', { name: 'Edit your message' });
     await rewrite.getByRole('textbox', { name: 'Message', exact: true }).fill('Revised fixture prompt');
-    await rewrite.getByRole('button', { name: 'Save and send' }).click();
+    await rewrite.getByRole('button', { name: 'Send prompt' }).click();
     await expect(page.getByText('Fixture reply: Revised fixture prompt', { exact: true })).toBeVisible();
     const chain = app.metadata.get().sessionVersions?.[target.path];
     expect(chain).toHaveLength(2);

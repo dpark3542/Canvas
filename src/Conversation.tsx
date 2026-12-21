@@ -547,9 +547,9 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
+const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, canEditAnnotation, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
   sessionId?: string; cwd: string; vscodeSSHHost?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
-  busy: boolean; now: number; canRewrite: boolean; bookmark?: BookmarkControl;
+  busy: boolean; now: number; canRewrite: boolean; canEditAnnotation: boolean; bookmark?: BookmarkControl;
   onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit) => void;
 }) {
   const key = messageKey(message, position);
@@ -578,7 +578,7 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
           <span className="sent-annotation-quote"><Icon name="comment" size={14} /><span><AnnotationMath text={note.quote} /></span></span>
           <span><AnnotationMath text={note.comment} /></span>
         </button>
-        {onEditAnnotation && <button type="button" className="sent-annotation-edit" aria-label={`Edit annotation ${index + 1}`} title="Edit annotation" disabled={!canRewrite}
+        {onEditAnnotation && <button type="button" className="sent-annotation-edit" aria-label={`Edit annotation ${index + 1}`} title="Edit annotation" disabled={!canEditAnnotation}
           onClick={() => onEditAnnotation(note, { position, index })}><Icon name="edit" size={15} /></button>}
       </li>)}
     </ul>}
@@ -596,7 +596,7 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
       : null}
     {message.role === 'user' && (!sentNotes?.length || messageText(message).trim() || (Array.isArray(message.content) && message.content.some(block => block.type === 'image'))) && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
   </article>;
-}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.bookmark === next.bookmark && previous.onEditAnnotation === next.onEditAnnotation);
+}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.canEditAnnotation === next.canEditAnnotation && previous.bookmark === next.bookmark && previous.onEditAnnotation === next.onEditAnnotation);
 
 function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?: string; onDequeue: () => void }) {
   return <button type="button" className="message user queued-message" aria-label="Restore pending follow-up message" title={disabled ?? 'Return this follow-up to the composer'} disabled={!!disabled} onClick={onDequeue}>
@@ -625,11 +625,14 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const earlierAbort = useRef<AbortController | undefined>(undefined);
   const earlierArmed = useRef(false);
   const followedSend = useRef<number | undefined>(undefined);
+  const messageJump = useRef<string | undefined>(undefined);
+  const pendingPrevious = useRef(false);
   const membership = useRef(new Map<string, string>());
   const reading = useRef(onReadingChange); reading.current = onReadingChange;
   const [pages, setPages] = useState<HistoryPage[]>([]);
   const [loading, setLoading] = useState(false);
   const [readingEarlier, setReadingEarlier] = useState(false);
+  const [canJumpToLatest, setCanJumpToLatest] = useState(false);
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(new Set<string>());
   const [pins, setPins] = useState(new Set<string>());
@@ -677,14 +680,15 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     } else if (anchor.current?.node.isConnected) element.scrollTop += anchor.current.node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.current.top;
     if (Math.abs(element.scrollTop - previousTop) > .5) restoredScrollTop.current = element.scrollTop;
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
+    setCanJumpToLatest(remaining > 96);
     reading.current(remaining < 2);
     lastScroll.current = element.scrollTop;
   }
-  useLayoutEffect(() => {
+  const jumpToLatest = useCallback((focusConversation = false) => {
     const element = scroller.current;
-    // Only an accepted send in this tab overrides the reader's anchor.
-    if (!element || followSent === undefined || followedSend.current === followSent) return;
-    followedSend.current = followSent;
+    if (!element) return;
+    messageJump.current = undefined;
+    pendingPrevious.current = false;
     sticking.current = true;
     earlierArmed.current = false;
     anchor.current = prepended.current = undefined;
@@ -693,8 +697,16 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     if (selection?.anchorNode && element.contains(selection.anchorNode)) selection.removeAllRanges();
     element.scrollTop = element.scrollHeight;
     restoredScrollTop.current = lastScroll.current = element.scrollTop;
+    setCanJumpToLatest(false);
     reading.current(true);
-  }, [followSent]);
+    if (focusConversation) element.focus({ preventScroll: true });
+  }, []);
+  useLayoutEffect(() => {
+    // Only an accepted send in this tab overrides the reader's anchor.
+    if (followSent === undefined || followedSend.current === followSent) return;
+    followedSend.current = followSent;
+    jumpToLatest();
+  }, [followSent, jumpToLatest]);
   useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.tools, transcript.busy, expanded, pins]);
   useEffect(() => {
     const element = scroller.current!;
@@ -771,6 +783,42 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       if (scroller.current) { earlierArmed.current = false; setLoading(false); setReadingEarlier(false); }
     }
   }, [before, history.revision, offset, requestEarlier]);
+  const jumpUserMessage = useCallback((direction: 'previous' | 'next') => {
+    const element = scroller.current, content = inner.current;
+    if (!element || !content) return;
+    const messages = [...content.querySelectorAll<HTMLElement>('[data-message].user')];
+    const current = messages.findIndex(message => message.dataset.messageKey === messageJump.current);
+    const top = element.getBoundingClientRect().top;
+    const readingLine = top + 16;
+    const getTop = (message: HTMLElement) => message.getBoundingClientRect().top;
+    const atBottom = element.scrollHeight - element.scrollTop - element.clientHeight < 2;
+    const target = current >= 0
+      ? messages[current + (direction === 'previous' ? -1 : 1)]
+      : direction === 'previous'
+        ? atBottom ? messages.at(-1) : messages.findLast(message => getTop(message) < readingLine - 1)
+        : messages.find(message => getTop(message) > readingLine + 1);
+
+    pendingPrevious.current = !target && direction === 'previous' && !!before && !error;
+    if (!target) {
+      if (pendingPrevious.current && !loading) void loadEarlier('read');
+      return;
+    }
+    messageJump.current = target.dataset.messageKey;
+    sticking.current = false;
+    earlierArmed.current = false;
+    setReadingEarlier(false);
+    element.scrollTop += getTop(target) - readingLine;
+    restoredScrollTop.current = lastScroll.current = element.scrollTop;
+    anchor.current = { node: target, top: getTop(target) - top };
+    reading.current(element.scrollHeight - element.scrollTop - element.clientHeight < 2);
+  }, [before, error, loading, loadEarlier]);
+
+  useEffect(() => {
+    if (!pendingPrevious.current || loading) return;
+    if (scroller.current?.ownerDocument.activeElement === scroller.current) jumpUserMessage('previous');
+    else pendingPrevious.current = false;
+  }, [jumpUserMessage, loading, offset]);
+
   useEffect(() => {
     if (!searchFocus || !onSearchFocusDone) return;
     const target = inner.current?.querySelector<HTMLElement>(`[data-message-key="${CSS.escape(searchFocus)}"]`);
@@ -782,6 +830,8 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     }
     const element = scroller.current!;
     sticking.current = false;
+    messageJump.current = undefined;
+    pendingPrevious.current = false;
     restoredScrollTop.current = undefined;
     target.scrollIntoView({ block: 'center' });
     lastScroll.current = element.scrollTop;
@@ -895,17 +945,29 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       return next;
     });
   }
-  return <McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
+  return <McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><div className="conversation-region"><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
+    setCanJumpToLatest(element.scrollHeight - element.scrollTop - element.clientHeight > 96);
     // A delayed scroll event from our prepend/resize correction must not replace
     // the retained anchor after an intervening intrinsic-size change.
     if (restoredScrollTop.current !== undefined && Math.abs(element.scrollTop - restoredScrollTop.current) < 1) return;
     restoredScrollTop.current = undefined;
+    messageJump.current = undefined;
+    pendingPrevious.current = false;
     sticking.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
     reading.current(element.scrollHeight - element.scrollTop - element.clientHeight < 2);
     if (element.scrollTop < lastScroll.current - 1) armEarlier(); else if (sticking.current) setReadingEarlier(false);
     lastScroll.current = element.scrollTop; rememberAnchor();
-  }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onKeyDown={event => { if (!event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && ['ArrowUp', 'PageUp', 'Home'].includes(event.key)) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }}>
+  }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onKeyDown={event => {
+    if (event.target !== event.currentTarget || event.defaultPrevented || event.nativeEvent.isComposing ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      jumpUserMessage(event.key === 'ArrowUp' ? 'previous' : 'next');
+    } else if (event.key === 'PageUp' || event.key === 'Home') {
+      sticking.current = false; restoredScrollTop.current = undefined; armEarlier();
+    }
+  }}>
     <div className="conversation-inner" ref={inner}>
       {before ? <div className={`history-loader${error ? ' history-error' : ''}`} ref={sentinel}>
         <button className="history-marker" type="button" aria-label={loading ? 'Loading earlier messages' : error ? 'Retry loading earlier messages' : 'Load earlier messages'} title={error || (loading ? 'Loading earlier messages' : 'Load earlier messages')} aria-busy={loading || undefined} disabled={loading} onClick={() => void loadEarlier('read')} />
@@ -921,12 +983,16 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         const preceding = plan.beforeUser.get(index);
         return <Fragment key={messageKey(message, offset + index)}>
           {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
-          <MessageView sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
+          <MessageView sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} canEditAnnotation={canRewrite && !transcript.busy} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
       {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
     <Annotations root={scroller} annotations={annotations} focus={annotationFocus} sentJump={sentJump} historyStatus={`${before}:${loading}:${error}`} onPrepareSent={prepareSent} onAdd={onAddAnnotation} onSave={onSaveAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
+  </div>
+    {sessionId && <button type="button" className="jump-to-latest" data-visible={canJumpToLatest} aria-label="Jump to latest"
+      aria-hidden={!canJumpToLatest || undefined} tabIndex={canJumpToLatest ? 0 : -1} title="Jump to latest"
+      onClick={() => jumpToLatest(true)}><Icon name="arrow" size={19} style={{ transform: 'rotate(180deg)' }} /></button>}
   </div></McpIconScope>;
 }

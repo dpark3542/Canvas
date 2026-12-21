@@ -2,6 +2,7 @@ import { useLayoutEffect, useId, useRef, useState, type ReactNode } from 'react'
 import type { Folder } from '../shared.ts';
 import { folderPromptLimit } from '../folders.ts';
 import { Icon } from './Icon.tsx';
+import { matches, shortcuts } from './shortcuts.ts';
 
 export function Dialog({ title, onClose, children, className, hideHeader = false, dismissOnBackdrop = false }: {
   title: string; onClose: () => void; children: ReactNode; className?: string; hideHeader?: boolean; dismissOnBackdrop?: boolean;
@@ -81,11 +82,25 @@ export function RewriteDialog({ initial, onSubmit, onClose }: { initial: string;
   const [text, setText] = useState(initial);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const canSend = !busy && !!text.trim();
   return <Dialog title="Edit your message" onClose={() => { if (!busy) onClose(); }}>
-    <form onSubmit={event => { event.preventDefault(); setBusy(true); setError(''); void onSubmit(text).then(onClose, e => setError(e.message)).finally(() => setBusy(false)); }}>
-      <textarea aria-label="Message" data-dialog-autofocus rows={10} required value={text} disabled={busy} onChange={event => setText(event.target.value)} />
+    <form aria-busy={busy} onSubmit={event => {
+      event.preventDefault();
+      if (!canSend) return;
+      setBusy(true); setError('');
+      void onSubmit(text).then(onClose, e => setError(e.message)).finally(() => setBusy(false));
+    }}>
+      <textarea aria-label="Message" data-dialog-autofocus rows={10} required value={text} disabled={busy} onChange={event => setText(event.target.value)}
+        onKeyDown={event => {
+          if (!matches(event.nativeEvent, 'send') || event.keyCode === 229) return;
+          event.preventDefault();
+          if (!event.repeat && canSend) event.currentTarget.form?.requestSubmit();
+        }} />
       {error && <p className="dialog-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" disabled={busy} onClick={onClose}>Cancel</button><button className="primary" disabled={busy || !text.trim()}>{busy ? 'Sending…' : 'Save and send'}</button></div>
+      <div className="dialog-actions rewrite-actions">
+        <button type="button" disabled={busy} onClick={onClose}>Cancel</button>
+        <button className="send" type="submit" aria-label="Send prompt" title={`Send · ${shortcuts.send.label}`} disabled={!canSend}><Icon name="arrow" size={21} /></button>
+      </div>
     </form>
   </Dialog>;
 }

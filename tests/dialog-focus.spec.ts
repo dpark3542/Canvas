@@ -48,7 +48,7 @@ test('opens text-entry dialogs with the input focused, without clicking it', asy
     await page.getByRole('button', { name: 'Rewrite message', exact: true }).click();
     const editDialog = page.getByRole('dialog', { name: 'Edit your message' });
     await expect(editDialog.getByText('This replaces your message', { exact: false })).toHaveCount(0);
-    await expect(editDialog.getByRole('button', { name: 'Save and send', exact: true })).toBeEnabled();
+    await expect(editDialog.getByRole('button', { name: 'Send prompt', exact: true })).toBeEnabled();
     await expect(editDialog.getByText('Replacement text', { exact: true })).toHaveCount(0);
     await typeInDialog('Edit your message', 'Message');
 

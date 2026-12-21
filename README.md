@@ -33,7 +33,9 @@ npm run dev
 - Stream text, reasoning, built-in tool activity, output, errors, and cancellation through the Canvas transcript.
 - Select a Codex model and reasoning effort; attach PNG, JPEG, GIF, or WebP images (six max, 8 MiB each, 16 MiB total).
 - Enter while Codex is working steers the active turn. Follow-up submissions use Codex's native follow-up handling.
-- Editing a sent message replaces that turn and later replies in the same Canvas chat. The edited message keeps its images and uses the current model and thinking level. Earlier versions are retained in Codex, not shown as extra Canvas chats.
+- With the conversation pane focused, Up and Down jump to your previous and next sent messages. Text fields keep their normal arrow behavior.
+- Scroll away from the bottom to reveal the down arrow above the composer. It jumps to the latest message and resumes following live output.
+- Editing a sent message replaces that turn and later replies in the same Canvas chat. Opening the editor leaves live work running; sending the edit stops the current response before starting the replacement. The edited message keeps its images and uses the current model and thinking level. Earlier versions are retained in Codex, not shown as extra Canvas chats.
 - Canvas preloads one recent page for up to five chats per folder. Opening an existing chat reuses that page and resumes with metadata only; older pages load as needed to fill the pane or on scroll. Older Codex versions without paged reads use full resume. It supports background runs while switching conversations, and retains folders, drafts, Context, bookmarks, unread receipts, and preferences.
 - Click selectable text or use Ctrl/⌘+. to grow a text selection; Ctrl/⌘+Shift+. shrinks it. Mouse back and forward buttons revisit chats in the current tab.
 - In desktop Firefox, allow notifications when Firefox asks on your first send. The browser’s site permission controls delivery. Canvas alerts you to new unread chat updates while a Canvas tab is open; clicking an alert opens that chat. No chat text is included in the alert.

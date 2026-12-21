@@ -1,6 +1,7 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { observeProgressCompletions, observeProgressStep, parseProgress, progressDelayMs, progressInstruction, type ProgressObservation, type ProgressStepInterval } from '../progress.ts';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { basename, extname, relative, resolve, sep } from 'node:path';
 import {
   annotatedPrompt, browserPreviewLimit, emptyTranscript, messageText, reduceTranscript, visibleMessages,
@@ -1032,11 +1033,12 @@ export class Agent {
     this.active = undefined;
     this.publishRuns();
   }
-  private interruptTurn(run: Run, turnId: string) {
+  private interruptTurn(run: Run, turnId: string, timeoutMs?: number) {
     const requested = this.requestedInterrupts.get(run) ?? new Set<string>();
     requested.add(turnId);
     this.requestedInterrupts.set(run, requested);
-    return this.codex.request('turn/interrupt', { threadId: run.thread.id, turnId });
+    const params = { threadId: run.thread.id, turnId };
+    return timeoutMs === undefined ? this.codex.request('turn/interrupt', params) : boundedCodexRequest(this.codex, 'turn/interrupt', params, timeoutMs);
   }
 
   private async disposeRun(run: Run, abort = false) {
@@ -1819,9 +1821,15 @@ export class Agent {
 
   async rewrite(sessionId: string, revision: string, position: number, edit: string | { index: number; comment: string }) {
     const run = this.active;
-    if (this.changing || run?.view.transcript.busy || (run && (this.submitting.has(run) || run.activeTurns.size))) throw new Conflict('Finish or interrupt the current response before editing a message.');
-    if (!run || run.key !== sessionId || revision !== this.historyRevision) throw new Conflict('The conversation changed. Reopen it before editing.');
-    if (run.queued.length || run.view.goal?.status === 'active') throw new Conflict('Clear queued prompts and pause any active goal before editing.');
+    if (!run || run.disposed || run.key !== sessionId || revision !== this.historyRevision) throw new Conflict('The conversation changed. Reopen it before editing.');
+    if (this.changing || this.submitting.has(run) || run.restoring.size || run.preventQueueStart) throw new Conflict('Wait for the current conversation change before editing.');
+    const stoppingTurn = run.activeTurnId;
+    const transport = this.transportEpoch;
+    if (typeof edit !== 'string' && (run.view.transcript.busy || run.activeTurns.size)) throw new Conflict('Finish or interrupt the current response before editing an annotation.');
+    const checkNoContinuation = () => {
+      if (run.queued.length || run.awaitingQueuedTurn || run.view.goal?.status === 'active') throw new Conflict('Clear queued prompts and pause any active goal before editing.');
+    };
+    checkNoContinuation();
     if (!Number.isSafeInteger(position) || position < run.historyOrigin) throw new Error('Invalid message position.');
     const messages = visibleMessages(this.view.transcript.messages);
     const index = position - run.historyOrigin;
@@ -1856,6 +1864,26 @@ export class Agent {
         for (const block of expected.content) if (block.type === 'image') images.push(await this.restoreImage(block));
       }
       const source = await this.sessions.requireKnown(key);
+      const checkSource = () => {
+        if (this.transportEpoch !== transport || this.stopped || run.disposed || this.active !== run ||
+            this.historyRevision !== revision) throw new Conflict('The conversation changed. Reopen it before editing.');
+        checkNoContinuation();
+        if ([...run.activeTurns].some(id => id !== stoppingTurn)) throw new Conflict('A different response started. Try saving the edit again.');
+      };
+      checkSource();
+      if (stoppingTurn && run.activeTurns.has(stoppingTurn)) {
+        // Interrupt only the turn the user saw when saving. An RPC reply is
+        // not proof the turn ended; wait for the terminal lifecycle before forking.
+        const interrupted = await this.interruptTurn(run, stoppingTurn, 5_000).then(() => true, () => false);
+        if (!interrupted && run.activeTurns.has(stoppingTurn)) void this.reconcileLifecycle(run);
+      }
+      const deadline = Date.now() + 10_000;
+      while (run.view.transcript.busy || run.activeTurns.size) {
+        checkSource();
+        if (Date.now() >= deadline) throw new Conflict('Codex did not confirm that the response stopped. Your edit is still here.');
+        await delay(40);
+      }
+      checkSource();
       // Codex owns conversation history. Prepare a new native revision, then
       // swap it under the same Canvas key only after the prompt is accepted.
       const response = await this.codex.request<{ thread?: unknown }>('thread/fork', {
