@@ -2,11 +2,12 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { setTimeout as delay } from 'node:timers/promises';
 import { join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
 import { reviewResults } from '../server/review.ts';
+import { MetadataStore } from '../server/sessions.ts';
 import { createFixture } from './fixture.ts';
 
-const model = { id: 'fixture-text', provider: 'openai' };
 async function wait(predicate: () => boolean) {
   for (let i = 0; i < 400; i++) { if (predicate()) return; await delay(10); }
   assert.fail('Timed out waiting for review state');
@@ -24,6 +25,24 @@ test('rejects ambiguous quotes and any unknown target ID', () => {
   ]);
 });
 
+test('existing reviewer model settings migrate without losing annotations or enabling Review elsewhere', async t => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const metadata = new MetadataStore(join(fixture.root, 'ui.json'));
+  const annotations = [{ itemId: 'reply', quote: 'claim', comment: 'correction' }];
+  await writeFile(metadata.path, JSON.stringify({ ...metadata.get(), sessionReviews: {
+    legacy: { model: { id: 'former-reviewer', provider: 'openai' }, annotations },
+    disabled: { annotations },
+    noThinking: { thinkingLevel: 'off', annotations },
+  } }));
+  await metadata.load();
+  assert.deepEqual(metadata.get().sessionReviews, {
+    legacy: { thinkingLevel: 'high', annotations },
+    disabled: { annotations },
+    noThinking: { thinkingLevel: 'off', annotations },
+  });
+});
+
 test('a stale review is discarded but interrupted text stays eligible with the newer user context', { timeout: 15_000 }, async t => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
@@ -31,7 +50,7 @@ test('a stale review is discarded but interrupted text stays eligible with the n
   const gate = new Promise<void>(resolve => { resolveOld = resolve; });
   t.after(async () => { resolveOld(); await app.close(); await fixture.close(); });
   const sessionId = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
-  await app.agent.setReviewModel(sessionId, model);
+  await app.agent.setReviewThinkingLevel(sessionId, 'high');
   const reviewed: Record<string, unknown>[] = [];
   fixture.codex.backgroundTransform = async data => {
     reviewed.push(data);
@@ -63,11 +82,11 @@ test('a stale review is discarded but interrupted text stays eligible with the n
   assert.match(JSON.stringify(reviewed[1].transcript), /I already corrected the first claim/);
   assert.deepEqual(app.metadata.get().sessionReviews?.[sessionId].annotations, []);
 
-  await app.agent.setReviewModel(sessionId, null);
+  await app.agent.setReviewThinkingLevel(sessionId, null);
   await app.agent.command(sessionId, { type: 'prompt', message: 'A turn with Review off.' });
   await wait(() => !app.agent.view.transcript.busy);
   assert.equal(reviewed.length, 2);
-  await app.agent.setReviewModel(sessionId, model);
+  await app.agent.setReviewThinkingLevel(sessionId, 'high');
   fixture.codex.backgroundTransform = data => {
     reviewed.push(data);
     return { annotations: targets(data).filter(item => item.text.includes('new wrong claim')).map(item =>
@@ -94,7 +113,7 @@ test('steering retains both assistant segments and gives the reviewer the steer'
   const sessionId = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
   let captured: Record<string, unknown> | undefined;
   fixture.codex.backgroundTransform = data => { captured = data; return { annotations: [] }; };
-  await app.agent.setReviewModel(sessionId, model);
+  await app.agent.setReviewThinkingLevel(sessionId, 'high');
   await app.agent.command(sessionId, { type: 'prompt', message: 'thinking-live' });
   await wait(() => app.agent.view.transcript.messages.some(message => message.role === 'assistant' &&
     message.content.some(item => item.type === 'text' && item.text.includes('streaming'))));
@@ -104,4 +123,37 @@ test('steering retains both assistant segments and gives the reviewer the steer'
   assert(targets(captured!).some(item => item.text.includes('streaming')));
   assert(targets(captured!).some(item => item.text.includes('Reply to the steering message')));
   assert.match(JSON.stringify(captured!.transcript), /steer to a separate reply/);
+});
+
+test('reviews use the actual reply model with independent effort, even during a staged model switch', { timeout: 15_000 }, async t => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const sessionId = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.command(sessionId, { type: 'set_thinking_level', level: 'low' });
+  await app.agent.setReviewThinkingLevel(sessionId, 'high');
+  fixture.codex.backgroundTransform = () => ({ annotations: [] });
+  const reviewTurns = () => fixture.codex.backgroundRequests.filter(request => request.method === 'turn/start').map(request =>
+    request.params as { model: string; effort: string });
+  await app.agent.command(sessionId, { type: 'prompt', message: 'thinking-live' });
+  await wait(() => app.agent.view.transcript.messages.some(message => message.role === 'assistant' &&
+    message.content.some(item => item.type === 'text' && item.text.includes('streaming'))));
+  await app.agent.command(sessionId, { type: 'set_model', modelId: 'fixture-text', provider: 'openai' });
+  await assert.rejects(app.agent.setReviewThinkingLevel(sessionId, 'high'), /supported by the conversation model/);
+  fixture.releaseThoughts();
+  await wait(() => reviewTurns().length === 1);
+  assert.equal(reviewTurns()[0].model, 'fixture');
+  assert.equal(reviewTurns()[0].effort, 'high');
+  await wait(() => !app.agent.view.transcript.busy);
+  await app.agent.command(sessionId, { type: 'prompt', message: 'Use the staged model now.' });
+  await wait(() => reviewTurns().length === 2);
+  assert.equal(reviewTurns()[1].model, 'fixture-text');
+  assert.equal(reviewTurns()[1].effort, 'medium');
+  assert.equal(app.agent.view.state?.thinkingLevel, 'low');
+  assert.equal(app.metadata.get().sessionReviews?.[sessionId].thinkingLevel, 'high');
+  await app.agent.command(sessionId, { type: 'set_model', modelId: 'fixture', provider: 'openai' });
+  await app.agent.command(sessionId, { type: 'prompt', message: 'Switch back to the original model.' });
+  await wait(() => reviewTurns().length === 3);
+  assert.equal(reviewTurns()[2].model, 'fixture');
+  assert.equal(reviewTurns()[2].effort, 'high');
 });

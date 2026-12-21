@@ -4,7 +4,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
 import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { CanvasCommand, NewChatSettings } from '../shared.ts';
+import { isThinkingLevel, type CanvasCommand, type NewChatSettings } from '../shared.ts';
 import { UNSORTED } from '../folders.ts';
 import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict } from './agent.ts';
@@ -105,7 +105,7 @@ export function controlCommand(value: unknown): CanvasCommand {
     case 'get_available_models': case 'get_available_thinking_levels': return { type: c.type };
     case 'set_model': return { type: 'set_model', provider: text(c.provider, 'provider'), modelId: text(c.modelId, 'modelId') };
     case 'set_thinking_level':
-      if (!['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(c.level))) throw new Error('Invalid thinking level.');
+      if (!isThinkingLevel(c.level)) throw new Error('Invalid thinking level.');
       return { type: 'set_thinking_level', level: c.level as Extract<CanvasCommand, { type: 'set_thinking_level' }>['level'] };
     default: throw new Error('Unsupported browser command.');
   }
@@ -418,13 +418,10 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/history': return json(res, 200, await agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);
           case '/api/dequeue': return json(res, 200, await agent.dequeue(text(input.sessionId, 'session id'), text(input.submissionId, 'submission id')));
-          case '/api/review-model': {
-            const model = input.model;
-            if (model !== null && (!model || typeof model !== 'object' || Array.isArray(model))) throw new Error('Invalid reviewer model.');
-            const selected = model as Record<string, unknown> | null;
-            return json(res, 200, await agent.setReviewModel(text(input.sessionId, 'session id'), selected && {
-              id: text(selected.id, 'model id'), provider: text(selected.provider, 'model provider'),
-            }));
+          case '/api/review-thinking-level': {
+            const level = input.level;
+            if (level !== null && !isThinkingLevel(level)) throw new Error('Invalid review thinking level.');
+            return json(res, 200, await agent.setReviewThinkingLevel(text(input.sessionId, 'session id'), level));
           }
           case '/api/rewrite': {
             const annotation = input.annotation;

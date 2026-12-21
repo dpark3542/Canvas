@@ -96,6 +96,7 @@ export function App() {
   const [modal, setModal] = useState<Modal>();
   const [models, setModels] = useState<Model[]>([]);
   const [levels, setLevels] = useState<string[]>([]);
+  const [reviewLevels, setReviewLevels] = useState<string[]>([]);
   const [newChatOptions, setNewChatOptions] = useState<NewChatOptions>();
   const [newChatSettings, setNewChatSettings] = useState<NewChatSettings>({});
   const [sidebarWidth, setSidebarWidth] = useState<number>();
@@ -363,10 +364,11 @@ export function App() {
   const draftThinking = newChatSettings.thinkingLevel ?? newChatOptions?.thinkingLevel;
   const composerModel = view.state ? view.state.model : draftModel;
   useEffect(() => {
+    setReviewLevels([]);
     if (!sessionId) { setModels([]); setLevels([]); return; }
     let disposed = false;
     const command = <T,>(type: string) => api<T>('/api/command', { sessionId, command: { type } });
-    void Promise.all([command<{ models: Model[] }>('get_available_models'), command<{ levels: string[] }>('get_available_thinking_levels')]).then(([m, l]) => { if (!disposed) { setModels(m.models); setLevels(l.levels); } }).catch(error => { if (!disposed) report(error); });
+    void Promise.all([command<{ models: Model[] }>('get_available_models'), command<{ levels: string[]; reviewLevels: string[] }>('get_available_thinking_levels')]).then(([m, l]) => { if (!disposed) { setModels(m.models); setLevels(l.levels); setReviewLevels(l.reviewLevels); } }).catch(error => { if (!disposed) report(error); });
     return () => { disposed = true; };
   }, [sessionId, modelId, provider]);
   useEffect(() => {
@@ -777,9 +779,9 @@ export function App() {
         : <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} reviewAnnotations={sessionReview?.annotations} followSent={followSent?.sessionId === sessionId ? followSent?.turn : undefined} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} searchFocus={searchFocus?.path === active ? searchFocus?.key : undefined} onSearchFocusDone={finishSearchJump} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} onSaveAnnotation={(edit, comment) => transact(() => api('/api/rewrite', { sessionId, revision: view.history.revision, position: edit.position, annotation: { index: edit.index, comment } }))} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}</ToolRenderingScope>
       <div className="composer-area" hidden={!!sessionPreview}>
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
-        <Composer key={draftKey} reviewModel={sessionReview?.model}
-          onReviewModel={sessionId ? model => perform(async () => {
-            const next = await api<Metadata>('/api/review-model', { sessionId, model });
+        <Composer key={draftKey} reviewLevel={sessionReview?.thinkingLevel} reviewLevels={reviewLevels}
+          onReviewLevel={sessionId ? level => perform(async () => {
+            const next = await api<Metadata>('/api/review-thinking-level', { sessionId, level });
             setMetadata(next);
           }) : undefined} statusRows={(view.goal || pendingWake) && <>
           {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}

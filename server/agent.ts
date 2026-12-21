@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, extname, relative, resolve, sep } from 'node:path';
 import {
-  annotatedPrompt, browserPreviewLimit, emptyTranscript, messageText, reduceTranscript, visibleMessages,
+  annotatedPrompt, browserPreviewLimit, effectiveReviewLevel, emptyTranscript, isThinkingLevel, messageText, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type ContextItem, type DisplayBlock, type HistoryPage, type ImageBlock, type SessionItem, type Message,
   type SessionPreview, type WarmSessionPreview, type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type PendingCommandWake, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
@@ -34,7 +34,8 @@ const progressToolConfig = { 'tools.update_plan.enabled': true, model_reasoning_
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
 // Canvas only reads fields it displays and leaves unknown fields owned by Codex.
 type Native = Record<string, unknown>;
-type ReviewJob = { run: Run; pending: Map<string, string>; generation: number; controller?: AbortController };
+type ReviewModel = { id: string; provider: string; effort: ThinkingLevel };
+type ReviewJob = { run: Run; pending: Map<string, { body: string; model: ReviewModel }>; generation: number; controller?: AbortController };
 type NativeThread = Native & { id: string; cwd: string };
 type NativeItem = Native & { id: string; type: string };
 type NativeEntry = { turnId: string; item: NativeItem; startedAtMs?: number | null; completedAtMs?: number | null };
@@ -139,7 +140,7 @@ function safeJson(value: unknown): string {
   catch { return String(value); }
 }
 function asThinking(value: unknown, fallback: ThinkingLevel = 'medium'): ThinkingLevel {
-  return ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(String(value)) ? value as ThinkingLevel : fallback;
+  return isThinkingLevel(value) ? value : fallback;
 }
 function statusStop(status: unknown): Assistant['stopReason'] {
   if (isActiveStatus(status)) return 'pending';
@@ -668,6 +669,15 @@ export class Agent {
     const next = this.nextTurnSettings.get(run.key);
     const model = next?.model ?? (run.modelId ? { id: run.modelId, provider: run.provider } : undefined);
     return this.availableLevels(model ? this.nativeModel(model) : undefined, next?.effort ?? run.effort);
+  }
+  private reviewLevelsFor(model: Pick<Model, 'id' | 'provider'>, fallback: ThinkingLevel) {
+    const native = this.nativeModel(model);
+    return this.availableLevels(native, asThinking(native?.defaultReasoningEffort, fallback));
+  }
+  private nextReviewLevels(run: Run) {
+    const next = this.nextTurnSettings.get(run.key);
+    const model = next?.model ?? (run.modelId ? { id: run.modelId, provider: run.provider } : undefined);
+    return model ? this.reviewLevelsFor(model, next?.effort ?? run.effort) : [];
   }
   private shouldStageSettings(run: Run) {
     return run.view.transcript.busy || run.activeTurns.size > 0 || run.awaitingQueuedTurn || run.queued.length > 0 ||
@@ -1601,7 +1611,7 @@ export class Agent {
       }
       case 'get_available_thinking_levels':
         await this.modelSnapshot();
-        return { levels: this.levelsFor(run) };
+        return { levels: this.levelsFor(run), reviewLevels: this.nextReviewLevels(run) };
       case 'set_model': {
         const model = (await this.modelSnapshot()).find(value => value.provider === command.provider && value.id === command.modelId) ?? (await this.modelSnapshot()).find(value => value.id === command.modelId);
         if (!model) throw new Error(`Model not found: ${command.provider}/${command.modelId}`);
@@ -1854,20 +1864,22 @@ export class Agent {
     }
   }
 
-  async setReviewModel(sessionId: string, selected: { id: string; provider: string } | null) {
+  async setReviewThinkingLevel(sessionId: string, level: ThinkingLevel | null) {
     const run = this.active;
     if (!run || run.disposed || run.key !== sessionId || this.changing) throw new Conflict('The conversation changed. Try again.');
     const update = {};
     this.reviewSettingChanges.set(sessionId, update);
     const current = () => this.reviewSettingChanges.get(sessionId) === update && this.active === run && !this.changing && !run.disposed;
     try {
-      const model = selected && (await this.modelSnapshot()).find(value => value.id === selected.id && value.provider === selected.provider);
-      if (selected && (!model || model.input && !model.input.includes('text'))) throw new Error('Choose an available reviewer model.');
+      if (level !== null) {
+        await this.modelSnapshot();
+        if (!this.nextReviewLevels(run).includes(level)) throw new Error('Choose a thinking level supported by the conversation model.');
+      }
       if (!current()) throw new Conflict('The conversation changed. Try again.');
       this.cancelReviews(sessionId);
       const metadata = await this.sessions.metadata.update(value => current() ? ({
         ...value, sessionReviews: { ...value.sessionReviews, [sessionId]: {
-          ...(model ? { model: { id: model.id, provider: model.provider } } : {}),
+          ...(level !== null ? { thinkingLevel: level } : {}),
           annotations: value.sessionReviews?.[sessionId]?.annotations ?? [],
         } },
       }) : value);
@@ -1896,8 +1908,16 @@ export class Agent {
     job.controller?.abort();
   }
 
-  private collectReview(run: Run, turnId: string) {
-    if (this.reviewSettingChanges.has(run.key) || !this.sessions.metadata.get().sessionReviews?.[run.key]?.model) return;
+  private collectReview(run: Run, turn: NativeTurn) {
+    const preferred = this.sessions.metadata.get().sessionReviews?.[run.key]?.thinkingLevel;
+    const id = text(turn.model) ?? run.modelId;
+    if (this.reviewSettingChanges.has(run.key) || !preferred || !id) return;
+    // Use the model that produced this reply, not the next model selected
+    // while it was generating. A later reply may use a different model.
+    const identity = { id, provider: text(turn.modelProvider) ?? run.provider };
+    const effort = effectiveReviewLevel(preferred, this.reviewLevelsFor(identity, asThinking(turn.reasoningEffort, run.effort)));
+    if (!effort) return;
+    const model = { ...identity, effort };
     let job = this.reviewJobs.get(run.key);
     if (!job || job.run.thread.id !== run.thread.id) {
       this.cancelReviews(run.key);
@@ -1905,9 +1925,9 @@ export class Agent {
       this.reviewJobs.set(run.key, job);
     }
     job.run = run;
-    for (const segment of run.assistants.get(turnId) ?? []) {
+    for (const segment of run.assistants.get(turn.id) ?? []) {
       for (const block of segment.message.content) {
-        if (block.type === 'text' && block.itemId && block.text.trim()) job.pending.set(block.itemId, block.text);
+        if (block.type === 'text' && block.itemId && block.text.trim()) job.pending.set(block.itemId, { body: block.text, model });
       }
     }
   }
@@ -1950,10 +1970,12 @@ export class Agent {
 
   private startReview(run: Run) {
     const key = run.key, job = this.reviewJobs.get(key);
-    const model = this.sessions.metadata.get().sessionReviews?.[key]?.model;
-    if (!model || !job || job.run.thread.id !== run.thread.id || job.controller || !job.pending.size || this.stopped || this.changing || this.submitting.has(run)) return;
+    const level = this.sessions.metadata.get().sessionReviews?.[key]?.thinkingLevel;
+    if (!level || !job || job.run.thread.id !== run.thread.id || job.controller || !job.pending.size || this.stopped || this.changing || this.submitting.has(run)) return;
     const controller = new AbortController(), generation = job.generation;
-    const candidates = new Map(job.pending);
+    const model = job.pending.values().next().value!.model;
+    const candidates = new Map([...job.pending].flatMap(([id, entry]) =>
+      entry.model.id === model.id && entry.model.provider === model.provider && entry.model.effort === model.effort ? [[id, entry.body] as const] : []));
     job.controller = controller;
     const current = () => !this.stopped && !controller.signal.aborted && this.reviewJobs.get(key) === job && job.generation === generation;
     void (async () => {
@@ -1967,13 +1989,15 @@ export class Agent {
       for (const [id, body] of candidates) if (native.get(id)?.includes(body)) candidates.set(id, native.get(id)!);
       const images: string[] = [];
       let imageBytes = 0;
+      const modalities = array(this.nativeModel(model)?.inputModalities);
+      const supportsImages = !modalities.length || modalities.includes('image');
       for (const { items } of history) for (const item of items) {
         if (item.type !== 'userMessage') continue;
         const content = [];
         for (const raw of array(item.content)) {
           const input = record(raw);
           if (input?.type !== 'image' && input?.type !== 'localImage') { content.push(raw); continue; }
-          const display = this.displayInputs([input]).find(block => block.type === 'image');
+          const display = supportsImages && this.displayInputs([input]).find(block => block.type === 'image');
           const image = display && images.length < 12 && imageBytes < IMAGE_TOTAL_BYTES
             ? await this.restoreImage(display).catch(() => undefined) : undefined;
           if (image && imageBytes + Buffer.byteLength(image.data, 'base64') <= IMAGE_TOTAL_BYTES) {
@@ -1993,7 +2017,7 @@ export class Agent {
       let written = false;
       const next = await this.sessions.metadata.update(metadata => {
         const previous = metadata.sessionReviews?.[key];
-        if (!current() || previous?.model?.id !== model.id || previous?.model?.provider !== model.provider ||
+        if (!current() || previous?.thinkingLevel !== level ||
             metadata.archivedSessions?.includes(key)) return metadata;
         written = true;
         return { ...metadata, sessionReviews: { ...metadata.sessionReviews, [key]: { ...previous, annotations: [...previous.annotations, ...annotations] } } };
@@ -2001,7 +2025,7 @@ export class Agent {
       if (written && current()) this.publish('metadata', next);
       else if (written) {
         // Metadata writes yield to disk I/O. Revoke an unpublished result if
-        // new input or a model change landed while this write was in progress.
+        // new input or a Review settings change landed during the write.
         await this.sessions.metadata.update(metadata => {
           const previous = metadata.sessionReviews?.[key];
           return previous ? { ...metadata, sessionReviews: { ...metadata.sessionReviews, [key]: {
@@ -2834,7 +2858,7 @@ export class Agent {
         (hasPhases ? phase === 'final_answer' || phase === 'finalAnswer' : !phase));
       if (reply) run.settledReplyPreview = notificationPreview(reply.text);
     }
-    this.collectReview(run, turn.id);
+    this.collectReview(run, turn);
     if (!run.activeTurns.size) return this.continueOrSettle(run, turn.status === 'interrupted');
   }
   private settle(run: Run, aborted = false) {

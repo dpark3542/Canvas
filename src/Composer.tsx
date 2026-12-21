@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import type { Model, SessionReview, SessionState, ThinkingLevel } from '../shared.ts';
+import { effectiveReviewLevel, isThinkingLevel, type Model, type SessionState, type ThinkingLevel } from '../shared.ts';
 import type { Annotation } from './annotations.ts';
 import { readImages, type Draft } from './drafts.ts';
 import { capabilityEdit, capabilityEnd, capabilityTokenEnd, capabilityMentions, capabilitySelections, capabilityToken, matchCapabilityMentions, moveCapabilities, reservedCapabilityName, type Capability, type CapabilitySelection, type CapabilityTag } from '../capabilities.ts';
@@ -10,17 +10,20 @@ import { Icon } from './Icon.tsx';
 import { matches, shortcuts } from './shortcuts.ts';
 
 const goalOption = { id: 'goal', kind: 'command', name: 'goal', label: 'Goal', description: '' } as const;
+const thinkingLabel = (level: string) => level === 'xhigh' ? 'Extra high' : level[0].toUpperCase() + level.slice(1);
 
-export function Composer({ draft, update, busy, pending, connected, hasMessages, state, model, thinkingLevel, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities, statusRows, reviewModel, onReviewModel }: {
+export function Composer({ draft, update, busy, pending, connected, hasMessages, state, model, thinkingLevel, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities, statusRows, reviewLevel, reviewLevels, onReviewLevel }: {
   draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; connected: boolean; hasMessages: boolean;
   state: SessionState | null; model?: Model; thinkingLevel?: ThinkingLevel; models: Model[]; levels: string[];
   onSend: () => void; onStop: () => void; onCommand: (command: { type: 'set_model'; provider: string; modelId: string } | { type: 'set_thinking_level'; level: NonNullable<SessionState>['thinkingLevel'] }) => void;
   onAnnotation: (note: Annotation) => void; onError: (error: unknown) => void;
   statusRows?: ReactNode;
-  reviewModel?: SessionReview['model'];
-  onReviewModel?: (model: NonNullable<SessionReview['model']> | null) => void;
+  reviewLevel?: ThinkingLevel;
+  reviewLevels: string[];
+  onReviewLevel?: (level: ThinkingLevel | null) => void;
   loadCapabilities: () => Promise<Capability[]>; restoring: boolean; onAttachmentReading: (reading: boolean) => void;
 }) {
+  const shownReviewLevel = reviewLevel && (effectiveReviewLevel(reviewLevel, reviewLevels) ?? reviewLevel);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const files = useRef<HTMLInputElement>(null);
   const mounted = useRef(true);
@@ -226,23 +229,18 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
         <div className="model-controls">
           {!!state?.pendingMessageCount && <span className="queue-status" role="status" title="Codex will apply follow-up messages after the current turn">{state.pendingMessageCount} follow-up{state.pendingMessageCount === 1 ? '' : 's'}</span>}
           {currentModel ? <span className="select-control"><select aria-label="Model" title={busy ? "Model for the next new turn" : "Codex model"} disabled={pending || !connected} value={JSON.stringify([currentModel.provider, currentModel.id])} onChange={event => { const [provider, modelId] = JSON.parse(event.target.value); onCommand({ type: 'set_model', provider, modelId }); }}>{[...new Set(choices.map(m => m.provider))].map(provider => <optgroup label={provider} key={provider}>{choices.filter(m => m.provider === provider).map(m => <option key={m.id} value={JSON.stringify([m.provider, m.id])}>{m.name || m.id}</option>)}</optgroup>)}</select><Icon name="chevron" size={12} /></span> : null}
-          {onReviewModel && <span className={`select-control review-select${reviewModel ? ' review-selected' : ''}`}><select aria-label="Review model"
-            disabled={pending || !connected} value={reviewModel ? JSON.stringify([reviewModel.provider, reviewModel.id]) : ''}
+          {levels.length > 1 && <span className="select-control"><select aria-label="Thinking level" title={busy ? "Thinking level for the next new turn" : "Thinking level"} disabled={pending || !connected} value={thinkingLevel} onChange={event => onCommand({ type: 'set_thinking_level', level: event.target.value as SessionState['thinkingLevel'] })}>{levels.map(level => <option key={level} value={level}>{thinkingLabel(level)}</option>)}</select><Icon name="chevron" size={12} /></span>}
+          {onReviewLevel && <span className={`select-control review-select${reviewLevel ? ' review-selected' : ''}`}><select aria-label="Review thinking level"
+            disabled={pending || !connected} value={shownReviewLevel ?? ''}
             onChange={event => {
               const value = event.target.value;
-              if (!value) onReviewModel(null);
-              else { const [provider, id] = JSON.parse(value); onReviewModel({ provider, id }); }
+              if (!value) onReviewLevel(null);
+              else if (isThinkingLevel(value)) onReviewLevel(value);
             }}>
-            <option value="">{reviewModel ? 'Off' : 'Review: Off'}</option>
-            {choices.filter(model => !model.input || model.input.includes('text')).map(model => {
-              const selected = model.id === reviewModel?.id && model.provider === reviewModel?.provider;
-              const value = JSON.stringify([model.provider, model.id]);
-              return <option key={value} value={value}>{selected ? 'Review: ' : ''}{model.name || model.id}</option>;
-            })}
-            {reviewModel && !choices.some(model => model.id === reviewModel.id && model.provider === reviewModel.provider && (!model.input || model.input.includes('text'))) &&
-              <option value={JSON.stringify([reviewModel.provider, reviewModel.id])}>Review: {reviewModel.id}</option>}
+            <option value="">{reviewLevel ? 'Off' : 'Review: Off'}</option>
+            {(reviewLevels.length ? reviewLevels : shownReviewLevel ? [shownReviewLevel] : []).map(level =>
+              <option key={level} value={level}>{level === shownReviewLevel ? 'Review: ' : ''}{level === 'off' ? 'No thinking' : thinkingLabel(level)}</option>)}
           </select><Icon name="chevron" size={12} /></span>}
-          {levels.length > 1 && <span className="select-control"><select aria-label="Thinking level" title={busy ? "Thinking level for the next new turn" : "Thinking level"} disabled={pending || !connected} value={thinkingLevel} onChange={event => onCommand({ type: 'set_thinking_level', level: event.target.value as SessionState['thinkingLevel'] })}>{levels.map(level => <option key={level} value={level}>{level === 'xhigh' ? 'Extra high' : level[0].toUpperCase() + level.slice(1)}</option>)}</select><Icon name="chevron" size={12} /></span>}
         </div>
         {busy && hasContent && <button className="send" type="submit" aria-label="Steer response" title="Send to steer Codex · Enter" disabled={!canSend || pending}><Icon name="arrow" size={21} /></button>}
         {busy || pending ? <button className="send" type="button" aria-label="Interrupt generation" title="Stop and clear pending follow-ups" onClick={onStop} disabled={!state || !connected}><Icon name="stop" size={19} /></button> : <button className="send" type="submit" aria-label="Send prompt" title={imageUnsupported ? 'This model does not accept images' : `Send · ${shortcuts.send.label}`} disabled={!canSend || pending}><Icon name="arrow" size={21} /></button>}

@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
+import { isThinkingLevel, sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
 import { folderPromptLimit, UNSORTED, unsortedFolder } from '../folders.ts';
 import { validateToolRenderingRules } from '../tool-rendering.ts';
 import { readToolRenderingFiles } from './tool-rendering-files.ts';
@@ -180,7 +180,9 @@ function validateSessionReviews(value: unknown): Record<string, SessionReview> {
     });
     const valid = model && typeof model.id === 'string' && !!model.id && model.id.length <= 200 &&
       typeof model.provider === 'string' && !!model.provider && model.provider.length <= 200;
-    return [[key, { ...(valid ? { model: { id: model.id, provider: model.provider } } : {}), annotations }]];
+    // A previously enabled review stays enabled, but no longer pins a model.
+    const thinkingLevel = isThinkingLevel(entry.thinkingLevel) ? entry.thinkingLevel : valid ? 'high' : undefined;
+    return [[key, { ...(thinkingLevel ? { thinkingLevel } : {}), annotations }]];
   }));
 }
 

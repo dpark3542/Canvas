@@ -211,7 +211,7 @@ test('review sends no conversation data if Codex cannot attest to the empty envi
   const worker = new CanvasBackground(rpc);
   try {
     await assert.rejects(worker.runReview('private review evidence', schema,
-      { id: 'standard', provider: 'openai' }, new AbortController().signal));
+      { id: 'standard', provider: 'openai', effort: 'high' }, new AbortController().signal));
     assert(!rpc.calls.some(call => call.method === 'turn/start'));
     assert(!JSON.stringify(rpc.calls).includes('private review evidence'));
   } finally { worker.close(); }

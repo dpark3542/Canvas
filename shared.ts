@@ -6,7 +6,16 @@ import type { ToolRenderingRule } from './tool-rendering.ts';
  * than mirroring a particular agent SDK's wire format. */
 export type ToolGroupInfo = { integration?: string };
 
-export type ThinkingLevel = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+const thinkingLevels = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'] as const;
+export type ThinkingLevel = typeof thinkingLevels[number];
+export const isThinkingLevel = (value: unknown): value is ThinkingLevel => thinkingLevels.includes(value as ThinkingLevel);
+
+// After switching models, use a supported level without overwriting the
+// saved preference. Prefer not to increase effort if the exact level is absent.
+export function effectiveReviewLevel(preferred: ThinkingLevel, levels: readonly string[]): ThinkingLevel | undefined {
+  const available = thinkingLevels.filter(level => levels.includes(level));
+  return available.findLast(level => thinkingLevels.indexOf(level) <= thinkingLevels.indexOf(preferred)) ?? available[0];
+}
 
 export type TextBlock = { type: 'text'; text: string; startedAtMs?: number; itemId?: string };
 export type ImageBlock = { type: 'image'; mimeType: string } & ({ data: string } | { attachment: string });
@@ -86,7 +95,7 @@ export type Preferences = {
   groups: Folder[]; sessionGroups: Record<string, string>; sessionOrder?: string[]; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; contextEnabled?: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean;
 };
 export type ReviewAnnotation = { itemId: string; quote: string; comment: string };
-export type SessionReview = { model?: Pick<Model, 'id' | 'provider'>; annotations: ReviewAnnotation[] };
+export type SessionReview = { thinkingLevel?: ThinkingLevel; annotations: ReviewAnnotation[] };
 export type Metadata = Preferences & {
   sessionReviews?: Record<string, SessionReview>;
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;

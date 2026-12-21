@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { NotePolishFailure } from '../note-format.ts';
+import type { ThinkingLevel } from '../shared.ts';
 import { boundedCodexRequest, CodexRpcError, type CodexRpc } from './codex.ts';
 import { reviewInstructions, reviewSnapshotLimit } from './review.ts';
 
@@ -187,9 +188,9 @@ export class CanvasBackground {
     }
   }
 
-  runReview(prompt: string, schema: object, selected: { id: string; provider: string }, signal: AbortSignal, images: string[] = []) {
+  runReview(prompt: string, schema: object, selected: { id: string; provider: string; effort: ThinkingLevel }, signal: AbortSignal, images: string[] = []) {
     return this.runAttempt(prompt, schema, Date.now() + 120_000, {
-      signal, candidate: { model: selected.id }, review: { ...selected, images },
+      signal, candidate: { model: selected.id, effort: selected.effort }, review: { provider: selected.provider, images },
     });
   }
 
