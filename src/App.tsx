@@ -23,6 +23,7 @@ import { Icon } from './Icon.tsx';
 import { SelectionExpansion } from './selection.ts';
 import { matches, shortcuts } from './shortcuts.ts';
 import { SessionHeaderTitle } from './SessionHeaderTitle.tsx';
+import { ConnectionWarning, type ReconnectState } from './ConnectionWarning.tsx';
 import { useUnreadNotifications } from './unreadNotifications.ts';
 import { useWorkWakeLock } from './useWorkWakeLock.ts';
 import { listenForSessionMouseButtons, SessionHistory } from './sessionHistory.ts';
@@ -85,6 +86,7 @@ export function App() {
   const [followSent, setFollowSent] = useState<{ sessionId: string; turn: number }>();
   const [notice, setNotice] = useState('');
   const [connected, setConnected] = useState(false);
+  const [reconnect, setReconnect] = useState<ReconnectState>();
   // Use server-observed work, including turns in chats not currently open.
   useWorkWakeLock(connected && (serverView.transcript.busy || serverView.runningSessions.length > 0));
   const [pending, setPending] = useState(false);
@@ -188,6 +190,11 @@ export function App() {
     let refreshTimer: ReturnType<typeof setInterval> | undefined;
     let liveTimer: ReturnType<typeof setInterval> | undefined;
     let lastLivePacket = 0;
+    let streamOpened = 0;
+    let retryTimer: ReturnType<typeof setTimeout> | undefined;
+    let attempt = 0;
+    let receivedSnapshot = false;
+    let authProbe: AbortController | undefined;
     let disposed = false;
     let refreshing = false;
     let sessionListRevision = 0;
@@ -220,19 +227,59 @@ export function App() {
       document.addEventListener('visibilitychange', recoverLiveStream);
       window.addEventListener('pageshow', recoverLiveStream);
     }
-    function recoverLiveStream() {
-      if (disposed || !events || events.readyState === EventSource.CLOSED ||
-          document.visibilityState !== 'visible' || Date.now() - lastLivePacket < 30_000) return;
+    function markDisconnected() {
       setConnected(false);
+      browserPreviews.current.clear();
       setSessionPreview(undefined);
+    }
+    function cancelRetry() {
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      authProbe?.abort();
+      authProbe = undefined;
+    }
+    function scheduleRetry(checkAuth = false) {
+      // Own the retry deadline so the countdown is the actual next attempt,
+      // not a guess at EventSource's opaque built-in retry interval.
+      events?.close();
+      events = undefined;
+      cancelRetry();
+      markDisconnected();
+      const delay = Math.min(15, 2 ** Math.min(++attempt, 4)) * 1000;
+      setReconnect({ kind: 'waiting', at: Date.now() + delay });
+      retryTimer = setTimeout(() => {
+        setReconnect({ kind: 'attempting' });
+        openLiveStream();
+      }, delay);
+      if (!checkAuth) return;
+      const controller = new AbortController();
+      authProbe = controller;
+      void fetch('/api/bootstrap', { method: 'HEAD', signal: controller.signal }).then(response => {
+        // A restart or bad gateway can also cause EventSource.CLOSED;
+        // only a confirmed authentication failure needs a fresh launch URL.
+        if (!disposed && !controller.signal.aborted && (response.status === 401 || response.status === 403)) {
+          cancelRetry();
+          setReconnect({ kind: 'auth' });
+        }
+      }).catch(() => {});
+    }
+    function recoverLiveStream() {
+      if (disposed || !events || Date.now() - (receivedSnapshot ? lastLivePacket : streamOpened) < (receivedSnapshot ? 30_000 : 10_000)) return;
+      if (!receivedSnapshot) { scheduleRetry(); return; }
+      if (document.visibilityState !== 'visible') return;
+      // Preserve immediate recovery for a silent previously healthy stream.
+      markDisconnected();
+      setReconnect({ kind: 'attempting' });
       openLiveStream();
     }
     function openLiveStream() {
+      cancelRetry();
       events?.close();
+      receivedSnapshot = false;
       browserPreviews.current.clear();
       const source = new EventSource('/api/events');
       events = source;
-      lastLivePacket = Date.now();
+      streamOpened = lastLivePacket = Date.now();
       const current = () => !disposed && events === source;
       function listen<T>(name: string, receive: (data: T) => void) {
         source.addEventListener(name, event => {
@@ -261,6 +308,9 @@ export function App() {
         }
       });
       listen<Snapshot>('snapshot', snapshot => {
+        receivedSnapshot = true;
+        attempt = 0;
+        setReconnect(undefined);
         setConnected(true);
         setSessionPreview(undefined);
         setView(snapshot);
@@ -288,16 +338,13 @@ export function App() {
       listen('sessions-changed', () => { void refreshSessions(); });
       source.onerror = () => {
         if (!current()) return;
-        browserPreviews.current.clear();
-        setConnected(false);
-        setSessionPreview(undefined);
-        if (source.readyState === EventSource.CLOSED) setNotice('Connection closed. Open the launch URL printed by Canvas to reconnect.');
+        scheduleRetry(source.readyState === EventSource.CLOSED);
       };
     }
     void connect().catch(error => { if (!disposed) report(error); });
     return () => {
       disposed = true;
-      clearInterval(refreshTimer); clearInterval(liveTimer); events?.close();
+      clearInterval(refreshTimer); clearInterval(liveTimer); cancelRetry(); events?.close();
       document.removeEventListener('visibilitychange', recoverLiveStream);
       window.removeEventListener('pageshow', recoverLiveStream);
     };
@@ -715,14 +762,14 @@ export function App() {
     </div>}
     {metadata && !sidebarHidden && !narrow && <SidebarResize width={width} onResize={setSidebarWidth} onCommit={value => { void savePreferences({ ...metadata, sidebarWidth: value }).finally(() => setSidebarWidth(undefined)); }} />}
     <main className={hasMessages || sessionPreview ? undefined : 'new-chat'} inert={!!drawer || !!sessionPreview} aria-busy={sessionPreview ? true : undefined}>
-      <header className="session-header">
+      <header className={`session-header${reconnect ? ' connection-lost' : ''}`}>
         {metadata && narrow && <button ref={sidebarToggle} className="icon-button" aria-label="Expand sidebar" aria-expanded={!sidebarHidden} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebar}><Icon name="panel" /></button>}
         {selected && !sessionPreview
           ? <SessionHeaderTitle key={selected.path} title={title} disabled={pending || !connected}
               rename={name => { setNotice(''); return api('/api/rename', { path: selected.path, name }); }} report={report} />
           : <strong title={title}>{title}</strong>}
         {metadata && narrow && <button ref={detailsToggle} className="icon-button right-pane-toggle" type="button" aria-label={rightPaneOpen ? 'Close conversation details' : 'Open conversation details'} aria-expanded={rightPaneOpen} title={rightPaneOpen ? 'Close details' : 'Open details'} onClick={() => setRightPaneOpen(open => !open)}><Icon name="panelRight" /></button>}
-        <span className="connection" role="status">{connected ? '' : boot ? 'Reconnecting…' : 'Connecting…'}</span>
+        {reconnect ? <ConnectionWarning state={reconnect} /> : !connected && <span className="connection" role="status">Connecting…</span>}
       </header>
       <ToolRenderingScope rules={metadata?.toolRenderingRules ?? noToolRenderingRules}>{sessionPreview
         ? <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={sessionPreview.history.revision} transcript={sessionPreview.transcript} history={sessionPreview.history} cwd={sessionPreview.cwd}

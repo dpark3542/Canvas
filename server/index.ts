@@ -222,12 +222,19 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         const cookie = req.headers.cookie?.split('; ').find(c => c.startsWith(`canvas_${port}=`))?.split('=')[1];
         if (!sameSecret(cookie, token)) return json(res, 401, { error: 'Open the launch URL printed by Canvas to connect.' });
         res.setHeader('Cache-Control', 'no-store');
+        if (path === '/api/bootstrap' && req.method === 'HEAD') { res.writeHead(204); return res.end(); }
         if (path === '/api/bootstrap' && req.method === 'GET') {
           sessions.discoverInBackground();
           await metadata.reloadToolRenderingFiles();
           return json(res, 200, { metadata: metadata.get(), sessions: sessions.cached(), cwd, homeDirectory: sessions.homeDirectory,
             ...(supervisor && supervisor.updates !== false ? { autoUpdateAvailable: true } : {}),
           });
+        }
+        if (path === '/api/unread-notification-preview' && req.method === 'GET') {
+          const completed = Number(url.searchParams.get('completed'));
+          const preview = Number.isSafeInteger(completed) && completed > 0
+            ? agent.unreadNotificationPreview(url.searchParams.get('chat') ?? '', completed) : undefined;
+          return json(res, 200, { preview });
         }
         if (path === '/api/chat-attachment' && req.method === 'GET') {
           const file = await openCanvasAttachment(resolve(dataDir, 'attachments'), url.searchParams.get('name') ?? '');

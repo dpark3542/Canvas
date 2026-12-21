@@ -86,19 +86,35 @@ export function useUnreadNotifications(metadata: Metadata | undefined, connected
       if ((!newCompletion && !releasedGoal) || !unread(path, completed) || pending.current.has(path)) continue;
       const timer = setTimeout(() => {
         pending.current.delete(path);
-        void deliverOnce(path, completed, () => {
-          const state = latest.current;
-          const receipt = state.metadata?.sessionActivity?.[path];
-          if (!state.on || !state.connected || Notification.permission !== 'granted' || receipt?.completed !== completed ||
-              receipt.read >= completed || receipt.notificationSuppressed || state.metadata?.archivedSessions?.includes(path) || state.alreadyReading(path, completed)) return false;
+        void (async () => {
+          const eligible = () => {
+            const state = latest.current;
+            const receipt = state.metadata?.sessionActivity?.[path];
+            return state.on && state.connected && Notification.permission === 'granted' && receipt?.completed === completed &&
+              receipt.read < completed && !receipt.notificationSuppressed && !state.metadata?.archivedSessions?.includes(path) &&
+              !state.alreadyReading(path, completed);
+          };
+          if (!eligible()) return;
+          let body = 'New unread chat update';
           try {
-            const notification = new Notification('Canvas', { body: 'New unread chat update', tag: `canvas-unread:${path}` });
-            open.current.set(path, { completed, notification });
-            notification.onclick = () => { window.focus(); latest.current.openChat(path); notification.close(); };
-            notification.onclose = () => { if (open.current.get(path)?.notification === notification) open.current.delete(path); };
-            return true;
-          } catch { return false; }
-        }).catch(() => {});
+            const params = new URLSearchParams({ chat: path, completed: String(completed) });
+            const response = await fetch('/api/unread-notification-preview?' + params, { signal: AbortSignal.timeout(1500) });
+            if (response.ok) {
+              const { preview } = await response.json();
+              if (typeof preview === 'string' && preview) body = preview;
+            }
+          } catch { /* A missing preview must not prevent the notification. */ }
+          await deliverOnce(path, completed, () => {
+            if (!eligible()) return false;
+            try {
+              const notification = new Notification('Canvas', { body, tag: `canvas-unread:${path}` });
+              open.current.set(path, { completed, notification });
+              notification.onclick = () => { window.focus(); latest.current.openChat(path); notification.close(); };
+              notification.onclose = () => { if (open.current.get(path)?.notification === notification) open.current.delete(path); };
+              return true;
+            } catch { return false; }
+          });
+        })().catch(() => {});
       }, readReceiptGraceMs);
       pending.current.set(path, { completed, timer });
     }

@@ -76,9 +76,16 @@ test('a new unread chat notifies once across tabs, while old and read chats stay
     await expect(row(destination)).toHaveAttribute('aria-current', 'page');
     fixture.codex.release();
     await expect(row(source).getByRole('img', { name: 'Finished · unread' })).toBeVisible();
-    await expect.poll(allAlerts).toEqual([{ title: 'Canvas', body: 'New unread chat update', tag: `canvas-unread:${source}` }]);
+    await expect.poll(allAlerts).toEqual([{ title: 'Canvas', body: 'streaming finished.', tag: `canvas-unread:${source}` }]);
     await page.waitForTimeout(500); // Give the other tab time to attempt and skip the same delivery.
     expect(await allAlerts()).toHaveLength(1);
+    const completion = app.metadata.get().sessionActivity![source].completed;
+    const previewPath = '/api/unread-notification-preview?chat=' + encodeURIComponent(source) + '&completed=';
+    expect(await page.evaluate(path => fetch(path).then(response => response.json()), previewPath + completion)).toEqual({ preview: 'streaming finished.' });
+    expect(await page.evaluate(path => fetch(path).then(response => response.json()), previewPath + (completion - 1))).toEqual({});
+    expect((await fetch(app.url + previewPath + completion)).status).toBe(401);
+    expect(await page.evaluate(() => localStorage.getItem('canvas.notified-receipts'))).not.toContain('streaming finished.');
+    expect(JSON.stringify(app.metadata.get().sessionActivity)).not.toContain('streaming finished.');
 
     const delivering = (await alerts(page)).length ? page : other;
     await delivering.evaluate(() => (window as unknown as InstrumentedWindow).observedNotifications[0].notification.dispatchEvent(new Event('click')));
@@ -94,6 +101,15 @@ test('a new unread chat notifies once across tabs, while old and read chats stay
     }).toBe(true);
     await page.waitForTimeout(500);
     expect(await allAlerts()).toHaveLength(1);
+    await delivering.getByRole('textbox', { name: 'Prompt' }).fill('slow notification commentary only');
+    await delivering.getByRole('button', { name: 'Send prompt', exact: true }).click();
+    await expect(delivering.getByText('streaming', { exact: true })).toBeVisible();
+    await row(destination, delivering).click();
+    await expect(row(destination, delivering)).toHaveAttribute('aria-current', 'page');
+    fixture.codex.release();
+    await expect.poll(async () => (await allAlerts()).map(alert => alert.body))
+      .toContain('New unread chat update');
+
   } finally {
     await other?.close(); await page.close(); await app.close(); await fixture.close();
   }
@@ -125,7 +141,7 @@ test('goal continuations stay unread without notifying until the goal pauses or 
       });
     }, browserName === 'firefox');
     const row = (id: string) => page.locator(`[data-session-path="${id}"]`);
-    const alerts = () => page.evaluate(() => (window as unknown as InstrumentedWindow).observedNotifications.length);
+    const alerts = () => page.evaluate(() => (window as unknown as InstrumentedWindow).observedNotifications.map(n => n.body));
     await page.goto(`${app.url}/#${app.token}`);
     await expect(row(source)).toHaveAttribute('aria-current', 'page');
     const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
@@ -146,19 +162,19 @@ test('goal continuations stay unread without notifying until the goal pauses or 
       await page.waitForTimeout(650);
     };
     await sendInBackground();
-    expect(await alerts()).toBe(0);
+    expect(await alerts()).toEqual([]);
     await fixture.codex.request('thread/goal/set', { threadId, origin: 'user', status: 'paused' });
-    await expect.poll(alerts).toBe(1);
+    await expect.poll(alerts).toEqual(['streaming finished.']);
     await row(source).click();
     await expect(goal.getByRole('status')).toHaveText('Paused goal');
     await goal.getByRole('button', { name: 'Resume goal' }).click();
     await expect(goal.getByRole('status')).toHaveText('Pursuing goal');
     await sendInBackground();
-    expect(await alerts()).toBe(1);
+    expect(await alerts()).toEqual(['streaming finished.']);
     await fixture.codex.request('thread/goal/set', { threadId, origin: 'user', status: 'complete' });
-    await expect.poll(alerts).toBe(2);
+    await expect.poll(alerts).toEqual(['streaming finished.', 'streaming finished.']);
     await page.waitForTimeout(500);
-    expect(await alerts()).toBe(2);
+    expect(await alerts()).toEqual(['streaming finished.', 'streaming finished.']);
   } finally {
     fixture.codex.release(); await page.close(); await app.close(); await fixture.close();
   }

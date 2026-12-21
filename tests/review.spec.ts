@@ -15,8 +15,11 @@ test('review model picker enables read-only annotations and Off retains existing
     await newUnsortedChat(page);
     const picker = page.getByRole('combobox', { name:'Review model' });
     await expect(picker).toHaveValue('');
+    await expect(picker).toHaveCSS('border-top-width', '0px');
     await picker.selectOption(JSON.stringify(['openai','fixture-text']));
     await expect(picker).toHaveValue(JSON.stringify(['openai','fixture-text']));
+    await expect(picker).toHaveCSS('border-top-width', '0px');
+    await expect(picker).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await page.getByRole('textbox', { name:'Prompt', exact:true }).fill('A wrong assertion');
     await page.getByRole('button', { name:'Send prompt', exact:true }).click();
     const annotation = page.getByRole('list', { name:'Reviewer annotations' });

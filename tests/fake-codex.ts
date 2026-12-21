@@ -599,7 +599,8 @@ export class FakeCodex implements CodexRpc {
       const reasoning: Item = { type: 'reasoning', id: this.id('reasoning'), summary: [], content: [] };
       turn.items.push(reasoning); this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: this.now(), item: copy(reasoning) });
       this.emit('item/reasoning/textDelta', { threadId: thread.id, turnId: turn.id, itemId: reasoning.id, contentIndex: 0, delta: 'Thinking while streaming. ' });
-      const agent: Item = { type: 'agentMessage', id: this.id('message'), text: '' };
+      const agent: Item = { type: 'agentMessage', id: this.id('message'), text: '',
+        ...(prompt === 'slow notification commentary only' ? { phase: 'commentary' } : {}) };
       turn.items.push(agent); this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: this.now(), item: copy(agent) });
       agent.text = 'streaming ';
       this.emit('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: agent.id, delta: agent.text });

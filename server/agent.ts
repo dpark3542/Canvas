@@ -22,6 +22,7 @@ import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
 import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
 import { attachmentType, openCanvasAttachment } from './attachments.ts';
 import { reviewResults, reviewSchema, reviewSnapshotLimit } from './review.ts';
+import { notificationPreview } from './notification-preview.ts';
 
 // Codex 0.172+ does not register update_plan by default. Opt in for Canvas
 // conversations, not the user's other clients or Canvas background workers.
@@ -70,6 +71,7 @@ type Run = {
   idleObservation?: { revision: number; at: number };
   terminalErrors: Map<string, Native>;
   completedItems: Set<string>;
+  replyPhases?: Map<string, string>;
   finishedTurns: Set<string>;
   assistants: Map<string, LocalAssistant[]>;
   assistantItems: Map<string, LocalAssistant>;
@@ -88,6 +90,7 @@ type Run = {
   queueWaitTimer?: ReturnType<typeof setTimeout>;
   preventQueueStart: boolean;
   settling: boolean;
+  settledReplyPreview?: string;
   contextEpoch: number;
   sentContext?: { enabled: boolean; epoch: number; entries: ContextItem[] };
   contextSending?: Promise<void>;
@@ -227,6 +230,7 @@ export class Agent {
   private readonly stopExitTool?: () => void;
   private readonly reviewJobs = new Map<string, ReviewJob>();
   private readonly reviewSettingChanges = new Map<string, object>();
+  private readonly notificationPreviews = new Map<string, { completed: number; text: string }>();
   private readonly contextJobs = new Map<string, { messages: string[]; controller: AbortController }>();
   private contextSettingEpoch = 0;
   private readonly usage: CodexUsageService;
@@ -732,7 +736,10 @@ export class Agent {
     if (event.type === 'agent_start' || event.type === 'message_start' && event.message.role === 'user') this.reviewInputChanged(run);
     // A run can serve many turns. Settlement only guards duplicate completion
     // for one turn boundary, so a new turn must make it eligible again.
-    if (event.type === 'agent_start' || event.type === 'compaction_start' && !run.view.transcript.busy) run.settling = false;
+    if (event.type === 'agent_start' || event.type === 'compaction_start' && !run.view.transcript.busy) {
+      run.settling = false;
+      run.settledReplyPreview = undefined;
+    }
     run.view.transcript = reduceTranscript(run.view.transcript, event);
     this.applyEventState(run, event);
     const active = run === this.active;
@@ -740,7 +747,7 @@ export class Agent {
     if (event.type === 'agent_start' || event.type === 'agent_settled' || event.type === 'compaction_start') this.publishRuns();
     if (event.type === 'agent_settled') {
       this.startReview(run);
-      if (active || this.background.has(run.thread.id)) void this.complete(run.key, suppressGoalNotification(run.view.goal?.status)).catch(error => this.error(error));
+      if (active || this.background.has(run.thread.id)) void this.complete(run.key, suppressGoalNotification(run.view.goal?.status), event.aborted ? undefined : run.settledReplyPreview).catch(error => this.error(error));
       this.refreshState(run, active);
       if (active) {
         void this.usage.refresh();
@@ -755,12 +762,28 @@ export class Agent {
     }
     if (event.type === 'session_info_changed' || (event.type === 'message_end' && event.message.role === 'user')) this.publish('sessions-changed', null);
   }
-  private async complete(path: string, notificationSuppressed: boolean) {
+  private async complete(path: string, notificationSuppressed: boolean, preview?: string) {
     const next = await this.sessions.metadata.update(metadata => {
       const old = metadata.sessionActivity?.[path];
       return { ...metadata, sessionActivity: { ...metadata.sessionActivity, [path]: { completed: Math.max(Date.now(), (old?.completed ?? 0) + 1), read: old?.read ?? 0, ...(notificationSuppressed ? { notificationSuppressed: true } : {}) } } };
     });
+    // Keep reply excerpts out of persisted metadata and out of broadcasts.
+    // Only a tab preparing the exact unread notification requests its preview.
+    this.notificationPreviews.delete(path);
+    const receipt = next.sessionActivity?.[path];
+    if (preview && receipt) {
+      this.notificationPreviews.set(path, { completed: receipt.completed, text: preview });
+      while (this.notificationPreviews.size > 128) this.notificationPreviews.delete(this.notificationPreviews.keys().next().value!);
+    }
     this.publish('metadata', next);
+  }
+  unreadNotificationPreview(path: string, completed: number) {
+    const metadata = this.sessions.metadata.get();
+    const receipt = metadata.sessionActivity?.[path];
+    const preview = this.notificationPreviews.get(path);
+    if (receipt?.completed !== completed || receipt.read >= completed || receipt.notificationSuppressed ||
+        metadata.archivedSessions?.includes(path) || preview?.completed !== completed) return undefined;
+    return preview.text;
   }
   async markRead(path: string, completed: number) {
     if (!Number.isSafeInteger(completed) || completed < 1) throw new Error('Invalid completion receipt.');
@@ -2094,7 +2117,7 @@ export class Agent {
       await this.retireActive();
       this.activate(candidate);
       this.publish('metadata', next);
-      if (!candidate.view.transcript.busy) await this.complete(key, suppressGoalNotification(candidate.view.goal?.status)).catch(error => this.error(error));
+      if (!candidate.view.transcript.busy) await this.complete(key, suppressGoalNotification(candidate.view.goal?.status), candidate.settledReplyPreview).catch(error => this.error(error));
       this.recordContexts(candidate, replacement);
       return { cwd: this.view.cwd, state: this.view.state };
     } finally {
@@ -2413,6 +2436,8 @@ export class Agent {
       return;
     }
     if (item.type === 'agentMessage') {
+      const phase = text(item.phase);
+      if (phase) (run.replyPhases ??= new Map()).set(item.id, phase);
       const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
       if (assistant.textBlocks.has(item.id)) return;
       const index = assistant.message.content.length;
@@ -2463,6 +2488,8 @@ export class Agent {
       return;
     }
     if (item.type === 'agentMessage') {
+      const phase = text(item.phase);
+      if (phase) (run.replyPhases ??= new Map()).set(item.id, phase);
       const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
       const index = assistant.textBlocks.get(item.id) ?? 0;
       const content = text(item.text) ?? '';
@@ -2788,6 +2815,25 @@ export class Agent {
     }
     if (run.activeTurnId === turn.id) run.activeTurnId = undefined;
     this.finishAssistants(run, turn);
+    run.settledReplyPreview = undefined;
+    if (turn.status === 'completed') {
+      const nativeReplies = new Map(array(turn.items).map(nativeItem).flatMap(item =>
+        item?.type === 'agentMessage' ? [[item.id, item] as const] : []));
+      // Use authoritative final messages when available; older servers did
+      // not mark phases, so only use unmarked text in that legacy shape.
+      const replies = [...nativeReplies.values()].map(item => ({ text: text(item.text) ?? '', phase: text(item.phase) ?? run.replyPhases?.get(item.id) }));
+      for (const segment of run.assistants.get(turn.id) ?? []) {
+        for (const block of segment.message.content) {
+          if (block.type === 'text' && block.itemId && !nativeReplies.has(block.itemId) && run.completedItems.has(block.itemId)) {
+            replies.push({ text: block.text, phase: run.replyPhases?.get(block.itemId) });
+          }
+        }
+      }
+      const hasPhases = replies.some(reply => reply.phase);
+      const reply = replies.findLast(({ text, phase }) => text.trim() &&
+        (hasPhases ? phase === 'final_answer' || phase === 'finalAnswer' : !phase));
+      if (reply) run.settledReplyPreview = notificationPreview(reply.text);
+    }
     this.collectReview(run, turn.id);
     if (!run.activeTurns.size) return this.continueOrSettle(run, turn.status === 'interrupted');
   }

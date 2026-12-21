@@ -17,6 +17,7 @@ const paths = {
   plus: 'M12 5v14M5 12h14',
   more: 'M5 12h.01M12 12h.01M19 12h.01',
   arrow: 'M12 20V4m-7 7 7-7 7 7',
+  disconnected: 'M3 9a14 14 0 0 1 4-2m4-1c3.6-.3 7.1.7 10 3M6 12a9 9 0 0 1 4-1.8m5 .4a9 9 0 0 1 3 1.4m-9 3a5 5 0 0 1 4.7-1.1M12 18h.01M3 3l18 18',
   externalLink: 'M13 4h7v7m0-7-9 9m7 0v5a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h5',
   stop: 'M7 7h10v10H7z',
   close: 'm6 6 12 12M18 6 6 18',
