@@ -1,6 +1,6 @@
 import { readdir, lstat, open } from 'node:fs/promises';
 import { join } from 'node:path';
-import { BUILT_IN_TOOL_RENDERING_RULES, validateToolRenderingRules, type ToolRenderingRule } from '../tool-rendering.ts';
+import { BUILT_IN_TOOL_RENDERING_RULES, isBuiltinCompilerExecutable, validateToolRenderingRules, type ToolRenderingRule } from '../tool-rendering.ts';
 
 // Bundled recognizers are code, not overridable rules in this directory.
 const builtinShell = /^(?:cat|nl|sed|head|tail|get-content|rg|grep|ls|get-childitem|gci|dir|git|sleep|start-sleep|python(?:3(?:\.\d+)?)?|py|perl|echo|printf|tee|set-content|add-content|out-file|tee-object)$/i;
@@ -35,7 +35,7 @@ export async function readToolRenderingFiles(directory: string, existing: readon
       } finally { await file.close(); }
       const rule = validateToolRenderingRules([JSON.parse(text)])[0];
       if (rule.id.startsWith('builtin-') ||
-          rule.match === 'shell' && (builtinShell.test(rule.target.replace(/\.exe$/i, '')) ||
+          rule.match === 'shell' && (builtinShell.test(rule.target.replace(/\.exe$/i, '')) || isBuiltinCompilerExecutable(rule.target) ||
             BUILT_IN_TOOL_RENDERING_RULES.some(builtin => builtin.target === rule.target.toLowerCase().replace(/\.exe$/i, ''))) ||
           rule.match === 'native' && builtinNative.has(rule.target)) throw new Error('Matches built-in rendering');
       // An added file cannot replace a saved rule or another file's match.

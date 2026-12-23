@@ -5,7 +5,8 @@ import './tool-rendering-settings.css';
 const builtIns = [
   { target: 'File reads', icon: 'file' }, { target: 'File edits', icon: 'edit' },
   { target: 'Directory listing', icon: 'folder' }, { target: 'Git status and diff', icon: 'git' },
-  { target: 'Python', icon: 'python' }, { target: 'Node.js', icon: 'node' }, { target: 'npm / npx', icon: 'npm' }, { target: 'Sleep', icon: 'sleep' },
+  { target: 'Python', icon: 'python' }, { target: 'Node.js', icon: 'node' }, { target: 'npm / npx', icon: 'npm' },
+  { target: 'Rust', icon: 'rust' }, { target: 'C++', icon: 'cpp' }, { target: 'Sleep', icon: 'sleep' },
   ...BUILT_IN_TOOL_RENDERING_RULES,
 ];
 const category = { shell: 'Shell', native: 'Native', mcp: 'MCP' } as const;

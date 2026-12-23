@@ -20,6 +20,8 @@ test('file rules are read-only in Canvas, retain legacy rules, and cannot replac
     ['npm', npm],
     ['legacy-conflict', { ...legacy, id: 'different', target: 'MAKE.exe' }],
     ['built-in-conflict', { ...npm, id: 'cat', target: 'Cat.exe' }],
+    ['rust-conflict', { ...npm, id: 'cargo', target: 'cargo.exe' }],
+    ['cpp-conflict', { ...npm, id: 'clangpp', target: 'clang++.exe' }],
     ['dupe-a', { ...npm, id: 'a', target: 'curl' }],
     ['dupe-b', { ...npm, id: 'b', target: 'Curl.exe' }],
   ] as const) await writeFile(join(rulesDir, name + '.json'), JSON.stringify(rule));

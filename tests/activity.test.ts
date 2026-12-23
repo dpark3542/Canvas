@@ -119,6 +119,29 @@ test('Node.js and npm-family commands use distinct icons without relabeling the 
   }
 });
 
+test('Rust and C++ commands use their language marks across platforms and compiler versions', () => {
+  for (const [command, icon] of [
+    ['cargo test', 'rust'], ['rustc main.rs', 'rust'], ['rustfmt src/main.rs', 'rust'],
+    ['/home/user/.cargo/bin/cargo check', 'rust'], ['rustup toolchain list', 'rust'],
+    [String.raw`C:\Users\me\.cargo\bin\cargo.exe test`, 'rust'],
+    ['g++ -std=c++20 main.cpp -o main', 'cpp'], ['clang++-19 -Wall main.cc', 'cpp'],
+    ['c++ main.cpp', 'cpp'], ['x86_64-w64-mingw32-g++-14 main.cpp', 'cpp'],
+    [String.raw`& "C:\Program Files\LLVM\bin\clang++.exe" main.cpp`, 'cpp'],
+    ['cl /EHsc main.cpp', 'cpp'], ['clang -x c++ -', 'cpp'], ['gcc main.cpp', 'cpp'],
+    ['clang main.c', 'terminal'], ['g++ -x c main.c', 'terminal'], ['cl main.c', 'terminal'],
+    ['echo cargo rustc g++', 'terminal'], ['cmake --build build', 'terminal'], ['not-g++ main.cpp', 'terminal'],
+  ] as const) {
+    for (const state of ['running', 'complete', 'error'] as const) {
+      const display = toolPresentation('bash', { command }, state);
+      assert.equal(display.icon, icon, command);
+      assert.equal(display.target, command);
+    }
+  }
+  const compound = toolPresentation('bash', { command: 'cargo check; g++ main.cpp -o main; cat README.md' }, 'complete');
+  assert.deepEqual(compound.steps?.map(step => step.presentation.icon), ['rust', 'cpp', 'file']);
+  assert.equal(compound.icon, 'terminal');
+});
+
 test('sleep calls show the sleep emoji semantic and requested duration without hiding commands or guessing from compound expressions', () => {
   for (const [name, args, hint] of [
     ['sleep', { durationMs: 30_000 }, '30s'],
@@ -168,11 +191,6 @@ test('simple shell file reads look like the native read tool and retain their co
     ["cat src/main.py | head -n 15", 'main.py'],
     ["Get-Content -LiteralPath 'C:/project/demo.ps1' -TotalCount 10", 'demo.ps1'],
     ['cat a.txt b.txt', '2 files'],
-    ["/bin/zsh -lc 'cat a.txt && cat b.txt'", '2 files'],
-    ['cat a.txt;\n\ncat b.txt', '2 files'],
-    ['cat a.txt; cat a.txt', 'a.txt'],
-    ["nl -ba a.ts | head -n 10\ncat 'two words.py'", '2 files'],
-    [`powershell -NoProfile -Command "Get-Content -LiteralPath 'C:/one file.txt'; cat 'C:/two file.txt'"`, '2 files'],
     ["/bin/zsh -lc 'nl -ba main.cpp'", 'main.cpp'],
   ]) {
     for (const [state, label] of [['running', 'Reading'], ['complete', 'Read'], ['error', 'Read failed'], ['incomplete', 'Read not completed']] as const) {
@@ -193,6 +211,24 @@ test('simple shell file reads look like the native read tool and retain their co
     'cat "$FILE"', 'cat *.txt', 'cat', 'nl -ba', 'tail -f file',
     "nl -ba file | sed -n '1p' other", "cat file; rm other",
   ]) assert.notEqual(toolPresentation('bash', { command }, 'complete').kind, 'read', command);
+});
+
+test('compound calls are split before classification and retain their shared native command', () => {
+  for (const [command, hints] of [
+    ["/bin/zsh -lc 'cat a.txt && cat b.txt'", ['a.txt', 'b.txt']],
+    ['cat a.txt;\n\ncat b.txt', ['a.txt', 'b.txt']],
+    ['cat a.txt; cat a.txt', ['a.txt', 'a.txt']],
+    ["nl -ba a.ts | head -n 10\ncat 'two words.py'", ['a.ts', 'two words.py']],
+    [`powershell -NoProfile -Command "Get-Content -LiteralPath 'C:/one file.txt'; cat 'C:/two file.txt'"`, ['one file.txt', 'two file.txt']],
+  ] as const) {
+    const result = toolPresentation('bash', { command }, 'complete');
+    assert.equal(result.kind, 'command');
+    assert.equal(result.target, command);
+    assert.equal(result.hint, '2 commands');
+    assert.equal(result.rule, undefined);
+    assert.deepEqual(result.steps?.map(step => step.presentation.hint), hints);
+    assert.deepEqual(result.steps?.map(step => step.presentation.icon), ['file', 'file']);
+  }
 });
 
 test('explicit in-place and write commands share edit presentation without losing the real command', () => {

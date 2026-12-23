@@ -1,8 +1,8 @@
 import { gitDiffPatches, gitStatusGroups } from './git-tool-output.ts';
 import { code, type HighlightResult } from '@streamdown/code';
-import { useEffect, useMemo, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
+import { useEffect, useRef, useState, type ComponentPropsWithoutRef, type ReactNode, type Ref } from 'react';
 import type { ToolExecution, Transcript } from '../shared.ts';
-import { executionDuration, integrationLabel, shellCommandLabel, toolArguments, toolIntegration, toolPresentation, toolState, type ToolState } from './activity.ts';
+import { executionDuration, integrationLabel, shellCommandLabel, toolArguments, toolIntegration, toolPresentation, toolState, type ToolState, type DisplayStep } from './activity.ts';
 import { formatDuration } from './duration.ts';
 import { Icon } from './Icon.tsx';
 import { McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
@@ -11,7 +11,7 @@ import { inlinePython } from './python-command.ts';
 import { prettyToolJson } from './tool-json.ts';
 import { TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
-import { shellDisplayProducer, languageForFile, numberedLines, searchGroups, shellDisplaySteps, splitMatchedTokens, type ShellDisplayStep, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
+import { shellDisplayProducer, languageForFile, numberedLines, searchGroups, splitMatchedTokens, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
 import './tool-activity.css';
 
 export function ToolOutput({ content, mcp, rule, command, raw }: { content: unknown; mcp?: boolean; rule?: ToolRenderingRule; command?: string; raw?: boolean }) {
@@ -208,11 +208,30 @@ function ToolFormatSwitch({ raw, setRaw }: { raw: boolean; setRaw: (raw: boolean
   </span>;
 }
 
-type DisplayStep = ShellDisplayStep & { presentation: ReturnType<typeof toolPresentation> };
 function ShellStepTitle({ step }: { step: DisplayStep }) {
   const p = step.presentation;
   return <><ToolIcon kind={p.icon} customIcon={p.customIcon} />
     <span className="tool-hint" title={step.command}>{[p.label, p.hint].filter(Boolean).join(' ')}</span></>;
+}
+
+// Fixed-size rounded ends and a center curve keep the brace looking the
+// same for two rows or dozens; only the straight stems stretch.
+function ToolGroupBrace() {
+  return <span className="tool-group-brace" aria-hidden="true">
+    <svg viewBox="0 0 10 6"><path d="M1 .75 C3.5 .75 5 2.5 5 6" /></svg>
+    <span className="tool-group-brace-stem" />
+    <svg viewBox="0 0 10 10"><path d="M5 0 C5 3.5 6.5 5 9 5 C6.5 5 5 6.5 5 10" /></svg>
+    <span className="tool-group-brace-stem" />
+    <svg viewBox="0 0 10 6"><path d="M5 0 C5 3.5 3.5 5.25 1 5.25" /></svg>
+  </span>;
+}
+function ShellStepInput({ step, source }: { step: DisplayStep; source?: string }) {
+  const input = step.presentation.rule?.input;
+  const script = (!input || input === 'auto' || input === 'python') ? inlinePython(step.headlineCommand) : undefined;
+  const props = { className: 'tool-arguments', 'data-annotation-source': source };
+  if (script) return <ToolCode {...props} source={script} language="python" />;
+  if (input === 'json') return <ToolCode {...props} source={JSON.stringify({ command: step.command }, null, 2)} language="json" />;
+  return <pre {...props}>{step.command}</pre>;
 }
 
 function ToolDetailCard({ command, args, raw, execution, state, busy, source, edit, mcp, rule, rawMode, steps }: {
@@ -250,7 +269,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
       <div className="tool-command-steps">{steps.map((step, index) => <section className="tool-command-step" key={index}>
         <div className="tool-step-title"><ShellStepTitle step={step} /></div>
         <div className="tool-card-content">
-          <pre className="tool-arguments" data-annotation-source={argSource ? `${argSource}|${index}` : undefined}>{step.command}</pre>
+          <ShellStepInput step={step} source={argSource ? `${argSource}|${index}` : undefined} />
           <ToolCopy text={step.command} label={`Copy command ${index + 1}`} />
         </div>
       </section>)}</div>
@@ -331,22 +350,18 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const liveTitle = useMcpToolTitle(liveId === id ? undefined : liveServer, liveExecution?.toolName ?? name);
   const liveHint = (livePresentation.rule?.headline ? undefined : liveId === id ? operation : liveTitle) ?? livePresentation.hint;
   const command = presentation.kind === 'command' ? presentation.target || undefined : 'sourceCommand' in presentation ? presentation.sourceCommand : undefined;
-  const cwd = (actual as { cwd?: string } | undefined)?.cwd;
-  const steps = useMemo(() => {
-    if (!command || integrationName || !['bash', 'powershell', 'commandExecution'].includes(name)) return;
-    return shellDisplaySteps(command)?.map(step => ({
-      ...step, presentation: toolPresentation(name, { command: step.headlineCommand, cwd }, 'complete', rules),
-    }));
-  }, [command, integrationName, name, cwd, rules]);
+  const steps = presentation.steps;
   const shownHint = integrationName && operation && !presentation.rule?.headline ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation}</span></> : presentation.hint;
   const hintTitle = integrationName ? name : presentation.kind === 'read' || presentation.kind === 'edit' ? presentation.target : presentation.hint;
   const duration = <ToolCallDuration execution={execution} state={state} />;
   const toggle = <ToolFormatSwitch raw={rawMode} setRaw={setRawMode} />;
   const summary = steps && !embedded ? <>
-    <span className="tool-group-stack">{steps.map((step, index) => <span className="tool-group-row" key={index}>
-      <ShellStepTitle step={step} />
-      {index === steps.length - 1 && <ToolCallDuration execution={execution} state={state} title="Total shell call duration" />}
-    </span>)}</span>
+    <span className="tool-group-layout">
+      <span className="tool-group-stack">{steps.map((step, index) => <span className="tool-group-row" key={index}><ShellStepTitle step={step} /></span>)}</span>
+      <span className="tool-group-timing"><ToolGroupBrace />
+        <ToolCallDuration execution={execution} state={state} title="Total shell call duration" />
+      </span>
+    </span>
     <span className="tool-group-title"><ToolIcon kind="terminal" />Shell command</span>
     <span className="tool-group-duration">{duration}</span>{toggle}
   </> : <>

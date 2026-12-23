@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inlinePython, isPythonCommand } from '../src/python-command.ts';
+import { toolPresentation } from '../src/activity.ts';
 
 test('extracts literal Python from launcher wrappers, inline flags, and script input', () => {
   const script = 'def f(x):\n    return x + 1\n\nprint(f(4))';
@@ -13,6 +14,24 @@ test('extracts literal Python from launcher wrappers, inline flags, and script i
   assert.equal(inlinePython(`/bin/zsh -lc 'python -c "print(2 + 3)"'`), 'print(2 + 3)');
   assert.equal(inlinePython(String.raw`"C:\Program Files\Python\python.exe" -u -c 'print("hi")'`), 'print("hi")');
   assert.equal(inlinePython(String.raw`python -c "print(\"hi\")"`), 'print("hi")');
+});
+
+test('recognizes shell-escaped inline Python as the actual interpreter, not a quoted shell', () => {
+  const cases = [
+    [String.raw`/bin/zsh -lc 'python -c '"'"'print("hi")'"'"''`, 'print("hi")'],
+    [String.raw`/bin/bash -lc 'python -c '\''print("hi")'\'''`, 'print("hi")'],
+    [String.raw`/bin/zsh -lc "python -c 'print(\"hi\")'"`, 'print("hi")'],
+    [String.raw`/bin/zsh -lc "python -c \"print('hi')\""`, "print('hi')"],
+    [String.raw`powershell.exe -Command "python -c 'print(''hi'')'"`, "print('hi')"],
+    [String.raw`python -c "print('a\nb')"`, String.raw`print('a\nb')`],
+  ] as const;
+  for (const [command, source] of cases) {
+    assert.equal(inlinePython(command), source);
+    assert.equal(isPythonCommand(command), true);
+    const view = toolPresentation('bash', { command }, 'complete');
+    assert.equal(view.icon, 'python');
+    assert.equal(view.target, command);
+  }
 });
 test('leaves file invocations, shell expansion, and mixed commands unchanged', () => {
   for (const command of [

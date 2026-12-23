@@ -36,6 +36,24 @@ test('conversation arrows jump only between user messages, including across a hi
     await session.press('ArrowDown');
     await expectAtReadingLine(message(number + 4));
 
+    // Each key targets exactly one previous message even while visual
+    // movement is in progress. The next paint must be intermediate.
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    const motion = await session.evaluate(async pane => {
+      const origin = pane.scrollTop;
+      pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      pane.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
+      await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+      return { origin, intermediate: pane.scrollTop };
+    });
+    await expectAtReadingLine(message(number + 2));
+    const end = await session.evaluate(pane => pane.scrollTop);
+    expect(motion.intermediate).toBeLessThan(motion.origin);
+    expect(motion.intermediate).toBeGreaterThan(end);
+    await session.press('ArrowDown');
+    await session.press('ArrowDown');
+    await expectAtReadingLine(message(number + 4));
+
     const scroll = () => session.evaluate(element => element.scrollTop);
     const priorScroll = await scroll();
     const composer = page.getByRole('textbox', { name: 'Prompt', exact: true });

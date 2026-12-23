@@ -1,15 +1,18 @@
-import { BUILT_IN_TOOL_RENDERING_RULES, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
+import { BUILT_IN_TOOL_RENDERING_RULES, shellExecutableName, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { shellCommandLabel } from './shell-command.ts';
+import { inlinePython } from './python-command.ts';
 
 const limit = 32_000;
 const lineLimit = 800;
 
 // Read only the shape of a simple invocation. Never execute or interpolate it.
 export function simpleShellArgs(command: string) {
-  const body = shellCommandLabel(command);
-  if (body.length > limit || /[\r\n]/.test(body)) return;
+  const body = shellCommandLabel(command).replace(/^&[ \t]+/, '');
+  if (body.length > limit) return;
   const args: string[] = [];
-  const token = /\s*(?:"([^"\r\n]*)"|'([^'\r\n]*)'|([^\s"'|&;<>()]+))(?=\s|$)/gy;
+  // Quoted newlines belong to one argument; unquoted newlines separate
+  // commands and must never be swallowed as token whitespace.
+  const token = /[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s"'|&;<>()]+))(?=[ \t]|$)/gy;
   while (token.lastIndex < body.length) {
     const match = token.exec(body);
     if (!match) return;
@@ -17,30 +20,38 @@ export function simpleShellArgs(command: string) {
   }
   return args.length ? args : undefined;
 }
-const executable = (name: string) => name.split(/[\\/]/).at(-1)?.replace(/\.exe$/i, '').toLowerCase();
+const executable = shellExecutableName;
+// Merging stderr into stdout is common with compiler/test commands. Unlike
+// a file redirect, this does not add another source or sink to the pipe.
+const stderrMergeAt = (body: string, i: number) => body.startsWith('2>&1', i) &&
+  (i === 0 || /[ \t]/.test(body[i - 1])) && (i + 4 === body.length || /[ \t|;]/.test(body[i + 4]));
 // Split only simple, literal pipelines. Never treat compound shell syntax
 // or a pipe in a quote or comment as a boundary.
 function pipeStages(body: string) {
-  if (!body || body.length > limit || /[\r\n]/.test(body)) return;
+  if (!body || body.length > limit) return;
   const stages: string[] = [];
-  let quote = '', start = 0;
+  let quote = '', start = 0, merged = false;
   for (let i = 0; i < body.length; i++) {
     const ch = body[i];
     if (quote !== "'" && (ch === '`' || ch === '$' || (ch === '\\' && /[ "'|&;<>#()]/.test(body[i + 1] ?? '')))) return;
     if (quote) { if (ch === quote) quote = ''; continue; }
     if (ch === '"' || ch === "'") { quote = ch; continue; }
+    if (i === 0 && ch === '&' && /[ \t]/.test(body[1] ?? '')) continue; // PowerShell call operator
+    if (ch === '\r' || ch === '\n') return;
+    if (!stages.length && stderrMergeAt(body, i)) { merged = true; i += 3; continue; }
     if ('#&;<>()'.includes(ch)) return;
     if (ch === '|') {
       if (stages.length >= 8) return;
       stages.push(body.slice(start, i).trim());
+      if (body[i + 1] === '&') { merged = true; i++; }
       start = i + 1;
     }
   }
   if (quote) return;
   stages.push(body.slice(start).trim());
-  if (stages.length > 1 && stages.every(Boolean)) return stages;
+  if (stages.length > 1 && stages.every(Boolean)) return { stages, merged };
 }
-function stdinLimiter(args: string[] | undefined) {
+function stdinOnlyPreviewFilter(args: string[] | undefined) {
   if (!args) return false;
   const [binary, ...options] = args;
   const app = executable(binary);
@@ -51,6 +62,14 @@ function stdinLimiter(args: string[] | undefined) {
   }
   if (app === 'sed') return sedPrintOperands(options)?.length === 0;
   if (app === 'select-object') return options.length === 2 && /^-(?:First|Last)$/i.test(options[0]) && /^\d+$/.test(options[1]);
+  // These are literal stdin-only, line-preserving transforms. Do not
+  // accept options that change output shape, read a second file, or write.
+  if (app === 'cat') return options.length === 0 || options.length === 1 && options[0] === '-';
+  if (app === 'sort' || app === 'uniq') {
+    if (options.at(-1) === '-') options.pop();
+    return options.every(option => app === 'sort' ? /^-(?:[rfnu]+)$/.test(option) || /^--(?:reverse|ignore-case|numeric-sort|unique)$/.test(option)
+      : /^-(?:[udi]+)$/.test(option) || /^--(?:unique|repeated|ignore-case)$/.test(option));
+  }
   return false;
 }
 function sedPrintOperands(args: string[]) {
@@ -60,11 +79,18 @@ function sedPrintOperands(args: string[]) {
   return args.slice(offset + 1);
 }
 function limitedCommand(command: string) {
-  const stages = pipeStages(shellCommandLabel(command));
-  if (!stages) return;
-  const [headline, ...filters] = stages;
+  const pipeline = pipeStages(shellCommandLabel(command));
+  if (!pipeline) return;
+  const [producer, ...filters] = pipeline.stages;
+  const headline = producer.replace(/[ \t]+2>&1$/, '');
   const args = simpleShellArgs(headline);
-  if (args && validProducer(args[0]) && filters.every(stage => stdinLimiter(simpleShellArgs(stage)))) return { args, headline };
+  const filterArgs = filters.map(simpleShellArgs);
+  if (args && validProducer(args[0]) && filterArgs.every(stdinOnlyPreviewFilter)) return {
+    args, headline,
+    // Sorting/deduplication can invalidate the structure of a patch,
+    // numbered source, JSON, etc. Keep its exact output in that case.
+    transformed: pipeline.merged || filterArgs.some(tokens => ['sort', 'uniq'].includes(executable(tokens?.[0] ?? '') ?? '')),
+  };
 }
 // Only presentation uses the producer; native input and output remain intact.
 export const shellDisplayProducer = (command: string) => limitedCommand(command)?.headline ?? command;
@@ -96,9 +122,10 @@ function shellSequence(body: string, strict = false) {
   let quote = '', start = 0;
   for (let i = 0; i < body.length; i++) {
     const ch = body[i];
-    if (ch === '\\' && /[\r\n"';&|]/.test(body[i + 1] ?? '')) return;
+    if (quote !== "'" && ch === '\\' && /[\r\n"';&|]/.test(body[i + 1] ?? '')) return;
     if (strict && quote !== "'" && (ch === '`' || ch === '$')) return;
     if (quote) { if (ch === quote) quote = ''; continue; }
+    if (strict && stderrMergeAt(body, i)) { i += 3; continue; }
     if (strict && /[#^<>(){}]/.test(ch)) return;
     if (strict && ch === '\\' && /\s/.test(body[i + 1] ?? '')) return;
     if (ch === '"' || ch === "'") { quote = ch; continue; }
@@ -120,7 +147,8 @@ function shellSequence(body: string, strict = false) {
   return stages;
 }
 
-const validProducer = (name: string) => /^[\w.\/\\:-]+$/.test(name) && !/^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|time|coproc|end|foreach|switch|begin|try|catch|finally)$/i.test(name);
+const validProducer = (name: string) => /^[\w.+:-]+$/.test(name.split(/[\\/]/).at(-1) ?? '') &&
+  !/[$`|;&<>\r\n]/.test(name) && !/^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|time|coproc|end|foreach|switch|begin|try|catch|finally)$/i.test(name);
 export type ShellDisplayStep = { command: string; headlineCommand: string };
 export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefined {
   const stages = shellSequence(shellCommandLabel(command), true);
@@ -133,6 +161,12 @@ export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefin
     }
     const args = simpleShellArgs(stage);
     if (args && validProducer(args[0])) {
+      steps.push({ command: stage, headlineCommand: stage });
+      continue;
+    }
+    // A fully known inline Python argument can span lines. Its internal
+    // newlines belong to the Python source, not separate shell invocations.
+    if (inlinePython(stage) !== undefined) {
       steps.push({ command: stage, headlineCommand: stage });
       continue;
     }
@@ -195,7 +229,7 @@ function singleShellFileRead(body: string): { executable: string; paths: string[
   if (files[0] === '--') files = files.slice(1);
   if (!files.length || !files.every(literalPath)) return;
   // Common slices of a read are still reads (nl file | sed -n '1,80p').
-  if (!rest.every(stdinLimiter)) return;
+  if (!rest.every(stdinOnlyPreviewFilter)) return;
   return { executable: app, paths: files };
 }
 
@@ -367,7 +401,8 @@ export function selectToolRenderingRule(rules: readonly ToolRenderingRule[], nam
     return !server && rule.target === name;
   };
   const git = gitInspection(args);
-  return rules.find(matches) ?? (git ? gitRules[git] : read?.compound ? undefined : BUILT_IN_TOOL_RENDERING_RULES.find(matches));
+  const rule = rules.find(matches) ?? (git ? gitRules[git] : read?.compound ? undefined : BUILT_IN_TOOL_RENDERING_RULES.find(matches));
+  return rule && shell && !server && limitedCommand(command)?.transformed ? { ...rule, output: 'text' } : rule;
 }
 
 const suffixes: Record<string, ToolRenderingLanguage> = {
@@ -384,8 +419,9 @@ export function numberedLines(raw: string, command: string) {
   if (lines.length > lineLimit) return;
   const parsed = lines.map(line => /^ *(\d+)\t(.*)$/.exec(line));
   if (!parsed.some(Boolean) || parsed.some((match, index) => !match && lines[index].trim())) return;
-  const args = simpleShellArgs(command);
-  const read = shellFileRead(command);
+  const producer = shellDisplayProducer(command);
+  const args = simpleShellArgs(producer);
+  const read = shellFileRead(producer);
   const language = read?.paths.length === 1 ? languageForFile(read.paths[0]) : args && languageForFile(args.at(-1) ?? '');
   return { numbers: parsed.map(line => line?.[1] ?? ''), source: parsed.map((line, i) => line?.[2] ?? lines[i]).join('\n'), language };
 }

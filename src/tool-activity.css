@@ -58,13 +58,17 @@
 /* These use the transcript's normal row rhythm. Only the underlying
    disclosure and its fullscreen target are shared. */
 .tool-block-grouped:not([data-box-expanded]) > summary { display: block; }
+.tool-group-layout { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: stretch; }
 .tool-group-stack { display: grid; gap: var(--activity-row-gap, 6px); min-width: 0; }
 .tool-group-row, .tool-group-title, .tool-step-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .tool-group-row { min-height: var(--activity-row-height, 28px); justify-self: start; max-width: 100%; }
-.tool-block-grouped:not([data-box-expanded]) > summary:hover { color: inherit; }
-.tool-group-row:hover { color: var(--text); }
+.tool-block-grouped:not([data-box-expanded]) > summary:hover .tool-group-stack { color: var(--text); }
+.tool-group-timing { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.tool-group-brace { align-self: stretch; width: 10px; flex: none; margin-block: calc(var(--activity-row-height, 28px) / 2); display: grid; grid-template-rows: 6px minmax(0, 1fr) 10px minmax(0, 1fr) 6px; color: var(--activity-text); opacity: .7; }
+.tool-group-brace > svg { display: block; width: 10px; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; overflow: visible; }
+.tool-group-brace-stem { justify-self: center; width: 1.2px; background: currentColor; }
 .tool-group-title, .tool-group-duration, .tool-block > summary > .tool-output-mode { display: none; }
-.tool-block[data-box-expanded] > summary > .tool-group-stack { display: none; }
+.tool-block[data-box-expanded] > summary > .tool-group-layout { display: none; }
 .tool-block[data-box-expanded] > summary > :is(.tool-group-title, .tool-group-duration, .tool-output-mode) { display: flex; }
 .tool-block[data-box-expanded] > summary > .tool-output-mode,
 .codex-nested-tool > .activity-row > .tool-output-mode {

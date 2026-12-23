@@ -3,6 +3,64 @@ import { expect, test } from '@playwright/test';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
+test('Rust and C++ icons load at the native tool size in single and split calls', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'compiler-icons'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('compiler-tool-icons');
+    await prompt.press('Enter');
+    await expect(page.getByText('Fixture compiler commands complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const rust = page.locator('.codex-tool-row > summary [data-tool-icon="rust"] img');
+    const cpp = page.locator('.codex-tool-row > summary [data-tool-icon="cpp"] img');
+    for (const icons of [rust, cpp]) {
+      await expect(icons).toHaveCount(2);
+      await expect.poll(() => icons.evaluateAll(nodes => nodes.every(node => {
+        const image = node as HTMLImageElement;
+        const { width, height } = image.getBoundingClientRect();
+        return image.complete && image.naturalWidth > 0 && width === 16 && height === 16;
+      }))).toBe(true);
+    }
+    const group = page.locator('.codex-tool-row.tool-block-grouped > summary');
+    expect(await group.locator('.tool-group-row [data-tool-icon]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-icon')))).toEqual(['rust', 'cpp', 'search']);
+    await group.locator('.tool-group-brace').click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(overlay.locator('.tool-command-step')).toHaveCount(3);
+    await expect(overlay.locator('.tool-command-step .tool-arguments')).toHaveText(['cargo test | tail', 'clang++ main.cpp | head', 'rg TODO src | head']);
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(overlay.locator('.tool-arguments')).toHaveText('cargo test | tail; clang++ main.cpp | head; rg TODO src | head');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('inline Python is recognized in native escaped shell commands and within split calls', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'inline-python'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('python-inline-tool-overlay');
+    await prompt.press('Enter');
+    await expect(page.getByText('Fixture inline Python complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const single = page.locator('.codex-tool-row:not(.tool-block-grouped) > summary').filter({ has: page.locator('[data-tool-icon="python"]') });
+    await expect(single).toHaveCount(1);
+    await single.click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'print("hi")');
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', "/bin/zsh -lc 'python -c '\"'\"'print(\"hi\")'\"'\"''");
+    await page.keyboard.press('Escape');
+    const group = page.locator('.codex-tool-row.tool-block-grouped > summary');
+    await expect(group.locator('.tool-group-row [data-tool-icon]')).toHaveCount(3);
+    expect(await group.locator('.tool-group-row [data-tool-icon]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-icon')))).toEqual(['file', 'python', 'search']);
+    await group.locator('.tool-group-row').nth(1).click();
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'x = 2;\nprint(x)');
+    await expect(overlay.getByRole('region', { name: 'Command output' })).toHaveJSProperty('textContent', 'readme\n2\nsrc/app.ts:TODO\n');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
 test('a shell tool discloses its command, output, and copy controls without a status badge', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'tool-cards'), dev: true, codex: fixture.codex });
@@ -156,6 +214,15 @@ test('compound shell input has one focus target and timer, and Raw copies native
     await expect(group).toHaveCount(1);
     await expect(steps.locator('.tool-hint')).toHaveText(['Searched for TODO', 'Read README.md', 'Read package.json']);
     await expect(group.locator('[data-tool-duration]:visible')).toHaveCount(1);
+    await expect(steps.locator('[data-tool-duration]')).toHaveCount(0);
+    await expect(group.locator('.tool-group-brace')).toBeVisible();
+    const timing = await group.locator('.tool-group-layout').evaluate(node => {
+      const rect = (selector: string) => node.querySelector(selector)!.getBoundingClientRect();
+      const stack = rect('.tool-group-stack'), bracket = rect('.tool-group-brace'), duration = rect('[data-tool-duration]');
+      return { right: bracket.left >= stack.right, center: Math.abs(bracket.top + bracket.height / 2 - duration.top - duration.height / 2) };
+    });
+    expect(timing.right).toBe(true);
+    expect(timing.center).toBeLessThan(1);
     await expect(group).toHaveCSS('border-top-width', '0px');
     await expect(group).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     const regular = page.locator('.codex-tool-row > summary').filter({ hasText: 'config.ts' });
@@ -174,7 +241,7 @@ test('compound shell input has one focus target and timer, and Raw copies native
     await expect.poll(geometry).toBe(true);
     await expect(steps.nth(1)).toHaveCSS('border-top-width', '0px');
     await expect(group.getByRole('button', { name: 'Raw' })).toBeHidden();
-    await steps.nth(1).click();
+    await group.locator('.tool-group-brace').click();
     const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
     const formatted = overlay.getByRole('button', { name: 'Formatted' });
     const raw = overlay.getByRole('button', { name: 'Raw', exact: true });

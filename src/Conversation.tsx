@@ -686,6 +686,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const earlierArmed = useRef(false);
   const followedSend = useRef<number | undefined>(undefined);
   const messageJump = useRef<string | undefined>(undefined);
+  const messageJumpFrame = useRef<number | undefined>(undefined);
   const pendingPrevious = useRef(false);
   const membership = useRef(new Map<string, string>());
   const reading = useRef(onReadingChange); reading.current = onReadingChange;
@@ -729,9 +730,16 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     const node = [...inner.current!.querySelectorAll<HTMLElement>('[data-message]')].find(node => node.getBoundingClientRect().bottom > top);
     anchor.current = node ? { node, top: node.getBoundingClientRect().top - top } : undefined;
   }
+  function stopMessageAnimation() {
+    if (messageJumpFrame.current !== undefined) cancelAnimationFrame(messageJumpFrame.current);
+    messageJumpFrame.current = undefined;
+  }
   function restorePosition() {
     const element = scroller.current;
     if (!element) return;
+    // Keyboard navigation owns the scroll position until its animation
+    // finishes; intrinsic-size corrections must not snap to the old anchor.
+    if (messageJumpFrame.current !== undefined) return;
     const previousTop = element.scrollTop;
     // A programmatic/user scroll can arrive between browser paint and React's
     // onScroll callback. Detect it before deciding whether to follow new output.
@@ -757,6 +765,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const jumpToLatest = useCallback((focusConversation = false) => {
     const element = scroller.current;
     if (!element) return;
+    stopMessageAnimation();
     messageJump.current = undefined;
     pendingPrevious.current = false;
     sticking.current = true;
@@ -789,6 +798,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     return () => observer.disconnect();
   }, []);
   useEffect(() => () => {
+    stopMessageAnimation();
     earlierAbort.current?.abort();
     earlierAbort.current = undefined;
     earlierPages.current.clear();
@@ -870,17 +880,50 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
 
     pendingPrevious.current = !target && direction === 'previous' && !!before && !error;
     if (!target) {
-      if (pendingPrevious.current && !loading) void loadEarlier('read');
+      if (pendingPrevious.current && !loading) {
+        stopMessageAnimation();
+        void loadEarlier('read');
+      }
       return;
     }
+    stopMessageAnimation();
     messageJump.current = target.dataset.messageKey;
     sticking.current = false;
     earlierArmed.current = false;
     setReadingEarlier(false);
-    element.scrollTop += getTop(target) - readingLine;
-    restoredScrollTop.current = lastScroll.current = element.scrollTop;
-    anchor.current = { node: target, top: getTop(target) - top };
-    reading.current(element.scrollHeight - element.scrollTop - element.clientHeight < 2);
+    const origin = element.scrollTop;
+    const destination = () => Math.max(0, Math.min(element.scrollHeight - element.clientHeight, element.scrollTop + getTop(target) - readingLine));
+    const finish = () => {
+      messageJumpFrame.current = undefined;
+      restoredScrollTop.current = lastScroll.current = element.scrollTop;
+      anchor.current = { node: target, top: getTop(target) - top };
+      reading.current(element.scrollHeight - element.scrollTop - element.clientHeight < 2);
+    };
+    const write = (position: number) => {
+      element.scrollTop = position;
+      restoredScrollTop.current = lastScroll.current = element.scrollTop;
+    };
+    if (matchMedia('(prefers-reduced-motion: reduce)').matches || Math.abs(destination() - origin) < 1) {
+      write(destination()); finish(); return;
+    }
+    reading.current(false);
+    restoredScrollTop.current = lastScroll.current = origin;
+    const start = performance.now();
+    const animate = (now: number) => {
+      if (scroller.current !== element || !target.isConnected) { stopMessageAnimation(); return; }
+      // A manual scrollbar move or another programmatic jump can land
+      // before its scroll event. Never overwrite that newer position.
+      if (Math.abs(element.scrollTop - lastScroll.current) > 1) {
+        stopMessageAnimation(); messageJump.current = undefined; return;
+      }
+      const t = Math.max(0, Math.min(1, (now - start) / 240));
+      // Ease toward the current destination even if content above changes size.
+      const end = destination();
+      const next = origin + (end - origin) * (1 - (1 - t) ** 3);
+      if (t === 1 || Math.abs(next - end) < 1) { write(end); finish(); }
+      else { write(next); messageJumpFrame.current = requestAnimationFrame(animate); }
+    };
+    messageJumpFrame.current = requestAnimationFrame(animate);
   }, [before, error, loading, loadEarlier]);
 
   useEffect(() => {
@@ -899,6 +942,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       return;
     }
     const element = scroller.current!;
+    stopMessageAnimation();
     sticking.current = false;
     messageJump.current = undefined;
     pendingPrevious.current = false;
@@ -1021,6 +1065,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     // A delayed scroll event from our prepend/resize correction must not replace
     // the retained anchor after an intervening intrinsic-size change.
     if (restoredScrollTop.current !== undefined && Math.abs(element.scrollTop - restoredScrollTop.current) < 1) return;
+    stopMessageAnimation();
     restoredScrollTop.current = undefined;
     messageJump.current = undefined;
     pendingPrevious.current = false;
@@ -1028,13 +1073,14 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     reading.current(element.scrollHeight - element.scrollTop - element.clientHeight < 2);
     if (element.scrollTop < lastScroll.current - 1) armEarlier(); else if (sticking.current) setReadingEarlier(false);
     lastScroll.current = element.scrollTop; rememberAnchor();
-  }} onWheel={event => { if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onTouchStart={event => { touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onKeyDown={event => {
+  }} onPointerDown={() => { if (messageJumpFrame.current !== undefined) { stopMessageAnimation(); messageJump.current = undefined; rememberAnchor(); } }} onWheel={event => { if (messageJumpFrame.current !== undefined) { stopMessageAnimation(); messageJump.current = undefined; rememberAnchor(); } if (!event.ctrlKey && event.deltaY < 0) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onTouchStart={event => { stopMessageAnimation(); touchY.current = event.touches[0]?.clientY; }} onTouchMove={event => { if (event.touches.length === 1 && touchY.current !== undefined && event.touches[0].clientY > touchY.current + 12) { sticking.current = false; restoredScrollTop.current = undefined; armEarlier(); } }} onKeyDown={event => {
     if (event.target !== event.currentTarget || event.defaultPrevented || event.nativeEvent.isComposing ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
       event.preventDefault();
       jumpUserMessage(event.key === 'ArrowUp' ? 'previous' : 'next');
     } else if (event.key === 'PageUp' || event.key === 'Home') {
+      stopMessageAnimation();
       sticking.current = false; restoredScrollTop.current = undefined; armEarlier();
     }
   }}>

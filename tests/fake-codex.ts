@@ -498,6 +498,21 @@ export class FakeCodex implements CodexRpc {
       this.answer(thread, turn, 'The Python commands finished.\n\n```python\nprint(5)\n```');
       return;
     }
+    if (prompt === 'python-inline-tool-overlay') {
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: "/bin/zsh -lc 'python -c '\"'\"'print(\"hi\")'\"'\"''", commandActions: [], aggregatedOutput: 'hi\n', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: "cat README.md; python -c 'x = 2;\nprint(x)'; rg TODO src | head -n 4", commandActions: [], aggregatedOutput: 'readme\n2\nsrc/app.ts:TODO\n', exitCode: 0 });
+      this.answer(thread, turn, 'Fixture inline Python complete.');
+      return;
+    }
+    if (prompt === 'compiler-tool-icons') {
+      for (const [command, aggregatedOutput] of [
+        ['cargo check 2>&1 | tail -n 5', 'Finished dev profile\n'],
+        ['g++ -std=c++20 main.cpp -o main |& head', 'Compiled\n'],
+        ['cargo test | tail; clang++ main.cpp | head; rg TODO src | head', 'test result: ok\nCompiled\nTODO\n'],
+      ]) this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput, exitCode: 0 });
+      this.answer(thread, turn, 'Fixture compiler commands complete.');
+      return;
+    }
     if (prompt === 'windows-tool-overlay') {
       const cmd = String.raw`"C:\WINDOWS\system32\cmd.exe" /c ' git status --short --branch'`;
       const powershell = String.raw`"C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -Command 'git ls-tree -r --full-tree HEAD'`;

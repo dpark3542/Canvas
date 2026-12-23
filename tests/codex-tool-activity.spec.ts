@@ -231,10 +231,10 @@ test('literal file reads share the read icon in live and completed activity with
     await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
     const preview = page.locator('.live-work-preview');
     const commands = ['cat src/main.ts', "sed -n '5,20p' src/other.ts", "nl -ba src/example.py | sed -n '1,80p'", 'cat src/one.ts; cat src/two.py'];
-    for (const [command, file] of commands.map((command, index) => [command, ['main.ts', 'other.ts', 'example.py', '2 files'][index]])) {
+    for (const [command, file] of commands.map((command, index) => [command, ['main.ts', 'other.ts', 'example.py', '2 commands'][index]])) {
       fixture.codex.addProgressCommand(command);
-      await expect(preview).toContainText(new RegExp('Read\\s*' + file.replace('.', '\\.' )));
-      await expect(preview.locator('[data-tool-icon="file"]')).toHaveCount(1);
+      await expect(preview).toContainText(file === '2 commands' ? /Ran\s*2 commands/ : new RegExp('Read\\s*' + file.replace('.', '\\.' )));
+      await expect(preview.locator(`[data-tool-icon="${file === '2 commands' ? 'terminal' : 'file'}"]`)).toHaveCount(1);
     }
     fixture.codex.addProgressCommand("sed -i 's/a/b/' file");
     await expect(preview).toContainText(/Edited\s*file/);

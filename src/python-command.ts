@@ -1,4 +1,4 @@
-import { shellCommandLabel } from './shell-command.ts';
+import { literalSingleQuotedWord, shellCommandLabel } from './shell-command.ts';
 
 const executable = String.raw`python(?:3(?:\.\d+)?)?(?:\.exe)?`;
 const launcher = String.raw`(?:&[ \t]+)?(?:"(?:[^"\n]+[\\/])?${executable}"|'(?:[^'\n]+[\\/])?${executable}'|(?:[^\s"'|;&<>]+[\\/])?${executable}|py(?:\.exe)?(?:[ \t]+-3(?:\.\d+)?)?)(?:[ \t]+-(?:u|B|I|E|S|s))*`;
@@ -9,6 +9,7 @@ const heredoc = new RegExp(String.raw`^${launcher}(?:[ \t]+-)?[ \t]*<<(-?)[ \t]*
 // Identify the interpreter invocation, regardless of whether its source is
 // available (a script path, module, stdin, or inline source).
 const startsPython = new RegExp(String.raw`^${launcher}(?=$|[\s<>])`, 'i');
+const powershellLauncher = /^\s*["']?(?:[^"'\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?["']?\s/i;
 
 export function isPythonCommand(command: string): boolean {
   const shell = shellCommandLabel(command).replace(/\r\n/g, '\n');
@@ -39,11 +40,12 @@ export function inlinePython(command: string): string | undefined {
   if (!argument) return;
   const psHere = /^@'\n([\s\S]*?)\n'@$/.exec(argument);
   if (psHere && !/^'@/m.test(psHere[1])) return psHere[1] || undefined;
-  const singleQuoted = /^'([^']*)'$/.exec(argument);
-  if (singleQuoted) return singleQuoted[1] || undefined;
+  const powershell = powershellLauncher.test(command);
+  if (powershell && /^'(?:[^']|'')*'$/.test(argument)) return argument.slice(1, -1).replace(/''/g, "'") || undefined;
+  const literal = literalSingleQuotedWord(argument);
+  if (literal !== undefined) return literal || undefined;
   // Decode only known literal escapes. Interpolation is left as a shell command.
-  const doubleQuoted = /^"((?:[^"\\$`]|\\["\\$`\n])*)"$/.exec(argument);
-  const powershell = /^\s*["']?(?:[^"'\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?["']?\s/i.test(command);
+  const doubleQuoted = /^"((?:[^"\\$`]|\\[^\r])*)"$/.exec(argument);
   if (doubleQuoted && !powershell) return doubleQuoted[1].replace(/\\(["\\$`\n])/g, (_, char) => char === '\n' ? '' : char) || undefined;
   if (doubleQuoted && !doubleQuoted[1].includes('\\')) return doubleQuoted[1] || undefined;
 }

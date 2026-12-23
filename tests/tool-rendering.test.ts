@@ -89,6 +89,23 @@ test('display-only command groups keep pipelines and quotes together', () => {
   ]) assert.equal(shellDisplaySteps(input), undefined, input);
 });
 
+test('split commands receive independent customizations, not the first matching rule for the whole call', () => {
+  const rules = validateToolRenderingRules([
+    { id: 'cat-custom', match: 'shell', target: 'cat', icon: 'file', headline: 'Open {target}' },
+    { id: 'rg-custom', match: 'shell', target: 'rg', icon: 'search', headline: 'Find {target}' },
+  ]);
+  const command = "cat first.txt; python -c 'x = 2;\nprint(x)'; rg needle src | head -n 3; cat second.txt";
+  const result = toolPresentation('bash', { command }, 'complete', rules);
+  assert.equal(result.rule, undefined);
+  assert.equal(result.customIcon, undefined);
+  assert.equal(result.target, command);
+  assert.deepEqual(result.steps?.map(step => step.presentation.rule?.id), ['cat-custom', undefined, 'rg-custom', 'cat-custom']);
+  assert.deepEqual(result.steps?.map(step => step.presentation.icon), ['file', 'python', 'search', 'file']);
+  assert.deepEqual(result.steps?.map(step => step.presentation.hint), ['Open first.txt', "python -c 'x = 2;\nprint(x)'", 'Find needle', 'Open second.txt']);
+  assert.equal(result.steps?.[2].command, 'rg needle src | head -n 3');
+  assert.equal(result.steps?.[2].headlineCommand, 'rg needle src');
+});
+
 test('rg pipelines with a literal line limit retain the search and its output renderer', () => {
   for (const suffix of ['head', 'head -20', 'head -n 20', 'head -n20', 'head --lines=20', 'head --lines 20', '/usr/bin/head -n 20', 'tail -n 20']) {
     const command = `rg -n "left|right" src | ${suffix}`;
@@ -122,6 +139,10 @@ test('literal output limits preserve the producer presentation, including custom
     ['nl -ba src/app.ts', "sed -n '2,4p'", 'file', 'numbered-lines'],
     ['jq . data.json', 'head -c 200', 'terminal', 'json'],
     ['python3 script.py', 'tail -n 5', 'python', undefined],
+    ['cargo test', 'tail -n 5', 'rust', undefined],
+    ['g++ main.cpp -o main', 'head -n 20', 'cpp', undefined],
+    [String.raw`& "C:\Program Files\LLVM\bin\clang++.exe" main.cpp`, 'Select-Object -First 8', 'cpp', undefined],
+    ["python -c 'x = 2;\nprint(x)'", 'head', 'python', undefined],
     ['node script.js', 'head', 'node', undefined],
     ['npm test', 'head -n 5', 'npm', undefined],
     ['Get-Content file.txt', 'Select-Object -First 8', 'file', undefined],
@@ -140,10 +161,28 @@ test('literal output limits preserve the producer presentation, including custom
   for (const command of [
     'git status | tail -f', 'ls | head other.txt', 'git status | head > out',
     'ls | sed -n "1,5p" another-file', 'ls | sed -i "1,5d"',
-    'ls | sort | head', 'ls # comment | head', 'ls | Select-Object -First 4 -Property Name',
+    'ls | sort -o output', 'ls | uniq input.txt', 'ls | cat other.txt', 'ls # comment | head', 'ls | Select-Object -First 4 -Property Name',
   ]) {
     const view = toolPresentation('bash', { command }, 'complete');
     assert.equal(view.icon, 'terminal', command);
     assert.equal(view.rule, undefined, command);
   }
+  assert.equal(toolPresentation('bash', { command: 'ls | sort | head' }, 'complete').icon, 'folder');
+  assert.equal(toolPresentation('bash', { command: 'rg needle src | uniq' }, 'complete').icon, 'search');
+  assert.equal(toolPresentation('bash', { command: 'git diff | sort' }, 'complete').rule?.output, 'text');
+  assert.equal(toolPresentation('bash', { command: 'cat a.txt | cat | head' }, 'complete').icon, 'file');
+  for (const [command, icon] of [
+    ['cargo test 2>&1 | tail -n 10', 'rust'],
+    ['g++ main.cpp |& head', 'cpp'],
+    ['rg needle src 2>&1 | head', 'search'],
+    ['python -c "print(1)" |& head', 'python'],
+  ] as const) {
+    const display = toolPresentation('bash', { command }, 'complete');
+    assert.equal(display.icon, icon, command);
+    assert.equal(toolPresentation('bash', { command: command + '; echo done' }, 'complete').steps?.[0].presentation.icon, icon);
+    assert.equal(display.target === command || 'sourceCommand' in display && display.sourceCommand === command, true);
+  }
+  assert.equal(toolPresentation('bash', { command: 'rg needle src 2>&1 | head' }, 'complete').rule?.output, 'text');
+  const custom = validateToolRenderingRules([{ id: 'make-headline', match: 'shell', target: 'make', headline: '{phase}: {command}' }]);
+  assert.equal(toolPresentation('bash', { command: 'make test | head' }, 'complete', custom).hint, 'Ran: make test');
 });
