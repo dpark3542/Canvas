@@ -78,6 +78,11 @@ export class FakeCodex implements CodexRpc {
     this.emit('item/started', { threadId, turnId: turn.id, item: copy(item) });
     return turn.id;
   }
+  terminalOutput(processId: string, delta: string) {
+    const own = this.terminals.get(processId);
+    if (!own) throw new Error('Fixture needs a background process.');
+    this.emit('item/commandExecution/outputDelta', { threadId: own.threadId, turnId: own.turnId, itemId: own.item.id, delta });
+  }
   registerTerminal(threadId: string, turnId: string, processId: string | number) {
     return this.exitToolHandler?.({ threadId, turnId, tool: 'notify_agent_on_exit', arguments: { session_id: processId } });
   }
@@ -502,6 +507,19 @@ export class FakeCodex implements CodexRpc {
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: "/bin/zsh -lc 'python -c '\"'\"'print(\"hi\")'\"'\"''", commandActions: [], aggregatedOutput: 'hi\n', exitCode: 0 });
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: "cat README.md; python -c 'x = 2;\nprint(x)'; rg TODO src | head -n 4", commandActions: [], aggregatedOutput: 'readme\n2\nsrc/app.ts:TODO\n', exitCode: 0 });
       this.answer(thread, turn, 'Fixture inline Python complete.');
+      return;
+    }
+    if (prompt === 'colored-tool-logs') {
+      for (const [command, aggregatedOutput] of [
+        ['cargo test', "   Compiling canvas v0.1.0\n    Finished test profile in 0.81s\n     Running unittests src/lib.rs\n\nrunning 3 tests\ntest parse::valid ... ok\ntest parse::empty ... ok\ntest parse::invalid ... FAILED\n\nfailures:\ntest result: FAILED. 2 passed; 1 failed; 0 ignored"],
+        ['cargo build 2>&1 | tail', "   Compiling canvas v0.1.0\nwarning: unused variable: `value`\n --> src/main.rs:4:9\n  |\n4 |     let value = 42;\n  |         ^^^^^ help: use an underscore\n    Finished dev profile in 0.34s"],
+        ['clang++ -std=c++20 main.cpp', "main.cpp:6:12: error: expected ';' after return statement\n    6 |   return 0\n      |           ^\n      |           ;\n1 error generated."],
+        ['python3 -m pip install numpy', "Collecting numpy\n  Downloading numpy-2.2.0.whl (15.2 MB)\nInstalling collected packages: numpy\nSuccessfully installed numpy-2.2.0\nWARNING: The script is installed outside PATH.\n[notice] A new release of pip is available"],
+        ['cargo check; cargo test', "    Finished dev profile in 0.17s\ntest parse::empty ... ok\ntest result: ok. 1 passed; 0 failed"],
+        ['cargo test; cat README.md', "test result: ok. 1 passed; 0 failed\nERROR: this is just text from README.md"],
+        ['cargo check --color=always', '\x1b[38;2;12;34;56mCompiling\x1b[0m sample'],
+      ]) this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput, exitCode: 0 });
+      this.answer(thread, turn, 'Fixture command logs complete.');
       return;
     }
     if (prompt === 'compiler-tool-icons') {

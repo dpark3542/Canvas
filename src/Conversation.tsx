@@ -1,7 +1,7 @@
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
 import { reasoningSummaryRows } from './reasoning.ts';
 import { workspaceFileLink } from './workspaceFileLink';
-import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { createContext, useContext, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
 import { Streamdown, defaultComponents, defaultRehypePlugins, extractTableDataFromElement, tableDataToMarkdown, type Components } from 'streamdown';
 import type { Root, RootContent } from 'hast';
@@ -23,6 +23,7 @@ import { Icon } from './Icon.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 import { McpIconScope, McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
 import { useLiveWorkMotion } from './live-work-motion.ts';
+import { focusLiveTool } from './box-focus.ts';
 import { CopyButton } from './CopyButton.tsx';
 import { EmbeddedVideo, isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
 import { Tikz } from './Tikz.tsx';
@@ -382,7 +383,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} mermaid={diagrams ? mermaidOptions : undefined} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mermaid={diagrams ? mermaidOptions : undefined} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 export type AnnotationEdit = { position: number; index: number };
@@ -452,7 +453,25 @@ function ActivityLine({ step, messages, offset, tools, argumentText, busy, activ
     </div>;
   });
 }
-function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'step' | 'messages' | 'tools'>) {
+type LiveToolSelection = { id: string; name: string; args: unknown; sourceKey: string; trigger: HTMLElement };
+const LiveToolInspection = createContext<(selection: LiveToolSelection) => void>(() => {});
+
+function LiveToolInspector({ selection, tools, argumentText, busy, dismiss }: {
+  selection: LiveToolSelection; tools: Transcript['tools']; argumentText: Transcript['argumentText']; busy: boolean; dismiss: () => void;
+}) {
+  const host = useRef<HTMLDivElement>(null);
+  const close = useRef(dismiss); close.current = dismiss;
+  useLayoutEffect(() => {
+    const box = host.current?.querySelector<HTMLDetailsElement>('details.tool-block');
+    if (box) focusLiveTool(box, selection.trigger, () => close.current());
+  }, [selection]);
+  return <div className="live-tool-inspector-host" ref={host}>
+    <ToolBlock id={selection.id} name={selection.name} args={selection.args} raw={argumentText[selection.id]} tools={tools} busy={busy} sourceKey={selection.sourceKey} showAll />
+  </div>;
+}
+
+function LiveActivityPreview({ step, messages, tools, offset }: Pick<ActivityProps, 'step' | 'messages' | 'tools' | 'offset'>) {
+  const inspect = useContext(LiveToolInspection);
   const busy = true;
   const message = messages[step.message];
   const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
@@ -468,12 +487,13 @@ function LiveActivityPreview({ step, messages, tools }: Pick<ActivityProps, 'ste
   if (!block || block.type === 'text' || block.type === 'progress') return null;
   if (block.type === 'toolCall') {
     const hint = presentation.rule?.headline ? presentation.hint : title ?? presentation.hint;
-    return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><div className="live-action live-tool" data-tool-id={id} data-tool-state={state}>
+    return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><button type="button" className="live-action live-tool" data-tool-id={id} data-tool-state={state} aria-haspopup="dialog"
+      onClick={event => inspect({ id: id!, name, args: execution?.args ?? block.arguments, sourceKey: messageKey(message!, offset + step.message), trigger: event.currentTarget })}>
       <ToolIcon kind={presentation.icon} customIcon={presentation.customIcon} server={server} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={hint} working={presentation.working} />
         : <><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
           {hint && <span className="tool-hint" title={hint}>{hint}</span>}</>}
       <ToolCallDuration execution={execution} state={state} />
-    </div></div>;
+    </button></div>;
   }
   const reasoning = block.source === 'reasoning';
   const latest = reasoning ? reasoningRows(block.thinking, true, block.summaryParts).at(-1) : undefined;
@@ -544,7 +564,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   }));
   const nestedTools = live ? Object.keys(tools).filter(id => id.includes('/') && rootTools.has(id.split('/', 1)[0])) : [];
   const workMotion = useLiveWorkMotion(live, [...rootTools, ...nestedTools].sort(), disclosed);
-  const preview = !note && latest && !disclosed ? <LiveActivityPreview step={latest} messages={messages} tools={tools} /> : undefined;
+  const preview = !note && latest && !disclosed ? <LiveActivityPreview step={latest} messages={messages} tools={tools} offset={offset} /> : undefined;
   const checklistView = (live || disclosed) && <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
     {orderedChecklist.map(item => {
       const { names, status, index, batch, activity: rows, shared } = item;
@@ -697,6 +717,9 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const [error, setError] = useState('');
   const [expanded, setExpanded] = useState(new Set<string>());
   const [pins, setPins] = useState(new Set<string>());
+  const [liveInspector, setLiveInspector] = useState<LiveToolSelection>();
+  const closeLiveInspector = useCallback(() => setLiveInspector(undefined), []);
+  useEffect(() => { closeLiveInspector(); }, [sessionId, closeLiveInspector]);
   const [sentJump, setSentJump] = useState<{ note: PromptAnnotation; edit?: AnnotationEdit; rect?: DOMRect; reviewer?: boolean }>();
   const editAnnotation = useCallback((note: PromptAnnotation, edit: AnnotationEdit, rect: DOMRect) => setSentJump({ note, edit, rect }), []);
   const jumpAnnotation = useCallback((note: PromptAnnotation) => setSentJump({ note }), []);
@@ -1059,7 +1082,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       return next;
     });
   }
-  return <McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><div className="conversation-region"><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
+  return <McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><LiveToolInspection.Provider value={setLiveInspector}><div className="conversation-region"><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
     setCanJumpToLatest(element.scrollHeight - element.scrollTop - element.clientHeight > 96);
     // A delayed scroll event from our prepend/resize correction must not replace
@@ -1105,10 +1128,11 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
       {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
+    {liveInspector && <LiveToolInspector key={liveInspector.id} selection={liveInspector} tools={tools} argumentText={transcript.argumentText} busy={transcript.busy} dismiss={closeLiveInspector} />}
     <Annotations root={scroller} annotations={annotations} focus={annotationFocus} sentJump={sentJump} historyStatus={`${before}:${loading}:${error}`} onPrepareSent={prepareSent} onAdd={onAddAnnotation} onSave={onSaveAnnotation} onInspect={inspect} onPrepare={prepare} onUnavailable={onAnnotationUnavailable} />
   </div>
     {sessionId && <button type="button" className="jump-to-latest" data-visible={canJumpToLatest} aria-label="Jump to latest"
       aria-hidden={!canJumpToLatest || undefined} tabIndex={canJumpToLatest ? 0 : -1} title="Jump to latest"
       onClick={() => jumpToLatest(true)}><Icon name="arrow" size={19} style={{ transform: 'rotate(180deg)' }} /></button>}
-  </div></McpIconScope>;
+  </div></LiveToolInspection.Provider></McpIconScope>;
 }

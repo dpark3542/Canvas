@@ -14,8 +14,8 @@
 .canvas-box-space { pointer-events: none; }
 [data-focus-box][data-box-expanded][popover] {
   --focus-gutter: clamp(12px, 2vw, 24px);
-  position: fixed; inset: 0; width: min(calc(100vw - 2 * var(--focus-gutter)), 1600px); height: max-content;
-  max-width: none; max-height: calc(100dvh - 2 * var(--focus-gutter)); margin: auto; padding: 12px 14px;
+  position: fixed; inset: 0; width: min(calc(100vw - 2 * var(--focus-gutter)), 1600px); height: calc(100dvh - 2 * var(--focus-gutter));
+  min-width: 0; min-height: 0; max-width: none; max-height: none; margin: auto; padding: 12px 14px;
   border: 1px solid var(--border); border-radius: 13px; background: var(--surface);
   overflow: auto; color: var(--text); box-shadow: 0 18px 85px #0004;
   pointer-events: none; opacity: 0; transform: translateY(8px) scale(.985);

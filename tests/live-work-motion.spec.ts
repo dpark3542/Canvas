@@ -43,16 +43,16 @@ test('live tools keep their icon through completion while arrivals respect reduc
     fixture.codex.startTerminal(thread, '8101', 'npm test');
     const preview = live.locator('.live-work-preview').filter({ hasText: 'npm test' });
     await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'running');
-    const icon = preview.locator('.tool-symbol svg path');
+    const icon = preview.locator('[data-tool-icon="npm"] svg');
     await expect(icon).toHaveCount(1);
-    const terminal = await icon.getAttribute('d');
-    expect(terminal).toMatch(/^M3 4h18v16/);
+    const terminal = await icon.innerHTML();
+    expect(terminal).toContain('npm');
     await expect(preview.locator('[data-tool-duration]')).toHaveCount(0);
     await expect.poll(async () => (await motions()).filter(motion => motion === 'arrival').length).toBe(countBefore + 1);
     fixture.codex.finishTerminal('8101');
     await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'complete');
     await expect(preview.locator('[data-tool-duration]')).toHaveText(/s$/);
-    await expect(icon).toHaveAttribute('d', terminal!);
+    expect(await icon.innerHTML()).toBe(terminal);
     expect((await motions()).filter(motion => motion === 'arrival')).toHaveLength(countBefore + 1);
 
     const seen = (await motions()).length;
@@ -63,7 +63,7 @@ test('live tools keep their icon through completion while arrivals respect reduc
     await expect(live.locator('.live-work-preview .tool-symbol svg')).toHaveCSS('animation-name', 'none');
     fixture.codex.finishTerminal('8102', false, 1);
     await expect(live.locator('.live-work-preview .live-tool')).toHaveAttribute('data-tool-state', 'error');
-    await expect(live.locator('.live-work-preview .tool-symbol svg path')).toHaveAttribute('d', terminal!);
+    expect(await live.locator('.live-work-preview [data-tool-icon="npm"] svg').innerHTML()).toBe(terminal);
     const failedPreview = live.locator('.live-work-preview .live-action');
     const failedDuration = failedPreview.locator('[data-tool-duration]');
     await expect(failedDuration).toHaveText(/s$/);
@@ -211,4 +211,50 @@ test('one-call Working and Worked disclosures transition from their actual curre
     await app.close();
     await fixture.close();
   }
+});
+
+for (const planned of [false, true]) test(`current tool opens a stable live inspector (${planned ? 'checklist' : 'plain'})`, async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill(planned ? 'long-progress-checklist' : 'single-tool-live');
+    await prompt.press('Enter');
+    const live = page.locator('.work-log[data-work-state="working"]');
+    await expect(live.locator('.live-work-preview')).toBeVisible();
+    if (planned) fixture.codex.updateProgress([{ step:'Run commands', status:'inProgress' }, { step:'Review', status:'pending' }]);
+    const thread = app.agent.activeNativeThreadId(app.agent.snapshot().state!.sessionId)!;
+    fixture.codex.startTerminal(thread, '9301', 'cargo test');
+    const preview = live.locator('button.live-tool');
+    await expect(preview).toContainText('cargo test');
+    await expect(live.getByTitle('Show activity')).toHaveAttribute('aria-expanded','false');
+    const initial = await live.boundingBox();
+    await preview.click();
+    const overlay = page.getByRole('dialog', { name:'Expanded tool call' });
+    await expect(overlay).toBeVisible();
+    await expect(overlay.locator('.tool-arguments')).toHaveText('cargo test');
+    await expect(overlay.getByText('Waiting for output…')).toBeVisible();
+    await expect(live.getByTitle('Show activity')).toHaveAttribute('aria-expanded','false');
+    expect(Math.abs((await live.boundingBox())!.height - initial!.height)).toBeLessThan(1);
+    fixture.codex.terminalOutput('9301','   Compiling demo\n');
+    await expect(overlay.getByRole('region',{name:'Command output'})).toContainText('Compiling demo');
+    fixture.codex.finishTerminal('9301');
+    await expect(overlay.getByRole('region',{name:'Command output'})).toHaveText('fixture command finished');
+    fixture.codex.startTerminal(thread, '9302', 'echo next-call');
+    await expect(preview).toContainText('echo next-call');
+    await expect(overlay.locator('.tool-arguments')).toHaveText('cargo test');
+    await expect(overlay.getByRole('region',{name:'Command output'})).toHaveText('fixture command finished');
+    await page.keyboard.press('Escape');
+    await expect(overlay).toHaveCount(0);
+    await preview.click();
+    await expect(overlay.locator('.tool-arguments')).toHaveText('echo next-call');
+    fixture.codex.finishTerminal('9302');
+    fixture.releaseThoughts();
+    await expect(live).toHaveCount(0);
+    await expect(overlay.locator('.tool-arguments')).toHaveText('echo next-call');
+    await expect(overlay.getByRole('region',{name:'Command output'})).toHaveText('fixture command finished');
+    await overlay.getByRole('button', { name:'Close expanded view' }).click();
+    await expect(overlay).toHaveCount(0);
+  } finally { await app.close(); await fixture.close(); }
 });

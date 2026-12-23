@@ -12,16 +12,31 @@ import { prettyToolJson } from './tool-json.ts';
 import { TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
 import { shellDisplayProducer, languageForFile, numberedLines, searchGroups, splitMatchedTokens, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
+import { terminalParts } from './terminal-color.ts';
+import { commandLogKind, commandLogParts, type CommandLogKind } from './command-log.ts';
 import './tool-activity.css';
 
-export function ToolOutput({ content, mcp, rule, command, raw }: { content: unknown; mcp?: boolean; rule?: ToolRenderingRule; command?: string; raw?: boolean }) {
+export function ToolOutput({ content, mcp, rule, command, raw, steps }: { content: unknown; mcp?: boolean; rule?: ToolRenderingRule; command?: string; raw?: boolean; steps?: DisplayStep[] }) {
   if (!Array.isArray(content)) return null;
+  // A grouped result has no per-command output boundaries; highlight only
+  // when every invocation has a recognized log grammar and no custom output.
+  const logKind = (cmd: string, renderer?: ToolRenderingRule) => !renderer?.output || renderer.output === 'auto' ? commandLogKind(cmd) : undefined;
+  const candidates = !raw && !mcp ? steps
+    ? steps.map(step => logKind(step.command, step.presentation.rule))
+    : command ? [logKind(command, rule)] : [] : [];
+  const logKinds = candidates.every(Boolean) ? [...new Set(candidates as CommandLogKind[])] : [];
   return content.map((block, index) => {
     if (block?.type === 'text' && typeof block.text === 'string') {
       if (raw) return <pre className="tool-output" key={index}>{block.text}</pre>;
+      const nativeColors = terminalParts(block.text);
+      if (nativeColors) return <pre className="tool-output" key={index}>{nativeColors.map(({ text, style }, part) =>
+        <span data-terminal-color key={part} style={style}>{text}</span>)}</pre>;
       const auto = rule?.output === undefined || rule.output === 'auto';
       if (!auto && rule.output === 'code' && rule.language) return <ToolCode className="tool-output" key={index} source={block.text} language={rule.language} />;
       if (!auto && rule.output !== 'text') return <div key={index}>{formattedOutput(block.text, command ?? '', rule) ?? <pre className="tool-output">{block.text}</pre>}</div>;
+      const log = auto ? commandLogParts(block.text, logKinds) : undefined;
+      if (log) return <pre className="tool-output" key={index}>{log.map(({ text, tone, style }, part) => tone
+        ? <span key={part} data-log-tone={tone} style={style}>{text}</span> : text)}</pre>;
       const json = auto && mcp ? prettyToolJson(block.text) : undefined;
       return json !== undefined || (auto && mcp && block.json)
         ? <ToolCode className="tool-output" key={index} source={json ?? block.text} language="json" />
@@ -287,7 +302,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
       <div className="tool-section-label">{!rawMode && steps ? 'Combined output' : result?.edited ? 'Edited output' : execution?.running && busy && hasOutput ? 'Live output' : 'Output'}</div>
       {hasOutput ? <div className="tool-card-content">
         <div className="tool-card-output" role="region" aria-label={command ? 'Command output' : 'Tool output'} data-annotation-source={source ? `${source}|output` : undefined}>
-          <ToolOutput content={output} mcp={mcp} raw={rawMode} rule={rawMode || steps ? undefined : rule} command={command} />
+          <ToolOutput content={output} mcp={mcp} raw={rawMode} rule={rawMode || steps ? undefined : rule} command={command} steps={steps} />
         </div>
         {copyable && <ToolCopy text={copyable} label={command ? 'Copy command output' : 'Copy output'} />}
       </div> : <div className="tool-empty-output">

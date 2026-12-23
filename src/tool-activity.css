@@ -64,9 +64,9 @@
 .tool-group-row { min-height: var(--activity-row-height, 28px); justify-self: start; max-width: 100%; }
 .tool-block-grouped:not([data-box-expanded]) > summary:hover .tool-group-stack { color: var(--text); }
 .tool-group-timing { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.tool-group-brace { align-self: stretch; width: 10px; flex: none; margin-block: calc(var(--activity-row-height, 28px) / 2); display: grid; grid-template-rows: 6px minmax(0, 1fr) 10px minmax(0, 1fr) 6px; color: var(--activity-text); opacity: .7; }
-.tool-group-brace > svg { display: block; width: 10px; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; overflow: visible; }
-.tool-group-brace-stem { justify-self: center; width: 1.2px; background: currentColor; }
+.tool-group-brace { align-self: stretch; width: 14px; flex: none; margin-block: 3px; display: grid; grid-template-rows: 8.4px minmax(0, 1fr) 14px minmax(0, 1fr) 8.4px; color: var(--activity-text); opacity: .7; }
+.tool-group-brace > svg { display: block; width: 100%; height: 100%; fill: none; stroke: currentColor; stroke-width: 1.2; stroke-linecap: round; overflow: visible; }
+.tool-group-brace-stem { justify-self: center; width: 1.68px; background: currentColor; }
 .tool-group-title, .tool-group-duration, .tool-block > summary > .tool-output-mode { display: none; }
 .tool-block[data-box-expanded] > summary > .tool-group-layout { display: none; }
 .tool-block[data-box-expanded] > summary > :is(.tool-group-title, .tool-group-duration, .tool-output-mode) { display: flex; }
@@ -81,3 +81,10 @@
 .tool-step-title { padding: 7px 12px; border-bottom: 1px solid var(--border); }
 .tool-file-path:has(.tool-copy) { display: flex; justify-content: space-between; gap: 6px; }
 .tool-group-duration { flex: none; }
+
+/* The compact preview stays in its reserved row; the separately mounted
+   inspector is out of flow and is lifted into the shared top layer. */
+.live-work-preview button.live-tool { padding: 0; border: 0; text-align: start; border-radius: 0; background: transparent; }
+.live-work-preview button.live-tool:hover { color: var(--text); background: transparent; }
+.live-tool-inspector-host { position: absolute; width: 0; height: 0; overflow: hidden; }
+.live-tool-inspector-host .tool-block:not([data-box-expanded]) { display: none; }

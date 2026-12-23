@@ -36,6 +36,9 @@ async function open(page: Page, button: Locator, name: string) {
   expect(bounds.y).toBeGreaterThan(8);
   expect(bounds.width).toBeLessThan(viewport.width - 16);
   expect(bounds.height).toBeLessThan(viewport.height - 16);
+  const gutter = Math.min(24, Math.max(12, viewport.width * .02));
+  expect(Math.abs(bounds.width - Math.min(1600, viewport.width - 2 * gutter))).toBeLessThan(1);
+  expect(Math.abs(bounds.height - (viewport.height - 2 * gutter))).toBeLessThan(1);
   return overlay;
 }
 
@@ -73,8 +76,8 @@ test('content boxes open in a translucent focus view and close by Escape, button
       await page.screenshot({ path: join(process.env.CANVAS_BOX_SCREENSHOTS, 'canvas-expanded-tikz.png') });
     }
     const folder = page.getByRole('button', { name: 'Unsorted', exact: true });
-    const folderBounds = (await folder.boundingBox())!;
-    await page.mouse.click(folderBounds.x + 24, folderBounds.y + 9);
+    // The fixed-size overlay now covers the sidebar row. Click the actual gutter.
+    await page.mouse.click(4, 4);
     await expect(tikzOverlay).toHaveCount(0);
     await expect(folder).toHaveAttribute('aria-expanded', 'true');
 

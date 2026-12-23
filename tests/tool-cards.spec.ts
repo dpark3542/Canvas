@@ -278,3 +278,43 @@ test('compound shell input has one focus target and timer, and Raw copies native
     await expect(overlay.getByRole('region', { name: 'Command output' })).toHaveJSProperty('textContent', '     1\texport const count = 40;\n');
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
+
+test('recognized command logs color actual status words without changing raw output', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'command-logs'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('colored-tool-logs');
+    await prompt.press('Enter');
+    await expect(page.getByText('Fixture command logs complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const rows = page.locator('.codex-tool-row > summary');
+    await expect(rows).toHaveCount(7);
+    for (const [index, tones] of [
+      [0, ['progress','success','error']], [1, ['progress','warning','success']],
+      [2, ['error']], [3, ['warning','note']], [4, ['success']], [5, []]
+    ] as const) {
+      await rows.nth(index).click();
+      const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+      const output = overlay.getByRole('region', { name: 'Command output' });
+      await expect(output).toBeVisible();
+      const formatted = await output.textContent();
+      for (const tone of tones) await expect(output.locator(`[data-log-tone="${tone}"]`).first()).toBeVisible();
+      if (!tones.length) await expect(output.locator('[data-log-tone]')).toHaveCount(0);
+      await overlay.getByRole('button', { name: 'Raw' }).click();
+      await expect(output.locator('[data-log-tone]')).toHaveCount(0);
+      expect(await output.textContent()).toBe(formatted);
+      await page.keyboard.press('Escape');
+      await expect(overlay).toBeHidden();
+    }
+    await rows.nth(6).click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    const output = overlay.getByRole('region', { name: 'Command output' });
+    await expect(output.getByText('Compiling')).toHaveCSS('color', 'rgb(12, 34, 56)');
+    await expect(output.locator('[data-log-tone]')).toHaveCount(0);
+    expect(await output.textContent()).toBe('Compiling sample');
+    await overlay.getByRole('button', { name: 'Raw' }).click();
+    expect(await output.textContent()).toBe('\x1b[38;2;12;34;56mCompiling\x1b[0m sample');
+  } finally { await app.close(); await fixture.close(); }
+});

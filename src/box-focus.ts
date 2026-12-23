@@ -13,6 +13,14 @@ const boxes = [
 const selector = boxes.map(([selector]) => selector).join(', ');
 const svgNS = 'http://www.w3.org/2000/svg';
 const exitTime = 180;
+const inspectEvent = 'canvas:inspect-live-tool';
+type StandaloneInspection = { trigger: HTMLElement; close: () => void };
+
+// A live preview can disappear when another tool starts; its inspector
+// lives independently and continues following the original tool ID.
+export function focusLiveTool(box: HTMLDetailsElement, trigger: HTMLElement, close: () => void) {
+  box.dispatchEvent(new CustomEvent<StandaloneInspection>(inspectEvent, { bubbles: true, detail: { trigger, close } }));
+}
 
 function iconButton(label: string, path: string, className: string) {
   const button = document.createElement('button');
@@ -49,7 +57,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
     let outsidePointer = false;
     let active: { box: HTMLElement; finish: (restoreFocus?: boolean) => void } | undefined;
 
-    function expand(box: HTMLElement, trigger: HTMLElement, label: string) {
+    function expand(box: HTMLElement, trigger: HTMLElement, label: string, standalone?: StandaloneInspection) {
       active?.finish(false);
       const layout = getComputedStyle(box);
       const spacer = document.createElement(box.tagName === 'SPAN' ? 'span' : 'div');
@@ -60,7 +68,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         height: `${bounds.height}px`, margin: layout.margin,
         ...(layout.display === 'inline-block' ? { display: 'inline-block', width: `${bounds.width}px`, verticalAlign: layout.verticalAlign } : { display: 'block' }),
       });
-      box.before(spacer);
+      if (!standalone) box.before(spacer);
       const restoreClosed = box instanceof HTMLDetailsElement && !box.open;
       if (box instanceof HTMLDetailsElement) box.open = true;
       const close = iconButton('Close expanded view', 'M6 6l12 12M18 6 6 18', 'canvas-box-close');
@@ -93,7 +101,11 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         if (restoreClosed && box instanceof HTMLDetailsElement) box.open = false;
         trigger.setAttribute('aria-expanded', 'false');
         if (active?.box === box) active = undefined;
-        if (restoreFocus && trigger.isConnected) trigger.focus({ preventScroll: true });
+        if (restoreFocus) {
+          const target = trigger.isConnected ? trigger : standalone ? box.closest<HTMLElement>('.conversation') : undefined;
+          target?.focus({ preventScroll: true });
+        }
+        standalone?.close();
       }
       function dismiss() { if (box.matches(':popover-open')) box.hidePopover(); }
       function onToggle() {
@@ -129,6 +141,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         controls.delete(box);
       }
       for (const box of app!.querySelectorAll<HTMLElement>(selector)) {
+        if (box.closest('.live-tool-inspector-host')) continue;
         if (controls.has(box) || box.parentElement?.closest('.tool-block[data-box-expanded]')) continue;
         const label = boxes.find(([selector]) => box.matches(selector))![1];
         const summary = label === 'tool call' ? box.querySelector<HTMLElement>(':scope > summary') : null;
@@ -170,6 +183,14 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       event.stopPropagation();
       if (active?.box.matches(':popover-open')) active.box.hidePopover();
     }
+    function onInspect(event: Event) {
+      const box = event.target;
+      const detail = (event as CustomEvent<StandaloneInspection>).detail;
+      if (!(box instanceof HTMLDetailsElement) || !box.matches('.tool-block') || !box.closest('.live-tool-inspector-host') || !detail?.trigger) return;
+      box.dataset.focusBox = '';
+      expand(box, detail.trigger, 'tool call', detail);
+    }
+    app.addEventListener(inspectEvent, onInspect);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('click', onClick, true);
     const observer = new MutationObserver(records => {
@@ -181,6 +202,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
     refresh();
     return () => {
       observer.disconnect();
+      app.removeEventListener(inspectEvent, onInspect);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('click', onClick, true);
       cancelAnimationFrame(frame);
