@@ -260,7 +260,7 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .activity-surface .progress-step-activity { margin-block: var(--activity-row-gap) 0; padding-inline-start: 30px; }
 .live-work-preview { display: flex; align-items: center; min-width: 0; }
 .live-action { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; overflow: hidden; white-space: nowrap; color: var(--activity-text); }
-.live-action > :not(:where(.tool-symbol, .reasoning-icon, .tool-hint, .shell-headline)) { flex-shrink: 0; }
+.live-action > :not(:where(.tool-symbol, .reasoning-icon, .tool-hint, .tool-headline)) { flex-shrink: 0; }
 .live-action .tool-hint { flex: 1 1 auto; }
 .live-work-preview.reasoning-preview { display: grid; }
 .reasoning-item { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 8px; margin: 0; color: var(--activity-text); font-size: inherit; line-height: inherit; }

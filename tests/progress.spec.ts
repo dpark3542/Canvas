@@ -229,3 +229,58 @@ test('completed steps without in-progress intervals have frozen measured duratio
     expect(await completed.allTextContents()).toEqual(frozen);
   } finally { await app.close(); await fixture.close(); }
 });
+
+test('no native active step never produces a synthetic checklist item, including post-plan work', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name:'Prompt', exact:true });
+    await prompt.fill('long-progress-checklist');
+    await prompt.press('Enter');
+    const live = page.locator('.work-log[data-work-state="working"]');
+    const checklist = live.getByRole('list',{name:'Progress checklist'});
+    await expect(checklist).toBeVisible();
+
+    const update = (a: 'pending' | 'completed', b: 'pending' | 'inProgress' | 'completed') => fixture.codex.updateProgress([
+      {step:'Collect evidence',status:a}, {step:'Verify evidence',status:b},
+    ]);
+    update('pending','pending');
+    await expect(checklist.getByText('Collect evidence')).toBeVisible();
+    await expect(checklist.locator('[data-step-status="inProgress"]')).toHaveCount(0);
+    fixture.codex.addProgressCommand('echo before-active');
+    await expect(live.locator('.live-work-preview')).toContainText('before-active');
+    await expect(checklist.locator('.live-work-preview')).toHaveCount(0);
+    await expect(live).not.toContainText('Unassigned activity');
+
+    update('completed','inProgress');
+    await expect(checklist.locator('[data-step-status="inProgress"]')).toContainText('Verify evidence');
+    fixture.codex.addProgressCommand('echo active-step');
+    await expect(checklist.locator('.live-work-preview')).toContainText('active-step');
+    update('completed','completed');
+    await expect(checklist.locator('[data-step-status="completed"]')).toHaveCount(2);
+    await expect(checklist.locator('[data-step-status="inProgress"]')).toHaveCount(0);
+    await page.waitForTimeout(20);
+    fixture.codex.addProgressCommand('echo after-completion');
+    await expect(live.locator('.live-work-preview')).toContainText('after-completion');
+    await expect(checklist.locator('.live-work-preview')).toHaveCount(0);
+    await expect(live).not.toContainText('Unassigned activity');
+    await live.getByTitle('Show activity').click();
+    const log = page.locator('.work-log').filter({ has: page.getByRole('list',{name:'Progress checklist'}) });
+    const verify = async () => {
+      for (const cmd of ['before-active','active-step','after-completion']) {
+        await expect(log.locator('.tool-block > summary').filter({hasText:cmd})).toHaveCount(1);
+      }
+      await expect(log.locator('li .tool-block > summary').filter({hasText:'after-completion'})).toHaveCount(0);
+      await expect(log.getByRole('list',{name:'Progress checklist'}).locator('[data-step-status="inProgress"]')).toHaveCount(0);
+      await expect(log).not.toContainText('Unassigned activity');
+      const ids = await log.locator('.tool-block[data-tool-id]').evaluateAll(rows => rows.map(row => row.getAttribute('data-tool-id')));
+      expect(new Set(ids).size).toBe(ids.length);
+    };
+    await verify();
+    fixture.releaseThoughts();
+    await expect(live).toHaveCount(0);
+    if (await log.count() === 0) await page.getByRole('button', {name: /^Worked/}).last().click();
+    await verify();
+  } finally { await app.close(); await fixture.close(); }
+});

@@ -244,7 +244,7 @@ test('literal file reads share the read icon in live and completed activity with
     const rows = page.locator('.work-log-details .tool-block > summary');
     await expect(rows.locator('[data-tool-icon="file"]')).toHaveCount(5);
     const group = rows.filter({ has: page.locator('.tool-group-stack') });
-    await expect(group.locator('.tool-group-row > .tool-hint')).toHaveText(['Read one.ts', 'Read two.py']);
+    await expect(group.locator('.tool-group-row > .tool-headline')).toHaveText(['Read one.ts', 'Read two.py']);
     await group.click();
     const dialog = page.getByRole('dialog', { name: 'Expanded tool call' });
     await expect(dialog.locator('.tool-arguments')).toHaveText(['cat src/one.ts', 'cat src/two.py']);
@@ -298,5 +298,48 @@ test('formats Git status and native diff output while retaining the raw text', a
     await expect(overlay.locator('[data-diff-line="added"]')).toContainText('after');
     await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
     await expect(overlay.locator('.tool-card-output pre')).toContainText('diff --git a/main.ts b/main.ts');
+  });
+});
+
+test('one typographic space separates every tool phase from its target', async ({ page }) => {
+  await withFixture(page, async fixture => {
+    await submit(page, 'codex-tool-activity-live');
+    const check = async (row: Locator, phase: string, target: string) => {
+      await expect(row).toContainText(target);
+      const distance = await row.evaluate((element, {phase, target}) => {
+        const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+        const nodes: Text[] = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+        const label = nodes.find(node => node.data.trim() === phase)!;
+        const hint = nodes.find(node => node.data.trim() === target)!;
+        const range = document.createRange();
+        const end = label.data.trimEnd().length;
+        range.setStart(label, end - 1);
+        range.setEnd(label, end);
+        const right = range.getBoundingClientRect().right;
+        const index = hint.data.indexOf(target);
+        range.setStart(hint, index);
+        range.setEnd(hint, index + 1);
+        const left = range.getBoundingClientRect().left;
+        const style = getComputedStyle(label.parentElement!);
+        const canvas = document.createElement('canvas').getContext('2d')!;
+        canvas.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+        return { gap: left - right, space: canvas.measureText(' ').width };
+      }, {phase,target});
+      expect(Math.abs(distance.gap - distance.space), JSON.stringify(distance)).toBeLessThan(0.5);
+    };
+    await expect(page.locator('.live-work-preview')).toContainText('Fetch');
+    const finish = fixture.codex.startProgressMcpTool('fixture', 'inspect_file');
+    const preview = page.locator('.live-work-preview .live-tool');
+    await expect(preview).toHaveAttribute('data-tool-state', 'running');
+    await check(preview, 'Running', 'Inspect file');
+    finish();
+    await expect(preview).toHaveAttribute('data-tool-state', 'complete');
+    await check(preview, 'Called', 'Inspect file');
+    await page.getByTitle('Show activity').click();
+    const details = page.locator('.work-log-details');
+    await check(details.locator('.tool-block > summary').filter({hasText:'Inspect file'}), 'Called', 'Inspect file');
+    await check(details.locator('.tool-block > summary').filter({hasText:'npm test'}), 'Ran', 'npm test');
+    await check(details.locator('.tool-block > summary').filter({hasText:'README.md'}).first(), 'Read', 'README.md');
   });
 });

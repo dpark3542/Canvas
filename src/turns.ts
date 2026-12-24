@@ -39,79 +39,106 @@ export type ChecklistActivityRow =
   | (ProgressChecklistRow<'inProgress'> & ChecklistActivityData & { preview?: ActivityStep; runningSinceMs?: number })
   | (ProgressChecklistRow<'completed' | 'pending'> & ChecklistActivityData & { preview?: never; runningSinceMs?: never });
 
-// Canonical plan/activity projection, independent of React. The row model
-// is a total partition: each historical activity has exactly one owner.
-// It also has a single live slot, owned ONLY by the canonical active group.
-// A live preview is a view of that slot, not a second historical activity.
-export function checklistActivityRows(group: ActivityGroup, steps: ActivityStep[], messages: Message[], tools?: Transcript['tools'], live?: { latest?: ActivityStep }): ChecklistActivityRow[] {
+// Canonical plan/activity projection, independent of React. A row can
+// only originate in a native plan; actual execution without a native active
+// step uses the ordinary work slot. Every historical activity has one owner,
+// including real work after the plan is finished. A preview never doubles
+// as a historical activity.
+export type ChecklistActivity = {
+  rows: ChecklistActivityRow[];
+  ordinary: ActivityStep[];
+  preview?: ActivityStep;
+};
+
+export function checklistActivityRows(group: ActivityGroup, steps: ActivityStep[], messages: Message[], tools?: Transcript['tools'], live?: { latest?: ActivityStep }): ChecklistActivity {
   const plan = group.progressPlan ?? progressPlan(group.checklist ?? [], group.completionBatches ?? []);
   const makeRow = (row: ProgressChecklistRow<'completed'> | ProgressChecklistRow<'inProgress'> | ProgressChecklistRow<'pending'>): ChecklistActivityRow =>
     ({ ...row, activity: [], shared: row.names.length > 1 || row.batch?.shared === true, completionWindows: row.batch ? [row.batch] : undefined });
   let rows = [...plan.completed, ...(plan.active ? [plan.active] : []), ...plan.pending].map(makeRow);
-  if (!rows.length) return rows;
+  if (!rows.length) return { rows, ordinary: steps, preview: live?.latest };
   let active = rows.find(row => row.status === 'inProgress');
-  // If the agent leaves no active step, don't counterfeit the status of a
-  // completed or pending step. A real ongoing action has its own unassigned
-  // active slot until the next native plan supplies an owner.
-  if (live?.latest && !active) {
-    active = { names: ['Unassigned activity'], status: 'inProgress', index: -1, activity: [], shared: true };
-    rows = [...rows.filter(row => row.status === 'completed'), active, ...rows.filter(row => row.status === 'pending')];
-  }
+  const pending = rows.filter(row => row.status === 'pending');
   const uniqueOwner = (names: readonly string[] | undefined) => {
     if (!names?.length) return;
-    const matching = rows.filter(row => row.index !== -1 && names.every(name => row.names.includes(name)));
-    // Duplicate native labels cannot identify a row.
+    const matching = rows.filter(row => names.every(name => row.names.includes(name)));
     return matching.length === 1 ? matching[0] : undefined;
   };
   const lastCompletion = Math.max(-Infinity, ...(group.completionBatches ?? []).map(batch => batch.completedAtMs));
-  const assignments = steps.map(step => {
+  // Ownership is a sum type, not optional fields that can describe an
+  // ownerless action. A shared assignment always refers to existing rows.
+  type Owner =
+    | { kind: 'native'; row: ChecklistActivityRow }
+    | { kind: 'shared'; candidates: [ChecklistActivityRow, ...ChecklistActivityRow[]] }
+    | { kind: 'ordinary' };
+  const direct = (row: ChecklistActivityRow): Owner => ({ kind: 'native', row });
+  const sharedOwner = ([first, ...rest]: ChecklistActivityRow[]): Owner => first ? { kind: 'shared', candidates: [first, ...rest] } : { kind: 'ordinary' };
+  const completed = rows.filter(row => row.status === 'completed');
+  const assignments = steps.map(step => ({ step, owner: classify(step) }));
+  function classify(step: ActivityStep): Owner {
     const at = activityStart(step, messages, tools);
     const message = messages[step.message];
     const block = message?.role === 'assistant' ? message.content[step.block] : undefined;
     const running = block?.type === 'toolCall' && tools?.[block.id]?.running === true;
-    // A running tool cannot be owned by a completed plan row. If its
-    // observed phase changed mid-call, the active slot is shared.
-    if (live && active && running) {
-      if (uniqueOwner(observedActivityNames(step, group, messages, tools)) !== active) active.shared = true;
-      return { step, row: active };
+    const afterCompletion = typeof at === 'number' && Number.isFinite(lastCompletion) && at >= lastCompletion;
+    // An unfinished call may continue across a new native plan snapshot.
+    // Without any remaining plan steps it is ordinary work, not a made-up
+    // active checklist item or a running call under a completed checkmark.
+    if (live && running) {
+      if (active) {
+        if (uniqueOwner(observedActivityNames(step, group, messages, tools)) !== active) active.shared = true;
+        return direct(active);
+      }
+      return sharedOwner(pending);
     }
     const observed = observedActivityNames(step, group, messages, tools);
     const exact = uniqueOwner(observed);
-    if (exact) return { step, row: exact };
+    if (exact) return direct(exact);
     const next = typeof at === 'number'
       ? rows.filter(row => row.batch && at < row.batch.completedAtMs)
           .sort((a, b) => a.batch!.completedAtMs - b.batch!.completedAtMs)[0]
       : undefined;
-    if (next) next.shared = true;
-    if (next) return { step, row: next };
-    // Never retroactively put post-completion or current untimed work
-    // under a completed checkmark just because one exists.
-    if (live && active && (step.key === live.latest?.key || typeof at === 'number' && Number.isFinite(lastCompletion) && at >= lastCompletion)) {
-      active.shared = true;
-      return { step, row: active };
+    if (next) { next.shared = true; return direct(next); }
+    if (afterCompletion) {
+      if (active) { active.shared = true; return direct(active); }
+      return sharedOwner(pending);
     }
-    return { step, row: undefined as ChecklistActivityRow | undefined };
-  });
+    if (live && active && step.key === live.latest?.key) {
+      active.shared = true;
+      return direct(active);
+    }
+    // Unknown historical ownership is represented by a shared group of
+    // actual plan labels, rather than an invented plan step.
+    return sharedOwner(completed.length ? completed : active ? [active] : pending);
+  }
 
-  if (assignments.some(entry => !entry.row)) {
-    const status = rows.some(row => row.status === 'completed') ? 'completed' : active ? 'inProgress' : 'pending';
-    const candidates = rows.filter(row => row.status === status);
-    const first = candidates[0];
+  // Collapse an ambiguous set once. Remap both exact and shared historical
+  // owners to its actual native labels. No arbitrary status or synthetic
+  // index is ever generated by this projection.
+  const replacements = new Map<ChecklistActivityRow, ChecklistActivityRow>();
+  for (const candidates of [completed, ...(active ? [[active]] : []), pending]) {
+    if (!candidates.length || !assignments.some(({owner}) => owner.kind === 'shared' && owner.candidates[0] === candidates[0])) continue;
+    const [first] = candidates;
     const shared: ChecklistActivityRow = { ...first, names: candidates.flatMap(row => row.names),
       batch: candidates.length === 1 ? first.batch : undefined, completionWindows: candidates.every(row => row.completionWindows?.length) ? candidates.flatMap(row => row.completionWindows!) : undefined, shared: true };
     const joined = new Set(candidates);
-    for (const entry of assignments) if (!entry.row || joined.has(entry.row)) entry.row = shared;
+    for (const candidate of candidates) replacements.set(candidate, shared);
     rows = rows.flatMap(row => row === first ? [shared] : joined.has(row) ? [] : [row]);
     if (active && joined.has(active) && shared.status === 'inProgress') active = shared;
   }
-  for (const { step, row } of assignments) row!.activity.push(step);
+  const ordinary: ActivityStep[] = [];
+  for (const { step, owner } of assignments) {
+    if (owner.kind === 'ordinary') ordinary.push(step);
+    else {
+      const row = owner.kind === 'native' ? owner.row : owner.candidates[0];
+      (replacements.get(row) ?? row).activity.push(step);
+    }
+  }
   if (live?.latest && active) active.preview = live.latest;
 
   // Timing derives from the very same observed groups. A shared active
   // interval measures the group once, never apportions it to its members.
   const intervals = group.stepIntervals ?? [];
   for (const row of rows) {
-    if (row.index === -1) continue;
     const uniqueNames = row.names.every(name => group.checklist?.filter(step => step.step === name).length === 1);
     const matching = uniqueNames || row.status === 'inProgress' ? intervals.filter(interval => sameProgressNames(intervalNames(interval), row.names)) : [];
     const closed = matching.filter(interval => interval.completedAtMs !== undefined);
@@ -136,7 +163,7 @@ export function checklistActivityRows(group: ActivityGroup, steps: ActivityStep[
       row.durationKind = row.names.length === 1 && uniqueNames ? 'step' : 'window';
     }
   }
-  return rows;
+  return { rows, ordinary, preview: active ? undefined : live?.latest };
 }
 
 export function checklistRowDuration(row: ChecklistActivityRow, now: number) {
@@ -145,7 +172,7 @@ export function checklistRowDuration(row: ChecklistActivityRow, now: number) {
 
 type Working = { kind: 'working'; latest?: ActivityStep; note?: string };
 export type WorkState = { kind: 'worked' } | Working;
-export type ActivityGroup = { id: string; steps: ActivityStep[]; checklistRows?: ChecklistActivityRow[]; startedAtMs?: number; endedAtMs?: number; checklist?: ProgressStep[]; progressPlan?: ProgressBlock['plan']; stepIntervals?: ProgressBlock['stepIntervals']; completionBatches?: ProgressBlock['completionBatches'] };
+export type ActivityGroup = { id: string; steps: ActivityStep[]; checklistActivity?: ChecklistActivity; startedAtMs?: number; endedAtMs?: number; checklist?: ProgressStep[]; progressPlan?: ProgressBlock['plan']; stepIntervals?: ProgressBlock['stepIntervals']; completionBatches?: ProgressBlock['completionBatches'] };
 export type ConversationWork = { kind: 'idle' } | { kind: 'inline' | 'footer'; group: ActivityGroup; state: Working };
 const worked: WorkState = { kind: 'worked' };
 export function workState(group: ActivityGroup, work: ConversationWork): WorkState {
@@ -275,7 +302,7 @@ export function conversationTurns(messages: Message[], offset: number, progress:
     }
     const visible = visibleActivitySteps(group.steps, messages);
     const live = work.kind !== 'idle' && work.group === group;
-    group.checklistRows = checklistActivityRows(group, visible, messages, progress.tools, live ? { latest: visible.at(-1) } : undefined);
+    group.checklistActivity = checklistActivityRows(group, visible, messages, progress.tools, live ? { latest: visible.at(-1) } : undefined);
 
   }
   for (const [index, entries] of assistantEntries) {

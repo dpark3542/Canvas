@@ -48,10 +48,15 @@ export function ToolOutput({ content, mcp, rule, command, raw, steps }: { conten
   });
 }
 
-export function ShellHeadline({ label, command, working, title }: { label: string; command: ReactNode; working?: boolean; title?: string }) {
-  return <span className="shell-headline">
-    <span className={`tool-label${working ? ' activity-shimmer' : ''}`}>{label}{label && command && ' '}</span>
-    {command && <span className="tool-hint command-hint" title={title ?? (typeof command === 'string' ? command : undefined)}>{command}</span>}
+// The phase and target are one textual headline, regardless of tool kind
+// or where it is displayed. The outer row's gap separates icons and
+// durations, never the words in the headline.
+export function ToolHeadline({ label, hint, working, title, command = false }: { label: string; hint: ReactNode; working?: boolean; title?: string; command?: boolean }) {
+  const phase = label.trim();
+  const target = typeof hint === 'string' ? hint.trim() : hint;
+  return <span className={`tool-headline${command ? ' shell-headline' : ''}`}>
+    {phase && <span className={`tool-label${working ? ' activity-shimmer' : ''}`}>{phase}{target ? ' ' : ''}</span>}
+    {target && <span className={`tool-hint${command ? ' command-hint' : ''}`} title={title ?? (typeof target === 'string' ? target : undefined)}>{target}</span>}
   </span>;
 }
 
@@ -226,7 +231,7 @@ function ToolFormatSwitch({ raw, setRaw }: { raw: boolean; setRaw: (raw: boolean
 function ShellStepTitle({ step }: { step: DisplayStep }) {
   const p = step.presentation;
   return <><ToolIcon kind={p.icon} customIcon={p.customIcon} />
-    <span className="tool-hint" title={step.command}>{[p.label, p.hint].filter(Boolean).join(' ')}</span></>;
+    <ToolHeadline label={p.label} hint={p.hint} title={step.command} command={p.kind === 'command'} /></>;
 }
 
 // Fixed-size rounded ends and a center curve keep the brace looking the
@@ -366,7 +371,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const liveHint = (livePresentation.rule?.headline ? undefined : liveId === id ? operation : liveTitle) ?? livePresentation.hint;
   const command = presentation.kind === 'command' ? presentation.target || undefined : 'sourceCommand' in presentation ? presentation.sourceCommand : undefined;
   const steps = presentation.steps;
-  const shownHint = integrationName && operation && !presentation.rule?.headline ? <><span className="tool-name-compact">{operation}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation}</span></> : presentation.hint;
+  const shownHint = integrationName && operation && !presentation.rule?.headline ? <><span className="tool-name-compact">{operation.trim()}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation.trim()}</span></> : presentation.hint;
   const hintTitle = integrationName ? name : presentation.kind === 'read' || presentation.kind === 'edit' ? presentation.target : presentation.hint;
   const duration = <ToolCallDuration execution={execution} state={state} />;
   const toggle = <ToolFormatSwitch raw={rawMode} setRaw={setRawMode} />;
@@ -381,10 +386,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
     <span className="tool-group-duration">{duration}</span>{toggle}
   </> : <>
     <ToolIcon kind={presentation.icon} server={integrationName} customIcon={presentation.customIcon} />
-    {presentation.kind === 'command'
-      ? <ShellHeadline label={presentation.label} command={shownHint} working={presentation.working} title={hintTitle} />
-      : <>{presentation.label && <span className={`tool-label ${presentation.working ? 'activity-shimmer' : ''}`}>{presentation.label}</span>}
-        {shownHint && <span className="tool-hint" title={hintTitle}>{shownHint}</span>}</>}
+    <ToolHeadline label={presentation.label} hint={shownHint} working={presentation.working} title={hintTitle} command={presentation.kind === 'command'} />
     {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
     {duration}{toggle}
   </>;
@@ -393,7 +395,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
     {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} embedded />)}</ActivityStack>}
   </>;
   return <div className="tool-activity" data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveServer} customIcon={livePresentation.customIcon} />{livePresentation.kind === 'command' ? <ShellHeadline label={livePresentation.label} command={liveHint} working={livePresentation.working} /> : <><span className={livePresentation.working ? 'activity-shimmer' : undefined}>{livePresentation.label}</span>{liveHint && <span className="tool-hint" title={liveHint}>{liveHint}</span>}</>}<ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveServer} customIcon={livePresentation.customIcon} /><ToolHeadline label={livePresentation.label} hint={liveHint} working={livePresentation.working} command={livePresentation.kind === 'command'} /><ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
       ? <div className="codex-nested-tool" data-tool-id={id} data-tool-state={state}><div className="activity-row">{summary}</div>{body()}</div>
       : <Disclosure className={`tool-block codex-tool-row${steps ? ' tool-block-grouped' : ''} ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" onInspect={() => { setRawMode(false); onInspect?.(); }} summary={summary}>{body}</Disclosure>}
   </div>;

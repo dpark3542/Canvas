@@ -10,7 +10,7 @@ import { createMathPlugin } from '@streamdown/math';
 import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type ReviewAnnotation, type TextBlock, type Transcript } from '../shared.ts';
-import { ActivityStack, Disclosure, ShellHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon, useLiveToolPresentation } from './ToolActivity.tsx';
+import { ActivityStack, Disclosure, ToolHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon, useLiveToolPresentation } from './ToolActivity.tsx';
 import { activityDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolState, type ToolCall } from './activity.ts';
 import { formatDuration } from './duration.ts';
 import { capabilityEnd, capabilityTokenEnd, capabilityToken, type CapabilityTag } from '../capabilities.ts';
@@ -227,6 +227,10 @@ function imagePath(src: string | undefined) {
     if (!/^[a-z][a-z\d+.-]*:/i.test(path) || /^[a-z]:[\\/]/i.test(path)) return path;
   } catch { /* Malformed Markdown destination. */ }
 }
+// All Markdown inside a conversation inherits the same local-link resolution
+// scope, including progress prose and branch summaries. Embed images only
+// when the caller supplies an image session (the final user-facing reply).
+const LocalFileLinkScope = createContext<{ cwd: string; sshHost?: string } | undefined>(undefined);
 const workspaceFileMarker = '#canvas-workspace-file-';
 const chatImageEndpoint = '/api/chat-image?';
 const chatVideoEndpoint = '/api/chat-video?';
@@ -281,7 +285,8 @@ function MarkdownTable(props: ComponentProps<typeof StreamdownTable>) {
     text={() => tableDataToMarkdown(extractTableDataFromElement(table))} />, wrapper);
   return <><StreamdownTable {...props} ref={setTable} />{copy}</>;
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, fileCwd, vscodeSSHHost, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; fileCwd?: string; vscodeSSHHost?: string; diagrams?: boolean; userAuthored?: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; diagrams?: boolean; userAuthored?: boolean }) {
+  const { cwd: fileCwd, sshHost: vscodeSSHHost } = useContext(LocalFileLinkScope) ?? {};
   const source = useMemo(() => {
     let value = text;
     if (capabilities) for (let index = capabilities.length - 1; index >= 0; index--) {
@@ -489,9 +494,7 @@ function LiveActivityPreview({ step, messages, tools, offset }: Pick<ActivityPro
     const hint = presentation.rule?.headline ? presentation.hint : title ?? presentation.hint;
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><button type="button" className="live-action live-tool" data-tool-id={id} data-tool-state={state} aria-haspopup="dialog"
       onClick={event => inspect({ id: id!, name, args: execution?.args ?? block.arguments, sourceKey: messageKey(message!, offset + step.message), trigger: event.currentTarget })}>
-      <ToolIcon kind={presentation.icon} customIcon={presentation.customIcon} server={server} />{presentation.kind === 'command' ? <ShellHeadline label={presentation.label} command={hint} working={presentation.working} />
-        : <><span className={presentation.working ? 'activity-shimmer' : undefined}>{presentation.label}</span>
-          {hint && <span className="tool-hint" title={hint}>{hint}</span>}</>}
+      <ToolIcon kind={presentation.icon} customIcon={presentation.customIcon} server={server} /><ToolHeadline label={presentation.label} hint={hint} working={presentation.working} command={presentation.kind === 'command'} />
       <ToolCallDuration execution={execution} state={state} />
     </button></div>;
   }
@@ -549,7 +552,9 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
         {() => <ActivityStack className="activity-children" inset>{cluster.steps.map(row)}</ActivityStack>}
       </Disclosure>;
   });
-  const orderedChecklist = group.checklistRows ?? [];
+  const orderedChecklist = group.checklistActivity?.rows ?? [];
+  const ordinary = group.checklistActivity?.ordinary ?? [];
+  const ordinaryPreview = group.checklistActivity?.preview;
   const rootTools = new Set(steps.flatMap(step => {
     const block = activityBlock(step, messages);
     return block?.type === 'toolCall' ? [block.id] : [];
@@ -582,6 +587,8 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
     {checklist?.length ? <>
+      {!disclosed && !note && ordinaryPreview && <LiveActivityPreview step={ordinaryPreview} messages={messages} tools={tools} offset={offset} />}
+      {disclosed && ordinary.length > 0 && <ActivityStack className="work-log-details">{activityRows(ordinary)}</ActivityStack>}
       {(live || disclosed) && checklistView}
       {note && <div className="activity-row live-work-preview" role="status">{note}</div>}
     </> : <>
@@ -592,8 +599,8 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
-  sessionId?: string; cwd: string; vscodeSSHHost?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
+const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
+  sessionId?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
   busy: boolean; now: number; canRewrite: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void; bookmark?: BookmarkControl;
   onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit, rect: DOMRect) => void;
 }) {
@@ -639,7 +646,7 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
             return start >= 0 && entry.text.indexOf(note.quote, start + 1) < 0;
           }) : noReviewAnnotations;
           return <Fragment key={entry.block}>
-            <div className="answer-block" data-annotation-source={sourceKey}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} bookmark={bookmarkFor(`assistant:${entry.block}`, itemId)} />
+            <div className="answer-block" data-annotation-source={sourceKey}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} bookmark={bookmarkFor(`assistant:${entry.block}`, itemId)} />
               {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
             </div>
             {!!notes.length && <ul className="sent-annotations reviewer-annotations" aria-label="Reviewer annotations" data-selection-ignore>{notes.map(note => {
@@ -653,10 +660,10 @@ const MessageView = memo(function MessageView({ sessionId, cwd, vscodeSSHHost, m
           </Fragment>;
         })())}
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}
-    </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><ShellHeadline label={message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'} command={shellCommandLabel(message.command)} /></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
+    </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><ToolHeadline label={message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'} hint={shellCommandLabel(message.command)} command /></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
       : message.role === 'compactionSummary' ? <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">Context compacted</div></ActivityStack>
       : message.role === 'branchSummary' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|summary`}><Disclosure className="activity-group status-disclosure" summaryClassName="activity-row" summary={<><span>Branch summary</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><Markdown text={message.summary} bookmark={bookmarkFor('summary')} /></ActivityStack>}</Disclosure></ActivityStack>
-      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} userAuthored={message.role === 'user'} fileCwd={cwd} vscodeSSHHost={vscodeSSHHost} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
+      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} userAuthored={message.role === 'user'} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} userAuthored={message.role === 'user'} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
     {message.role === 'user' && (!sentNotes?.length || messageText(message).trim() || (Array.isArray(message.content) && message.content.some(block => block.type === 'image'))) && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
   </article>;
@@ -1066,7 +1073,8 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
       return next;
     });
   }
-  return <McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><LiveToolInspection.Provider value={setLiveInspector}><div className="conversation-region"><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
+  const linkScope = useMemo(() => ({ cwd, sshHost: vscodeSSHHost }), [cwd, vscodeSSHHost]);
+  return <LocalFileLinkScope.Provider value={linkScope}><McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><LiveToolInspection.Provider value={setLiveInspector}><div className="conversation-region"><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
     setCanJumpToLatest(element.scrollHeight - element.scrollTop - element.clientHeight > 96);
     // A delayed scroll event from our prepend/resize correction must not replace
@@ -1106,7 +1114,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         const preceding = plan.beforeUser.get(index);
         return <Fragment key={messageKey(message, offset + index)}>
           {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
-          <MessageView sessionId={sessionId} cwd={cwd} vscodeSSHHost={vscodeSSHHost} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
+          <MessageView sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
@@ -1118,5 +1126,5 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     {sessionId && <button type="button" className="jump-to-latest" data-visible={canJumpToLatest} aria-label="Jump to latest"
       aria-hidden={!canJumpToLatest || undefined} tabIndex={canJumpToLatest ? 0 : -1} title="Jump to latest"
       onClick={() => jumpToLatest(true)}><Icon name="arrow" size={19} style={{ transform: 'rotate(180deg)' }} /></button>}
-  </div></LiveToolInspection.Provider></McpIconScope>;
+  </div></LiveToolInspection.Provider></McpIconScope></LocalFileLinkScope.Provider>;
 }

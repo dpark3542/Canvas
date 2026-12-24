@@ -776,6 +776,23 @@ export class FakeCodex implements CodexRpc {
       this.emit('item/completed', { threadId: thread.id, turnId: turn.id, item: copy(item) });
     }
   }
+  addPlanProse(message: string) {
+    for (const { thread, turn } of this.held.values()) this.fixtureTool(thread, turn, { type: 'plan', text: message });
+  }
+  startProgressMcpTool(server: string, tool: string) {
+    const thread = [...this.threads.values()].find(thread => thread.turns.at(-1)?.status === 'inProgress' && !this.ephemeralThreads.has(thread.id));
+    const turn = thread?.turns.at(-1);
+    if (!thread || !turn) throw new Error('Fixture needs an active turn.');
+    const item: Item = { type: 'mcpToolCall', id: this.id('mcp'), server, tool, arguments: {}, status: 'inProgress', startedAtMs: this.now(), result: null, error: null };
+    turn.items.push(item);
+    this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: item.startedAtMs, item: copy(item) });
+    return () => {
+      item.status = 'completed';
+      item.completedAtMs = this.now();
+      item.result = { content: [{ type: 'text', text: 'Fixture result' }] };
+      this.emit('item/completed', { threadId: thread.id, turnId: turn.id, completedAtMs: item.completedAtMs, item: copy(item) });
+    };
+  }
   addProgressProse(message: string) {
     for (const { thread, turn } of this.held.values()) this.emitAgent(thread, turn, message);
   }

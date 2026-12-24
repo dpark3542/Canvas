@@ -1,13 +1,11 @@
 /* The transcript keeps tool summaries quiet; the expanded panel carries the output. */
 .tool-block.codex-tool-row > summary { gap: 6px; }
 /* Only the command or tool name can yield space to the other controls. */
-.tool-block > summary > .tool-label { flex: none; }
-.shell-headline { display: inline-flex; min-width: 0; }
-.shell-headline > .tool-label { flex: none; white-space: pre; }
-.live-action.live-tool > .shell-headline { flex-shrink: 1; }
-.tool-error > summary > .shell-headline > .tool-label { color: var(--error); }
-/* Leave room for a completed call’s duration even on a long live preview. */
-.live-action.live-tool > span.tool-hint { flex-shrink: 1; }
+.tool-headline { display: inline-flex; min-width: 0; gap: 0; }
+.tool-headline > .tool-label { flex: none; white-space: pre; }
+.tool-headline > .tool-hint { flex: 0 1 auto; }
+.live-action.live-tool > .tool-headline { flex-shrink: 1; }
+.tool-error > summary > .tool-headline > .tool-label { color: var(--error); }
 [data-tool-duration] { white-space: nowrap; }
 .codex-tool-row .tool-hint.command-hint { font: inherit; }
 .tool-body.tool-detail-card {

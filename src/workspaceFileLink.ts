@@ -1,5 +1,5 @@
-// Construct only VS Code workspace links. Raw URI schemes in model output are
-// never forwarded, and relative references cannot leave the chat directory.
+// Construct only VS Code local/SSH links. Raw URI schemes in model output are
+// never forwarded. The chat cwd resolves relative paths, not file visibility.
 export function workspaceFileLink(destination: string, cwd: string, sshHost = ''): string | undefined {
   if (!destination || destination.length > 4096) return;
   try { destination = decodeURIComponent(destination); } catch { return; }
@@ -17,21 +17,26 @@ export function workspaceFileLink(destination: string, cwd: string, sshHost = ''
   const path = position ? destination.slice(0, -position[0].length) : destination;
   const drive = windows && /^[a-z]:\//i.test(path) ? path.slice(0, 2) : '';
   const pathBody = path.slice(drive.length);
-  const folder = pathBody.endsWith('/');
-  if (!pathBody || pathBody.startsWith('//') || /[:#?]/.test(pathBody) || (folder && position)) return;
-  const parts = pathBody.replace(/\/+$/, '').split('/');
+  if (!pathBody || pathBody.startsWith('//') || /[:#?]/.test(pathBody)) return;
+  const parts = pathBody.split('/');
   const leaf = parts.at(-1);
-  if ((!folder && (!leaf || leaf === '.')) || parts.includes('..')) return;
-  if (windows && parts.some(part => part && part !== '.' &&
+  const folder = !leaf || leaf === '.' || leaf === '..';
+  if (folder && position) return;
+  if (windows && parts.some(part => part && part !== '.' && part !== '..' &&
     (/[<>"|*]|[. ]$/.test(part) || /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:[. ]|$)/i.test(part)))) return;
-  const root = cwd.replace(/\/+$/, '');
-  const clean = parts.filter(part => part && part !== '.').join('/');
-  const absolute = pathBody.startsWith('/') ? drive + '/' + clean : root + '/' + clean;
-  const fold = (value: string) => windows ? value.toLowerCase() : value;
-  const canonicalRoot = fold(root);
-  const canonicalPath = fold(absolute.replace(/\/+$/, ''));
-  if ((!canonicalPath.startsWith(canonicalRoot + '/') && !(folder && canonicalPath === canonicalRoot)) ||
-      (windows && !/^[a-z]:\//i.test(absolute))) return;
+  // Resolve the destination lexically without touching the filesystem. Absolute
+  // paths retain their own root (including another Windows drive); relative
+  // paths may ascend from the chat cwd, but never above the filesystem root.
+  const rooted = pathBody.startsWith('/');
+  const volume = windows ? drive || cwd.slice(0, 2) : '';
+  const base = rooted ? [] : cwd.slice(windows ? 2 : 0).split('/');
+  const segments: string[] = [];
+  for (const part of [...base, ...parts]) {
+    if (!part || part === '.') continue;
+    if (part === '..') segments.pop();
+    else segments.push(part);
+  }
+  const absolute = volume + '/' + segments.join('/');
   const line = position?.[1] ?? position?.[3];
   const column = position?.[2];
   if ([line, column].some(value => value !== undefined && +value > 2147483647)) return;
