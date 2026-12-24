@@ -124,7 +124,7 @@ export type HistoryPosition = { revision: string; offset: number; before?: strin
 export type HistoryPage = HistoryPosition & Pick<Transcript, 'messages' | 'tools'>;
 export type UsageRow = { label: '5 hr' | 'Week' | 'Reset'; value: string; resets: string };
 export type UsageReadout = { rows?: UsageRow[]; status?: string };
-export type PendingCommandWake = { sessionId: string; commands: { itemId: string; command?: string; exited: boolean }[] };
+export type PendingCommandWake = { sessionId: string; commands: { itemId: string; command?: string; exited: boolean; cancelling?: boolean }[] };
 export type SessionPreview = Pick<Snapshot, 'cwd' | 'transcript' | 'history'> & { path: string };
 export type WarmSessionPreview = { id: string; modified: string; preview: SessionPreview };
 export const browserPreviewLimit = 16;
@@ -138,6 +138,7 @@ export type PromptImage = { type: 'image'; mimeType: string; data: string };
 export type CanvasCommand =
   | { type: 'prompt'; message: string; annotations?: PromptAnnotation[]; images?: PromptImage[]; capabilities?: CapabilitySelection[]; streamingBehavior?: 'steer' | 'followUp' }
   | { type: 'abort'; source?: 'button' }
+  | { type: 'cancel_background'; itemId: string }
   | ({ type: 'goal' } & GoalAction)
   | { type: 'get_available_models' }
   | { type: 'get_available_thinking_levels' }

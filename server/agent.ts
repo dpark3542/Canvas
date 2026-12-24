@@ -525,11 +525,11 @@ export class Agent {
     return [...this.runs.values()].flatMap(run => {
       if (run.disposed || run.preventQueueStart) return [];
       const pending = this.exitNotifications.pending(run.thread.id);
-      const commands = pending.map(({ itemId, exited }) => {
+      const commands = pending.map(({ itemId, exited, cancelling }) => {
         const tool = run.toolsByItem.get(itemId);
         const command = tool?.name === 'bash' ? text(record(tool.args)?.command) : undefined;
         const preview = command && command.length > 2000 ? command.slice(0, 1999) + '…' : command;
-        return { itemId, command: preview, exited };
+        return { itemId, command: preview, exited, ...(cancelling ? { cancelling: true } : {}) };
       });
       if (!commands.length && !this.exitChecks.has(run) &&
           !run.queued.some(item => isExitCallback(item.clientUserMessageId, item.input))) return [];
@@ -1594,6 +1594,7 @@ export class Agent {
     }
     switch (command.type) {
       case 'goal': return this.changeGoal(run, command);
+      case 'cancel_background': return this.cancelBackground(run, command.itemId);
       case 'abort':
         // Do not let a just-completed turn start one more native follow-up while
         // the user is stopping the conversation.
@@ -1676,6 +1677,32 @@ export class Agent {
     } catch {
       return exitToolResult(false, 'This Codex connection does not provide background command tracking.');
     }
+  }
+
+  private async cancelBackground(run: Run, itemId: string) {
+    const threadId = run.thread.id;
+    const watch = this.exitNotifications.beginCancellation(threadId, itemId);
+    if (!watch) throw new Conflict('That background command is no longer pending or is already stopping.');
+    this.publishWakes();
+    let terminated = false;
+    let error: unknown;
+    try {
+      if (!watch.completed) {
+        // Resolve only a previously registered native item in this exact
+        // conversation. Never use a browser-supplied PID or a shell kill.
+        const result = await boundedCodexRequest<{ terminated?: boolean }>(this.codex, 'thread/backgroundTerminals/terminate',
+          { threadId, processId: watch.sessionId }, 5_000);
+        terminated = result.terminated === true;
+      }
+    } catch (cause) { error = cause; }
+    const cancelled = this.exitNotifications.finishCancellation(threadId, watch, terminated);
+    if (!run.view.transcript.busy && !run.activeTurns.size) this.exitNotifications.end(threadId);
+    this.publishWakes();
+    this.checkExit(run);
+    if (this.background.get(threadId) === run && !run.view.transcript.busy && !run.activeTurns.size &&
+        run.view.goal?.status !== 'active' && !this.exitNotifications.has(threadId) && !run.queued.length &&
+        !run.awaitingQueuedTurn && !this.exitChecks.has(run)) void this.disposeRun(run);
+    if (!cancelled) throw new Conflict(error ? 'Codex could not confirm that the background command stopped.' : 'Codex did not terminate the background command.');
   }
 
   private canAdmitExit(run: Run) {

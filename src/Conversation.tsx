@@ -214,7 +214,7 @@ function EmbeddedImage({ src, alt, title }: { src: string; alt: string; title?: 
   return <span className="embedded-image-block" data-image-label={alt || title}>
     {failedSrc === src
       ? <span className="image-unavailable" title={alt || title}>{src.startsWith(chatImageEndpoint)
-        ? 'Image file could not be loaded. Check that it still exists and is a valid PNG, JPEG, GIF, or WebP (up to 12 MiB).'
+        ? 'Image file could not be loaded. Check that the file exists, is readable, and is an image.'
         : 'HTTPS image could not be loaded. Check that the link opens the image itself.'}</span>
       : <img className="embedded-image" src={src} alt={alt} title={title} referrerPolicy="no-referrer" decoding="async" loading="lazy" onError={() => setFailedSrc(src)} />}
   </span>;
@@ -222,8 +222,9 @@ function EmbeddedImage({ src, alt, title }: { src: string; alt: string; title?: 
 function imagePath(src: string | undefined) {
   try {
     if (!src) return;
+    // A file URL must be decoded by the host, not interpreted as a web URL.
+    if (/^file:/i.test(src)) return src;
     const path = decodeURIComponent(src);
-    if (!/\.(?:png|jpe?g|gif|webp)$/i.test(path) || /^[\\/]{2}/.test(path)) return;
     if (!/^[a-z][a-z\d+.-]*:/i.test(path) || /^[a-z]:[\\/]/i.test(path)) return path;
   } catch { /* Malformed Markdown destination. */ }
 }
@@ -240,7 +241,7 @@ const imageErrorMarker = '/#canvas-image-error-';
 const imageErrors = {
   data: 'Data URLs, including base64 images, aren’t supported. Use a local image file or a direct HTTPS image URL.',
   http: 'HTTP images aren’t supported. Use a direct HTTPS image URL or a local image file.',
-  source: 'Image source isn’t supported. Use a local PNG, JPEG, GIF, or WebP file, or a direct HTTPS image URL.',
+  source: 'Image source isn’t supported. Use a local image file or a direct HTTPS image URL.',
 };
 function imageSourceError(src?: string): keyof typeof imageErrors {
   const source = src?.trim() ?? '';

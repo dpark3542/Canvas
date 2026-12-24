@@ -49,3 +49,38 @@ test('registered background exit has its own status without blocking the compose
     await fixture.close();
   }
 });
+
+test('stop buttons terminate individual commands without stopping the agent', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('thinking-live');
+    await prompt.press('Enter');
+    await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
+    const { sessionId } = app.agent.snapshot().state!;
+    const thread = app.agent.activeNativeThreadId(sessionId)!;
+    const turn = fixture.codex.startTerminal(thread, '91234', 'npm test');
+    fixture.codex.startTerminal(thread, '12345', 'cargo test');
+    for (const id of ['91234', '12345']) expect(await fixture.codex.registerTerminal(thread, turn, id)).toMatchObject({ success: true });
+    const label = page.getByRole('region', { name: 'Background work' });
+    await label.getByLabel('Background details').click();
+    await label.getByRole('listitem').filter({ hasText: 'npm test' }).getByRole('button', { name: 'Stop background command' }).click();
+    await expect(label).toContainText('cargo test');
+    await expect(label).not.toContainText('npm test');
+    await label.getByRole('button', { name: 'Stop background command' }).click();
+    await expect(label).toHaveCount(0);
+    await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
+    expect(fixture.requests.filter(request => request.method === 'thread/backgroundTerminals/terminate').map(request => request.params)).toEqual([
+      { threadId: thread, processId: '91234' }, { threadId: thread, processId: '12345' },
+    ]);
+    expect(fixture.requests.filter(request => request.method === 'turn/interrupt')).toHaveLength(0);
+    fixture.releaseThoughts();
+    await expect(page.locator('.work-log[data-work-state="working"]')).toHaveCount(0);
+    expect(fixture.requests.filter(request => request.method === 'thread/queue/add')).toHaveLength(0);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});

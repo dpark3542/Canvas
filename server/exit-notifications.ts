@@ -27,13 +27,14 @@ export function exitToolResult(success: boolean, text: string) {
   return { success, contentItems: [{ type: 'inputText', text }] };
 }
 
+type Watch = { itemId: string; sessionId: string; completed?: Exit; cancelling?: boolean };
 type Exit = { itemId: string; sessionId?: string; turnId: string; status: string; exitCode?: number; output?: string; at: number };
 const terminalStatuses = new Set(['completed', 'failed', 'declined', 'cancelled', 'interrupted', 'aborted', 'timedOut']);
 const maxPerThread = 8;
 const maxGlobal = 32;
 export class ExitNotifications {
   private readonly byThread = new Map<string, {
-    requested: Map<string, { itemId: string; sessionId: string; completed?: Exit }>;
+    requested: Map<string, Watch>;
     recent: Map<string, Exit>;
     handled: Set<string>;
   }>();
@@ -52,11 +53,11 @@ export class ExitNotifications {
   has(threadId: string) { return !!this.byThread.get(threadId)?.requested.size; }
   pending(threadId: string) {
     return [...(this.byThread.get(threadId)?.requested.values() ?? [])].map(entry => ({
-      itemId: entry.itemId, exited: !!entry.completed,
+      itemId: entry.itemId, exited: !!entry.completed, ...(entry.cancelling ? { cancelling: true } : {}),
     }));
   }
   ready(threadId: string) {
-    return [...(this.byThread.get(threadId)?.requested.values() ?? [])].some(entry => entry.completed);
+    return [...(this.byThread.get(threadId)?.requested.values() ?? [])].some(entry => entry.completed && !entry.cancelling);
   }
   register(threadId: string, turnId: string, sessionId: string, data: unknown) {
     const tracked = this.byThread.get(threadId);
@@ -88,12 +89,35 @@ export class ExitNotifications {
       if (tracked.recent.size > 12) tracked.recent.delete(tracked.recent.keys().next().value!);
     }
   }
+  // Claim a particular watch before asking Codex to terminate it. The native
+  // completion event may arrive before the termination RPC acknowledges.
+  // Never admit a wake while its cancellation is in flight.
+  beginCancellation(threadId: string, itemId: string) {
+    const watch = this.byThread.get(threadId)?.requested.get(itemId);
+    if (!watch || watch.cancelling) return;
+    watch.cancelling = true;
+    return watch;
+  }
+  finishCancellation(threadId: string, watch: Watch, terminated: boolean) {
+    const tracked = this.byThread.get(threadId);
+    if (!tracked || tracked.requested.get(watch.itemId) !== watch) return terminated || !!watch.completed;
+    if (!terminated && !watch.completed) {
+      watch.cancelling = false;
+      return false;
+    }
+    tracked.requested.delete(watch.itemId);
+    tracked.recent.delete(watch.itemId);
+    tracked.handled.add(watch.itemId);
+    if (tracked.handled.size > 32) tracked.handled.delete(tracked.handled.values().next().value!);
+    --this.count;
+    return true;
+  }
   take(threadId: string) {
     const tracked = this.byThread.get(threadId);
     if (!tracked) return [];
     const result = [];
     for (const [id, watch] of tracked.requested) {
-      if (!watch.completed) continue;
+      if (!watch.completed || watch.cancelling) continue;
       tracked.requested.delete(id);
       tracked.recent.delete(id);
       tracked.handled.add(id);

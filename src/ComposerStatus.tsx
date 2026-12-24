@@ -26,16 +26,28 @@ export function ComposerStatusDetails({ label, className, children }: { label: s
   </details>;
 }
 
-export function BackgroundWakeCard({ wake, activeGoal }: { wake: PendingCommandWake; activeGoal: boolean }) {
+export function BackgroundWakeCard({ wake, activeGoal, onCancel }: {
+  wake: PendingCommandWake; activeGoal: boolean; onCancel: (itemId: string) => void;
+}) {
   const [first, ...rest] = wake.commands;
   const waitingForGoal = activeGoal && wake.commands.some(command => command.exited);
-  const status = waitingForGoal ? 'Waiting for goal' : 'Background';
+  const status = first?.cancelling && !rest.length ? 'Stopping' : waitingForGoal ? 'Waiting for goal' : 'Background';
+  const cancel = (entry: PendingCommandWake['commands'][number]) => {
+    const label = entry.cancelling ? 'Stopping background command' : entry.exited ? 'Cancel background wake-up' : 'Stop background command';
+    return <button type="button" className="icon-button wake-stop" aria-label={label} title={label}
+      disabled={entry.cancelling} onClick={() => onCancel(entry.itemId)}><Icon name={entry.exited ? 'close' : 'stop'} size={17} /></button>;
+  };
   return <ComposerStatusRow label="Background work" status={status} icon={<Icon name="terminal" size={17} />}
     summary={first && <code title={first.command}>{first.command || 'Shell command'}</code>}
     meta={rest.length > 0 ? `+${rest.length}` : undefined}
-    actions={first && <ComposerStatusDetails label="Background details">
-      <ul className="wake-commands" aria-label="Background commands">{wake.commands.map(({ itemId, command, exited }) =>
-        <li key={itemId}><code>{command || 'Shell command'}</code>{exited && <span>{activeGoal ? 'Waiting for goal' : 'Exited'}</span>}</li>
-      )}</ul>
-    </ComposerStatusDetails>} />;
+    actions={first && <>
+      {!rest.length && cancel(first)}
+      <ComposerStatusDetails label="Background details">
+        <ul className="wake-commands" aria-label="Background commands">{wake.commands.map(entry =>
+          <li key={entry.itemId}><code>{entry.command || 'Shell command'}</code>
+            {entry.cancelling ? <span>Stopping</span> : entry.exited && <span>{activeGoal ? 'Waiting for goal' : 'Exited'}</span>}
+            {rest.length > 0 && cancel(entry)}</li>
+        )}</ul>
+      </ComposerStatusDetails>
+    </>} />;
 }

@@ -50,7 +50,7 @@ Canvas requires Codex’s native Auto Review. Codex decides whether to allow or 
 Canvas silently injects the [root prompt](./root-prompt.md) first, then configured folder prompts from outermost to innermost, before a new session starts work. If Codex cannot confirm those prompts, Canvas holds the message or goal so you can retry.
 
 ## Images and videos in agent replies
-To show a screenshot or plot inline, reference it with Markdown, for example `![Build screenshot](./screenshots/build.png)`. PNG, JPEG, GIF, and WebP files up to 12 MiB are supported. Use the same syntax for a video, for example `![Demo](./recordings/demo.webm)`. Workspace MP4 and WebM videos play inline with playback controls and no autoplay. Files outside the workspace and remote embeds aren’t loaded.
+To show a screenshot or plot inline, reference it with Markdown, for example `![Build screenshot](./screenshots/build.png)`. Local images may be anywhere on the computer, including hidden directories; relative paths resolve against the chat directory. PNG, JPEG, GIF, WebP, AVIF, BMP, ICO and SVG are served as images without a filename or file-size restriction. Direct HTTPS image URLs also display inline. Use the same syntax for a video, for example `![Demo](./recordings/demo.webm)`. Workspace MP4 and WebM videos play inline with playback controls and no autoplay. Local video playback uses the workspace video resolver.
 
 ## Skills and plugins
 

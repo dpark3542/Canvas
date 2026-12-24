@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join, relative } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture, testPng } from './fixture.ts';
 import { newUnsortedChat } from './browser-helpers.ts';
@@ -11,6 +12,14 @@ test('assistant embeds images outside the chat cwd using absolute and relative p
   try {
     const outside = join(fixture.otherCwd, 'external diagram.png');
     await writeFile(outside, testPng);
+    const generatedDir = join(fixture.otherCwd, '.codex', 'generated_images');
+    await mkdir(generatedDir, { recursive: true });
+    const generated = join(generatedDir, 'generated.png');
+    await writeFile(generated, testPng);
+    const extensionless = join(fixture.otherCwd, 'image-without-extension');
+    await writeFile(extensionless, testPng);
+    const svg = join(fixture.otherCwd, 'vector.svg');
+    await writeFile(svg, '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="10" fill="red"/></svg>');
     const markdownPath = (path: string) => encodeURI(path.replaceAll('\\', '/'));
     await page.goto(`${app.url}/#${app.token}`);
     await newUnsortedChat(page);
@@ -18,11 +27,15 @@ test('assistant embeds images outside the chat cwd using absolute and relative p
       `![Absolute image](${markdownPath(outside)})`,
       `![Relative image](${markdownPath(relative(fixture.cwd, outside))})`,
       `![Image with spaces](<${outside.replaceAll('\\', '/')}>)`,
+      `![Generated image](${markdownPath(generated)})`,
+      `![Extensionless image](${markdownPath(extensionless)})`,
+      `![File URL image](${pathToFileURL(outside).href})`,
+      `![Vector image](${markdownPath(svg)})`,
     ].join('\n\n'));
     await page.getByRole('button', { name: 'Send prompt' }).click();
     const assistant = page.getByRole('article', { name: 'Codex message' }).last();
     const verify = async () => {
-      for (const name of ['Absolute image', 'Relative image', 'Image with spaces']) {
+      for (const name of ['Absolute image', 'Relative image', 'Image with spaces', 'Generated image', 'Extensionless image', 'File URL image', 'Vector image']) {
         const image = assistant.getByRole('img', { name });
         await expect(image).toBeVisible();
         await expect.poll(() => image.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
@@ -58,7 +71,7 @@ test('image embed failures explain the reason without rendering blocked sources'
     await prompt.fill([
       `![Image blocked](${data})`,
       '![Insecure image](http://example.test/insecure.png)',
-      '![Unsupported file](./diagram.svg)',
+      '![Unsupported source](ftp://example.test/diagram.svg)',
       '![Missing file](./missing.png)',
       '![Not a direct link](https://example.test/not-an-image)',
     ].join('\n\n'));

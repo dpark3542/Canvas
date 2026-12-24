@@ -52,6 +52,7 @@ export class FakeCodex implements CodexRpc {
   omitHistoryItemTimes = false;
   ignoreForkSettings = false;
   interruptDelayMs = 0;
+  rejectBackgroundTermination = false;
   queueHandoff = (resume: () => void) => { setTimeout(resume, 0); };
   updateTimestampOnResume = false;
   config: Record<string, unknown> = {};
@@ -304,6 +305,14 @@ export class FakeCodex implements CodexRpc {
         this.threads.delete(thread.id);
         this.emit('thread/deleted', { threadId: thread.id });
         return {} as T;
+      }
+      case 'thread/backgroundTerminals/terminate': {
+        if (this.rejectBackgroundTermination) return { terminated: false } as T;
+        const own = this.terminals.get(String(params.processId));
+        if (!own || own.threadId !== params.threadId || own.item.status !== 'inProgress') return { terminated: false } as T;
+        // Completion arrives before the RPC returns, as it may in native Codex.
+        this.finishTerminal(String(params.processId), true, 143);
+        return { terminated: true } as T;
       }
       case 'thread/backgroundTerminals/list':
         return { data: [...this.terminals.values()].filter(entry => entry.threadId === params.threadId && entry.item.status === 'inProgress').map(({ item }) => ({ itemId: item.id, processId: item.processId })), nextCursor: null } as T;

@@ -11,7 +11,7 @@ import { Agent, Conflict } from './agent.ts';
 import { boundedCodexRequest, CodexAppServer, type CodexRpc } from './codex.ts';
 import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts, workingDirectory } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
-import { workspaceImage } from './images.ts';
+import { openLocalImage } from './images.ts';
 import { openCanvasAttachment } from './attachments.ts';
 import { openWorkspaceVideo, videoRange } from './videos.ts';
 import { customMcpIcon, mcpServerRows, mcpToolTitles, selectMcpServerIcon, validMcpServerName } from './mcp-icons.ts';
@@ -98,6 +98,11 @@ export function controlCommand(value: unknown): CanvasCommand {
       const objective = text(c.objective, 'goal objective').trim();
       if (objective.length > goalObjectiveLimit) throw new Error(`Goal objective must be at most ${goalObjectiveLimit} characters.`);
       return { type: 'goal', action: 'set', objective };
+    }
+    case 'cancel_background': {
+      const itemId = text(c.itemId, 'background command id');
+      if (!/^[a-zA-Z0-9_-]{1,160}$/.test(itemId)) throw new Error('Invalid background command id.');
+      return { type: 'cancel_background', itemId };
     }
     case 'abort':
       if (c.source !== undefined && c.source !== 'button') throw new Error('Unsupported interrupt source.');
@@ -264,11 +269,18 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         if (path === '/api/chat-image' && req.method === 'GET') {
           const session = agent.view.state?.sessionId;
           if (!session || url.searchParams.get('session') !== session) return json(res, 404, { error: 'Image not available.' });
-          const image = await workspaceImage(agent.view.cwd, url.searchParams.get('path') ?? '', dataDir);
-          if (!image || agent.view.state?.sessionId !== session) return json(res, 404, { error: 'Image not available.' });
-          res.writeHead(200, { 'Content-Type': image.contentType, 'Content-Length': image.bytes.length, 'Cross-Origin-Resource-Policy': 'same-origin' });
-          res.end(image.bytes);
-          return;
+          const image = await openLocalImage(agent.view.cwd, url.searchParams.get('path') ?? '', sessions.homeDirectory);
+          if (!image) return json(res, 404, { error: 'Image file could not be loaded.' });
+          try {
+            if (agent.view.state?.sessionId !== session) return json(res, 404, { error: 'Image not available.' });
+            res.writeHead(200, { 'Content-Type': image.contentType, 'Content-Length': image.size,
+              'Cross-Origin-Resource-Policy': 'same-origin',
+              // SVG is an image, but direct navigation must not give its
+              // contents script privileges or access to Canvas cookies.
+              'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:" });
+            await pipeline(image.handle.createReadStream(), res).catch(() => {});
+            return;
+          } finally { await image.handle.close().catch(() => {}); }
         }
         if (path === '/api/chat-video' && (req.method === 'GET' || req.method === 'HEAD')) {
           const session = agent.view.state?.sessionId;
