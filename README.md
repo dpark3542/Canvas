@@ -99,4 +99,24 @@ Click a tool row for its formatted input and output, or switch to **Raw** to see
 { "id": "npm", "match": "shell", "target": "npm", "icon": "💡", "headline": "Running {command}", "output": "text" }
 ```
 
+A rule matches one exact shell executable, native tool name, or MCP `server/tool`. Use a named icon, one emoji, or a local image path in `icon`. Absolute and home-relative (~) paths are independent of the chat's working directory; relative paths resolve against the tool-rendering directory. SVG, PNG, JPEG, GIF, WebP, AVIF, BMP, and ICO images up to 2 MiB are supported. Missing or invalid icons fall back to the normal tool icon; changing the image file updates existing rows automatically.
+
+The headline can use `{phase}`, `{name}`, `{command}`, `{target}`, and actual scalar arguments such as `{args.query}`, `{args.options.limit}`, or `{args.files.0.path}`. Optional `headlines` variants select the first matching template; their `when` keys are argument paths (without `args.`). Conditions in a variant are ANDed. Use exact JSON scalar values or the literal predicates `contains`, `startsWith`, `endsWith`, and `exists`. Missing template arguments fall back to the default headline or the native presentation. For a simple literal shell invocation, `args.argv.0` is the executable and `args.argv.1`, `args.argv.2`, etc. are its parsed arguments; for a known literal inline Python command, `args.inlinePython` is true. Recognized Java launcher/compiler commands also expose `args.javaTarget` (the class, JAR, module, or source files). Each split invocation receives its own parsed fields. The compact headline does not need to include the raw command, which remains available in the expanded tool call.
+
+```json
+{
+  "id": "lookup",
+  "match": "mcp",
+  "target": "docs/search",
+  "icon": "./icons/search.svg",
+  "headline": "Search {args.query}",
+  "headlines": [
+    {
+      "when": { "scope": "local" },
+      "text": "Search local docs: {args.query}"
+    }
+  ]
+}
+```
+
 Adding, editing, or removing a custom file updates open chats and the settings list automatically. The bundled renderers stay in code. Previously saved rules in `ui.json` still work and take priority over new files. Files that conflict with a bundled renderer, saved rule, or another file are skipped.

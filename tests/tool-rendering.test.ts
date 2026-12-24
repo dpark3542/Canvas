@@ -34,6 +34,10 @@ test('applies custom rule to tool presentation and leaves unmatched tools unchan
   assert.equal(toolPresentation('bash', { command: 'python main.py' }, 'complete', rules).icon, 'python');
   assert.equal(toolPresentation('bash', { command: 'echo rg' }, 'complete', rules).rule, undefined);
   assert.equal(simpleShellArgs('jq .; printf hello'), undefined);
+  assert.deepEqual(simpleShellArgs('git show --format="%h %s" HEAD'), ['git','show','--format=%h %s','HEAD']);
+  assert.deepEqual(simpleShellArgs("git show --format='%h | %s' HEAD"), ['git','show','--format=%h | %s','HEAD']);
+  assert.equal(simpleShellArgs('git show --format="x" | wc -l'), undefined);
+  assert.equal(simpleShellArgs('git show --format="unclosed'), undefined);
   assert.deepEqual(simpleShellArgs('"C:\\Tools\\rg.exe" -n "one two" .'), ['C:\\Tools\\rg.exe', '-n', 'one two', '.']);
 });
 
@@ -101,7 +105,7 @@ test('split commands receive independent customizations, not the first matching 
   assert.equal(result.target, command);
   assert.deepEqual(result.steps?.map(step => step.presentation.rule?.id), ['cat-custom', undefined, 'rg-custom', 'cat-custom']);
   assert.deepEqual(result.steps?.map(step => step.presentation.icon), ['file', 'python', 'search', 'file']);
-  assert.deepEqual(result.steps?.map(step => step.presentation.hint), ['Open first.txt', "python -c 'x = 2;\nprint(x)'", 'Find needle', 'Open second.txt']);
+  assert.deepEqual(result.steps?.map(step => step.presentation.hint), ['Open first.txt', 'Python', 'Find needle', 'Open second.txt']);
   assert.equal(result.steps?.[2].command, 'rg needle src | head -n 3');
   assert.equal(result.steps?.[2].headlineCommand, 'rg needle src');
 });
@@ -185,4 +189,121 @@ test('literal output limits preserve the producer presentation, including custom
   assert.equal(toolPresentation('bash', { command: 'rg needle src 2>&1 | head' }, 'complete').rule?.output, 'text');
   const custom = validateToolRenderingRules([{ id: 'make-headline', match: 'shell', target: 'make', headline: '{phase}: {command}' }]);
   assert.equal(toolPresentation('bash', { command: 'make test | head' }, 'complete', custom).hint, 'Ran: make test');
+});
+
+test('tool headlines safely interpolate nested tool arguments and choose literal conditional variants', () => {
+  const rules = validateToolRenderingRules([{
+    id: 'lookup', match: 'mcp', target: 'repos/lookup',
+    headline: '{phase}: {args.query}',
+    headlines: [
+      { when: { mode: 'preview', 'options.limit': 0, 'files.0.path': { endsWith: '.ts' } }, text: 'Preview {args.files.0.path} (limit {args.options.limit})' },
+      { when: { query: { startsWith: 'find ' }, archived: false }, text: 'Search {args.query} ({args.archived})' },
+      { when: { mode: 'requires-path' }, text: 'Open {args.path}' },
+      { when: { query: { exists: false } }, text: 'Missing query: {args.query}' },
+    ],
+  }]);
+  const view = (args: unknown, state: 'running' | 'complete' = 'complete') => toolPresentation('repos.lookup', args, state, rules, 'repos');
+  assert.equal(view({query:'abc',mode:'preview',options:{limit:0},files:[{path:'main.ts'}]}).hint, 'Preview main.ts (limit 0)');
+  assert.equal(view({query:'find hello',archived:false}).hint,'Search find hello (false)');
+  assert.equal(view({query:'document',mode:'requires-path'}).hint,'Called: document');
+  assert.equal(view({query:'document'},'running').hint,'Running: document');
+  assert.equal(view({}).customHeadline, undefined, 'Missing streaming arguments must fall back to the native tool name.');
+  assert.equal(view({query:null}).hint,'Called: null');
+  assert.equal(view({query: '<b>literal</b>'}).hint, 'Called: <b>literal</b>');
+  assert.equal(view(Object.create({query:'inherited'})).customHeadline,undefined);
+
+  const shellRules = validateToolRenderingRules([{
+    id:'make',match:'shell',target:'make',headline:'Run {args.command} in {args.cwd}',
+    headlines:[{ when:{command:{contains:'test'}},text:'Tests in {args.cwd}' }],
+  }]);
+  const grouped = toolPresentation('bash',{command:'make test; make build',cwd:'/repo'},'complete',shellRules);
+  assert.deepEqual(grouped.steps?.map(step => step.presentation.hint),['Tests in /repo','Run make build in /repo']);
+  assert.equal(grouped.target,'make test; make build');
+});
+
+test('custom headline validation rejects executable expressions and unsafe paths or predicates', () => {
+  const base = {id:'x',match:'mcp',target:'a/b'};
+  for (const invalid of [
+    {headline:'{args.__proto__.secret}'}, {headline:'{args.constructor.prototype}'},
+    {headline:'{args.query.trim()}'}, {headline:'{args["query"]}'},
+    {headlines:[{when:{'__proto__.secret':'x'},text:'Bad'}]},
+    {headlines:[{when:{query:{regex:'.*'}},text:'Bad'}]},
+    {headlines:[{when:{query:{contains:4}},text:'Bad'}]},
+    {headlines:[{when:{},text:'Bad'}]},
+  ]) assert.throws(() => validateToolRenderingRules([{...base,...invalid}]),JSON.stringify(invalid));
+});
+
+test('built-in headlines describe recognized inputs and leave exact commands available', () => {
+  for (const [command, hint] of [
+    ['cargo test --workspace', 'Rust tests'],
+    ['cargo build --release | head', 'Rust build'],
+    ['cargo check', 'Rust checks'],
+    ['cargo clippy', 'Clippy lint checks'],
+    ['cargo fmt --check', 'Rust formatter'],
+    ['cargo run --bin demo', 'Rust program'],
+    ['python3 -c "print(42)"', 'Python'],
+    ["python3 - <<'PY'\nprint(42)\nPY", 'Python'],
+    ['python -m pytest -q', 'Python module pytest'],
+    ['python3 "my script.py"', 'Python script my script.py'],
+    ['node -e "console.log(42)"', 'JavaScript'],
+    ['node app.mjs', 'Node.js script app.mjs'],
+    ['npm run build -- --watch', 'npm script: build'],
+    ['npm ci', 'npm clean install'],
+    ['npm install react', 'npm dependency install'],
+  ]) {
+    for (const state of ['running', 'complete', 'error', 'incomplete'] as const) {
+      const view = toolPresentation('bash', { command }, state);
+      assert.equal(view.hint, hint, command);
+      assert.equal(view.label, {running:'Running', complete:'Ran', error:'Command failed:', incomplete:'Command not completed:'}[state]);
+      assert.equal(view.target, command);
+    }
+  }
+  for (const [command, file] of [['rustc main.rs -O', 'main.rs'], ['clang++ main.cpp -std=c++20', 'main.cpp']]) {
+    for (const state of ['running', 'complete', 'error', 'incomplete'] as const) {
+      const view = toolPresentation('bash', { command }, state);
+      assert.equal(view.hint, file);
+      assert.equal(view.label, {running:'Compiling', complete:'Compiled', error:'Compilation failed:', incomplete:'Compilation not completed:'}[state]);
+      assert.equal(view.target, command);
+    }
+  }
+  for (const command of ['clang++ main.cpp -E', 'clang++ main.cpp -fsyntax-only', 'cargo test --help', 'cargo arbitrary', 'npm run --if-present build', 'node --version', 'python "$FILE"', 'python -c "$SCRIPT"', 'python -m -invalid', 'node --bad.js', 'rustc --bad.rs', 'echo cargo test', 'cargo test | wc -l']) {
+    assert.equal(toolPresentation('bash', { command }, 'complete').customHeadline, undefined, command);
+  }
+  const compound = 'cargo test | head; npm run build; python -c "print(42)"';
+  const view = toolPresentation('bash', { command: compound }, 'complete');
+  assert.deepEqual(view.steps?.map(step => step.presentation.hint), ['Rust tests', 'npm script: build', 'Python']);
+  assert.equal(view.target, compound);
+  const rules = validateToolRenderingRules([{id:'custom-npm',match:'shell',target:'npm',headline:'Script {args.argv.2}',headlines:[{when:{'argv.2':'test'},text:'Run tests'}]}]);
+  assert.equal(toolPresentation('bash',{command:'npm run build | head'},'complete',rules).hint,'Script build');
+  assert.equal(toolPresentation('bash',{command:'npm run test'},'complete',rules).hint,'Run tests');
+});
+
+test('Java compiler and launcher use the actual source, class, module or jar in the headline', () => {
+  for (const [command, hint, active, done] of [
+    ['javac Main.java', 'Main.java', 'Compiling', 'Compiled'],
+    ['javac --release 21 -d out Main.java Utils.java', 'Main.java, Utils.java', 'Compiling', 'Compiled'],
+    ['java Main', 'Main', 'Running', 'Ran'],
+    ['java -cp out com.example.Main arg', 'com.example.Main', 'Running', 'Ran'],
+    ['java -jar app.jar | head', 'app.jar', 'Running', 'Ran'],
+    ['java Main.java', 'Main.java', 'Running', 'Ran'],
+    ['java --module-path out -m my.module/com.example.Main', 'my.module/com.example.Main', 'Running', 'Ran'],
+    ['jshell script.jsh', 'JShell script script.jsh', 'Running', 'Ran'],
+    [String.raw`& "C:\Program Files\Java\bin\javac.exe" Main.java`, 'Main.java', 'Compiling', 'Compiled'],
+  ]) {
+    for (const [state, label] of [['running', active], ['complete', done]] as const) {
+      const view = toolPresentation('bash', { command }, state);
+      assert.equal(view.icon, 'java', command);
+      assert.equal(view.label, label, command);
+      assert.equal(view.hint, hint, command);
+      assert.equal(view.target, command);
+    }
+  }
+  const group = toolPresentation('bash', { command: 'javac Main.java && java Main | head' }, 'complete');
+  assert.deepEqual(group.steps?.map(step => [step.presentation.icon,step.presentation.label,step.presentation.hint]), [['java','Compiled','Main.java'],['java','Ran','Main']]);
+  for (const command of ['java -version', 'javac --help', 'java @startup.args', 'javac @sources.txt', 'javac -proc:only Main.java', 'java -unknown Main', 'javac -unknown Main.java']) {
+    const view = toolPresentation('bash', { command }, 'complete');
+    assert.equal(view.icon, 'java');
+    assert.equal(view.customHeadline, undefined, command);
+  }
+  assert.equal(toolPresentation('bash', { command: 'echo java Main' }, 'complete').icon, 'terminal');
 });

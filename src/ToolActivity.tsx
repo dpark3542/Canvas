@@ -9,7 +9,7 @@ import { McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
 import { copyText } from './CopyButton.tsx';
 import { inlinePython } from './python-command.ts';
 import { prettyToolJson } from './tool-json.ts';
-import { TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
+import { isToolIconPath, TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
 import { shellDisplayProducer, languageForFile, numberedLines, searchGroups, splitMatchedTokens, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
 import { terminalParts } from './terminal-color.ts';
@@ -82,11 +82,19 @@ export function Disclosure({ summary, summaryClassName, children, initialOpen = 
   }}><summary className={summaryClassName}>{summary}</summary>{(open || keepMounted) && <MotionExpand native>{children()}</MotionExpand>}</details>;
 }
 
-export function ToolIcon({ kind, server, customIcon }: { kind: Parameters<typeof Icon>[0]['name'] | 'sleep'; server?: string; customIcon?: string }) {
+function FileToolIcon({ src, fallback }: { src: string; fallback: ReactNode }) {
+  const [failed, setFailed] = useState(false);
+  return failed ? fallback : <img className="file-tool-icon" src={src} alt="" onError={() => setFailed(true)} />;
+}
+export function ToolIcon({ kind, server, customIcon, rule }: { kind: Parameters<typeof Icon>[0]['name'] | 'sleep'; server?: string; customIcon?: string; rule?: ToolRenderingRule }) {
   const named = (TOOL_RENDERING_ICONS as readonly string[]).includes(customIcon ?? '');
+  const path = isToolIconPath(customIcon);
   const resolved = named ? customIcon as ToolRenderingIcon : kind;
-  return <span className="tool-symbol" data-tool-icon={customIcon && !named ? 'custom' : server && !customIcon ? 'mcp' : resolved} aria-hidden="true">{customIcon && !named
-    ? <span className="custom-tool-icon">{customIcon}</span> : server && !customIcon ? <McpServerIcon server={server} /> : resolved === 'sleep' ? <span className="sleep-tool-icon">💤</span> : <Icon name={resolved} size={16} />}</span>;
+  const fallback = server && !named ? <McpServerIcon server={server} /> : resolved === 'sleep' ? <span className="sleep-tool-icon">💤</span> : <Icon name={resolved} size={16} />;
+  const src = path && rule && rule.iconVersion !== 'missing' ? '/api/tool-icon?' + new URLSearchParams({ id: rule.id, v: rule.iconVersion ?? '' }) : undefined;
+  return <span className="tool-symbol" data-tool-icon={customIcon && !named ? 'custom' : server && !customIcon ? 'mcp' : resolved} aria-hidden="true">{path
+    ? src ? <FileToolIcon key={src} src={src} fallback={fallback} /> : fallback
+    : customIcon && !named ? <span className="custom-tool-icon">{customIcon}</span> : fallback}</span>;
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {
@@ -230,7 +238,7 @@ function ToolFormatSwitch({ raw, setRaw }: { raw: boolean; setRaw: (raw: boolean
 
 function ShellStepTitle({ step }: { step: DisplayStep }) {
   const p = step.presentation;
-  return <><ToolIcon kind={p.icon} customIcon={p.customIcon} />
+  return <><ToolIcon kind={p.icon} customIcon={p.customIcon} rule={p.rule} />
     <ToolHeadline label={p.label} hint={p.hint} title={step.command} command={p.kind === 'command'} /></>;
 }
 
@@ -368,10 +376,10 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
   const nativeDetail = execution?.result?.details as { type?: string; server?: string; tool?: string } | undefined;
   const operation = useMcpToolTitle(integrationName, nativeDetail?.tool ?? name);
   const liveTitle = useMcpToolTitle(liveId === id ? undefined : liveServer, liveExecution?.toolName ?? name);
-  const liveHint = (livePresentation.rule?.headline ? undefined : liveId === id ? operation : liveTitle) ?? livePresentation.hint;
+  const liveHint = (livePresentation.customHeadline ? undefined : liveId === id ? operation : liveTitle) ?? livePresentation.hint;
   const command = presentation.kind === 'command' ? presentation.target || undefined : 'sourceCommand' in presentation ? presentation.sourceCommand : undefined;
   const steps = presentation.steps;
-  const shownHint = integrationName && operation && !presentation.rule?.headline ? <><span className="tool-name-compact">{operation.trim()}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation.trim()}</span></> : presentation.hint;
+  const shownHint = integrationName && operation && !presentation.customHeadline ? <><span className="tool-name-compact">{operation.trim()}</span><span className="tool-name-full">{integrationLabel(integrationName)} · {operation.trim()}</span></> : presentation.hint;
   const hintTitle = integrationName ? name : presentation.kind === 'read' || presentation.kind === 'edit' ? presentation.target : presentation.hint;
   const duration = <ToolCallDuration execution={execution} state={state} />;
   const toggle = <ToolFormatSwitch raw={rawMode} setRaw={setRawMode} />;
@@ -385,7 +393,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
     <span className="tool-group-title"><ToolIcon kind="terminal" />Shell command</span>
     <span className="tool-group-duration">{duration}</span>{toggle}
   </> : <>
-    <ToolIcon kind={presentation.icon} server={integrationName} customIcon={presentation.customIcon} />
+    <ToolIcon kind={presentation.icon} server={integrationName} customIcon={presentation.customIcon} rule={presentation.rule} />
     <ToolHeadline label={presentation.label} hint={shownHint} working={presentation.working} title={hintTitle} command={presentation.kind === 'command'} />
     {children.length > 0 && <span className="tool-meta">{children.length} sub-tool{children.length === 1 ? '' : 's'}</span>}
     {duration}{toggle}
@@ -395,7 +403,7 @@ export function ToolBlock({ id, name, args, raw, tools, busy, ancestors = [], so
     {children.length > 0 && <ActivityStack className="nested-tools" inset>{children.map(([childId, child]) => <ToolBlock key={childId} id={childId} name={child.toolName} args={child.args} tools={tools} busy={busy} ancestors={[...ancestors, id]} sourceKey={sourceKey} embedded />)}</ActivityStack>}
   </>;
   return <div className="tool-activity" data-annotation-source={source}>
-    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveServer} customIcon={livePresentation.customIcon} /><ToolHeadline label={livePresentation.label} hint={liveHint} working={livePresentation.working} command={livePresentation.kind === 'command'} /><ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
+    {compactLive ? <div className="live-tool" data-tool-id={liveId} data-tool-state={liveState}><ToolIcon kind={livePresentation.icon} server={liveServer} customIcon={livePresentation.customIcon} rule={livePresentation.rule} /><ToolHeadline label={livePresentation.label} hint={liveHint} working={livePresentation.working} command={livePresentation.kind === 'command'} /><ToolCallDuration execution={liveExecution} state={liveState} /></div> : embedded
       ? <div className="codex-nested-tool" data-tool-id={id} data-tool-state={state}><div className="activity-row">{summary}</div>{body()}</div>
       : <Disclosure className={`tool-block codex-tool-row${steps ? ' tool-block-grouped' : ''} ${state === 'error' ? 'tool-error' : ''}`} data-tool-id={id} data-tool-state={state} summaryClassName="activity-row" onInspect={() => { setRawMode(false); onInspect?.(); }} summary={summary}>{body}</Disclosure>}
   </div>;

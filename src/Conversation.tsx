@@ -491,10 +491,10 @@ function LiveActivityPreview({ step, messages, tools, offset }: Pick<ActivityPro
   const presentation = useLiveToolPresentation(name, toolArguments(block?.type === 'toolCall' ? block.arguments : undefined, execution), state, rules, server, execution);
   if (!block || block.type === 'text' || block.type === 'progress') return null;
   if (block.type === 'toolCall') {
-    const hint = presentation.rule?.headline ? presentation.hint : title ?? presentation.hint;
+    const hint = presentation.customHeadline ? presentation.hint : title ?? presentation.hint;
     return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><button type="button" className="live-action live-tool" data-tool-id={id} data-tool-state={state} aria-haspopup="dialog"
       onClick={event => inspect({ id: id!, name, args: execution?.args ?? block.arguments, sourceKey: messageKey(message!, offset + step.message), trigger: event.currentTarget })}>
-      <ToolIcon kind={presentation.icon} customIcon={presentation.customIcon} server={server} /><ToolHeadline label={presentation.label} hint={hint} working={presentation.working} command={presentation.kind === 'command'} />
+      <ToolIcon kind={presentation.icon} customIcon={presentation.customIcon} rule={presentation.rule} server={server} /><ToolHeadline label={presentation.label} hint={hint} working={presentation.working} command={presentation.kind === 'command'} />
       <ToolCallDuration execution={execution} state={state} />
     </button></div>;
   }

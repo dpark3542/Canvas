@@ -250,6 +250,17 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             return;
           } finally { await file.handle.close().catch(() => {}); }
         }
+        if (path === '/api/tool-icon' && req.method === 'GET') {
+          const image = await metadata.toolIcon(url.searchParams.get('id') ?? '');
+          if (!image) return json(res, 404, { error: 'Icon not available.' });
+          // Even if navigated to directly instead of embedded as an image,
+          // an SVG must have no script privileges or external resources.
+          res.writeHead(200, { 'Content-Type': image.type, 'Content-Length': image.bytes.length,
+            'Cross-Origin-Resource-Policy': 'same-origin',
+            'Content-Security-Policy': "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:" });
+          res.end(image.bytes);
+          return;
+        }
         if (path === '/api/chat-image' && req.method === 'GET') {
           const session = agent.view.state?.sessionId;
           if (!session || url.searchParams.get('session') !== session) return json(res, 404, { error: 'Image not available.' });

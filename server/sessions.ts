@@ -5,8 +5,9 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { isThinkingLevel, sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
 import { folderPromptLimit, UNSORTED, unsortedFolder } from '../folders.ts';
-import { validateToolRenderingRules } from '../tool-rendering.ts';
+import { isToolIconPath, validateToolRenderingRules } from '../tool-rendering.ts';
 import { readToolRenderingFiles } from './tool-rendering-files.ts';
+import { readToolIcon, toolIconRevision } from './tool-icon-files.ts';
 import { validateMcpIconOverrides } from './mcp-icons.ts';
 import { boundedCodexRequest, type CodexRpc } from './codex.ts';
 
@@ -192,6 +193,7 @@ export class MetadataStore {
   };
   private fileToolRenderingRules: NonNullable<Metadata['toolRenderingRules']> = [];
   private toolRenderingFingerprint?: string;
+  private iconVersions: Record<string, string> = {};
   private writes: Promise<unknown> = Promise.resolve();
   path: string;
 
@@ -216,16 +218,32 @@ export class MetadataStore {
     }
     await this.reloadToolRenderingFiles();
   }
+  private get toolRenderingDirectory() { return resolve(dirname(this.path), 'tool-rendering'); }
   async reloadToolRenderingFiles(): Promise<boolean> {
-    const next = await readToolRenderingFiles(resolve(dirname(this.path), 'tool-rendering'), this.value.toolRenderingRules ?? [], this.toolRenderingFingerprint);
-    if (!next) return false;
-    this.toolRenderingFingerprint = next.fingerprint;
-    if (JSON.stringify(next.rules) === JSON.stringify(this.fileToolRenderingRules)) return false;
-    this.fileToolRenderingRules = next.rules;
-    return true;
+    const next = await readToolRenderingFiles(this.toolRenderingDirectory, this.value.toolRenderingRules ?? [], this.toolRenderingFingerprint);
+    const fileRules = next?.rules ?? this.fileToolRenderingRules;
+    const rules = [...(this.value.toolRenderingRules ?? []), ...fileRules];
+    const iconVersions = Object.fromEntries(await Promise.all(rules.filter(rule => isToolIconPath(rule.icon))
+      .map(async rule => [rule.id, await toolIconRevision(this.toolRenderingDirectory, rule.icon!)] as const)));
+    const changed = JSON.stringify(fileRules) !== JSON.stringify(this.fileToolRenderingRules) ||
+      JSON.stringify(iconVersions) !== JSON.stringify(this.iconVersions);
+    // Publish the rule and its icon version as one metadata snapshot.
+    if (next) this.toolRenderingFingerprint = next.fingerprint;
+    this.fileToolRenderingRules = fileRules;
+    this.iconVersions = iconVersions;
+    return changed;
+  }
+  async toolIcon(id: string) {
+    const rule = this.get().toolRenderingRules?.find(rule => rule.id === id);
+    if (!rule?.icon || !isToolIconPath(rule.icon)) return;
+    const icon = await readToolIcon(this.toolRenderingDirectory, rule.icon);
+    // A rule can be replaced while its old file is being read.
+    if (this.get().toolRenderingRules?.find(candidate => candidate.id === id)?.icon !== rule.icon) return;
+    return icon;
   }
   get(): Metadata {
-    return structuredClone({ ...this.value, toolRenderingRules: [...(this.value.toolRenderingRules ?? []), ...this.fileToolRenderingRules] });
+    return structuredClone({ ...this.value, toolRenderingRules: [...(this.value.toolRenderingRules ?? []), ...this.fileToolRenderingRules].map(rule =>
+      ({ ...rule, ...(isToolIconPath(rule.icon) ? { iconVersion: this.iconVersions[rule.id] ?? 'missing' } : {}) })) });
   }
   async flush() { await this.writes; }
   update(change: (value: Metadata) => Metadata): Promise<Metadata> {

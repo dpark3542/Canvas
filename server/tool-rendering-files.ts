@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { BUILT_IN_TOOL_RENDERING_RULES, isBuiltinCompilerExecutable, validateToolRenderingRules, type ToolRenderingRule } from '../tool-rendering.ts';
 
 // Bundled recognizers are code, not overridable rules in this directory.
-const builtinShell = /^(?:cat|nl|sed|head|tail|get-content|rg|grep|ls|get-childitem|gci|dir|git|sleep|start-sleep|python(?:3(?:\.\d+)?)?|py|perl|echo|printf|tee|set-content|add-content|out-file|tee-object)$/i;
+const builtinShell = /^(?:cat|nl|sed|head|tail|get-content|rg|grep|ls|get-childitem|gci|dir|git|sleep|start-sleep|python(?:3(?:\.\d+)?)?|py|java|javac|jshell|jar|javap|javadoc|perl|echo|printf|tee|set-content|add-content|out-file|tee-object)$/i;
 const builtinNative = new Set(['sleep', 'clock.sleep', 'read', 'search', 'grep', 'find', 'list', 'ls', 'edit', 'write', 'bash', 'powershell', 'commandExecution']);
 const maxSize = 8_192;
 export async function readToolRenderingFiles(directory: string, existing: readonly ToolRenderingRule[], previous?: string) {

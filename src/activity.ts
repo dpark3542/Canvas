@@ -1,5 +1,5 @@
-import { compilerToolIcon, shellExecutableName, type ToolRenderingRule } from '../tool-rendering.ts';
-import { selectToolRenderingRule, shellFileRead, shellFileEdit, shellInspection, shellDisplayProducer, shellDisplaySteps, simpleShellArgs, type ShellDisplayStep } from './tool-renderers.ts';
+import { compilerToolIcon, shellExecutableName, renderToolHeadline, type ToolRenderingRule } from '../tool-rendering.ts';
+import { selectToolRenderingRule, builtinShellHeadline, shellHeadlineArguments, shellFileRead, shellFileEdit, shellInspection, shellDisplayProducer, shellDisplaySteps, simpleShellArgs, type ShellDisplayStep } from './tool-renderers.ts';
 import { shellCommandLabel } from './shell-command.ts';
 import { isPythonCommand } from './python-command.ts';
 import { formatDuration, wholeSeconds } from './duration.ts';
@@ -34,7 +34,7 @@ function requestedSleep(durationMs: unknown) {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return '';
   return durationMs < 1000 ? formatDuration(durationMs) : `${durationMs / 1000}s`;
 }
-type SingleToolPresentation = ReturnType<typeof baseToolPresentation> & { customIcon?: string; rule?: ToolRenderingRule };
+type SingleToolPresentation = ReturnType<typeof baseToolPresentation> & { customIcon?: string; customHeadline?: true; rule?: ToolRenderingRule };
 export type DisplayStep = ShellDisplayStep & { presentation: SingleToolPresentation };
 export type ToolPresentation = SingleToolPresentation & { steps?: DisplayStep[] };
 
@@ -50,7 +50,7 @@ export function toolPresentation(name: string, args: unknown, state: ToolState, 
     return { kind: 'command', icon: 'terminal', working, target: command,
       label: state === 'error' ? 'Command failed' : state === 'incomplete' ? 'Command not completed' : working ? 'Running' : 'Ran',
       hint: `${steps.length} commands`, steps: steps.map(step => ({
-        ...step, presentation: singleToolPresentation(name, { command: step.headlineCommand, cwd: values.cwd }, 'complete', rules),
+        ...step, presentation: singleToolPresentation(name, { ...values, command: step.headlineCommand }, 'complete', rules),
       })) };
   }
   return singleToolPresentation(name, args, state, rules, server, clock);
@@ -59,19 +59,35 @@ export function toolPresentation(name: string, args: unknown, state: ToolState, 
 function singleToolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[], server?: string, clock?: { startedAtMs?: number; now: number }): SingleToolPresentation {
   const presentation = baseToolPresentation(name, args, state, clock);
   const command = presentation.kind === 'command' ? presentation.target : 'sourceCommand' in presentation ? presentation.sourceCommand ?? '' : '';
-  const rule = selectToolRenderingRule(rules, name, command, server, ['bash', 'powershell', 'commandExecution'].includes(name));
-  if (!rule) return presentation;
-  const displayCommand = !server && ['bash', 'powershell', 'commandExecution'].includes(name) ? shellDisplayProducer(command) : command;
-  const values: Record<string, string> = { name, command: shellCommandLabel(displayCommand), target: presentation.hint, phase: presentation.label };
-  // Custom labels occupy the same ellipsized slot as the default target.
-  const headline = rule?.headline?.replace(/\{(name|command|target|phase)\}/g, (_, key: string) => values[key]);
-  return { ...presentation, ...(headline && { label: '', hint: headline }), customIcon: rule?.icon, rule };
+  const shell = !server && ['bash', 'powershell', 'commandExecution'].includes(name);
+  const rule = selectToolRenderingRule(rules, name, command, server, shell);
+  const parsed = shell ? shellHeadlineArguments(command, args) : undefined;
+  const builtin = parsed && !rule && presentation.kind === 'command' ? builtinShellHeadline(parsed) : undefined;
+  const headlineRule = rule ?? builtin;
+  if (!headlineRule) return presentation;
+  const displayCommand = shell ? shellDisplayProducer(command) : command;
+  const phase = builtin?.phases ? builtin.phases[state === 'pending' || state === 'running' ? 'working' : state] : presentation.label;
+  const values: Record<string, string> = { name, command: shellCommandLabel(displayCommand), target: presentation.hint, phase };
+  // Custom rules have priority. Built-ins share the same template engine
+  // but leave command, output formatting, and actual native args untouched.
+  const headline = renderToolHeadline(headlineRule, parsed ?? args, values);
+  // Keep native phase styling (including the live shimmer) for bundled
+  // descriptive headlines. They all begin with the actual native phase.
+  if (builtin) return headline?.startsWith(phase + ' ') ? {
+    ...presentation, label: !builtin.phases && (state === 'error' || state === 'incomplete') ? phase + ':' : phase,
+    hint: headline.slice(phase.length + 1), customHeadline: true as const,
+  } : presentation;
+  return { ...presentation, ...(headline && { label: '', hint: headline, customHeadline: true as const }), customIcon: rule?.icon, rule };
 }
-function languageToolIcon(command: string) {
+function executableToolIcon(command: string) {
   // Native shell tools are historically named bash even on Windows.
   const args = simpleShellArgs(shellCommandLabel(command).replace(/^&[ \t]+/, ''));
   const first = shellExecutableName(args?.[0] ?? '');
+  // The Git icon belongs to the executable, not to a list of recognized
+  // subcommands. Unrecognized operations keep their complete shell headline.
+  if (first === 'git') return 'git';
   if (first === 'node' || first === 'nodejs') return 'node';
+  if (/^(?:java|javac|jshell|jar|javap|javadoc)$/.test(first)) return 'java';
   const runner = first === 'corepack' ? shellExecutableName(args?.[1] ?? '') : first;
   if (runner === 'npm' || runner === 'npx') return 'npm';
   return compilerToolIcon(args);
@@ -135,7 +151,7 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, clo
   const target = kind === 'command' ? command : kind === 'search' ? pattern || path : kind === 'other' ? name : path;
   const basename = path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
   const hint = kind === 'edit' && changes.length > 1 ? `${changes.length} files` : kind === 'read' || kind === 'edit' || kind === 'write' ? basename || path : kind === 'command' ? shellCommandLabel(command) : target;
-  const icon = kind === 'command' ? (isPythonCommand(producer) ? 'python' : languageToolIcon(producer) ?? 'terminal') : kind === 'search' ? 'search' : kind === 'list' ? 'folder' : kind === 'edit' || kind === 'write' ? 'edit' : kind === 'read' ? 'file' : 'tool';
+  const icon = kind === 'command' ? (isPythonCommand(producer) ? 'python' : executableToolIcon(producer) ?? 'terminal') : kind === 'search' ? 'search' : kind === 'list' ? 'folder' : kind === 'edit' || kind === 'write' ? 'edit' : kind === 'read' ? 'file' : 'tool';
   return { kind, label, hint, target, icon, working } as const;
 }
 /** Prefer the native item lifecycle over its optional execution-only duration. */

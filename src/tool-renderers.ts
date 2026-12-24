@@ -1,4 +1,4 @@
-import { BUILT_IN_TOOL_RENDERING_RULES, shellExecutableName, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
+import { BUILT_IN_TOOL_RENDERING_RULES, BUILT_IN_SHELL_HEADLINES, compilerToolIcon, shellExecutableName, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { shellCommandLabel } from './shell-command.ts';
 import { inlinePython } from './python-command.ts';
 
@@ -11,12 +11,22 @@ export function simpleShellArgs(command: string) {
   if (body.length > limit) return;
   const args: string[] = [];
   // Quoted newlines belong to one argument; unquoted newlines separate
-  // commands and must never be swallowed as token whitespace.
-  const token = /[ \t]*(?:"([^"]*)"|'([^']*)'|([^\s"'|&;<>()]+))(?=[ \t]|$)/gy;
-  while (token.lastIndex < body.length) {
-    const match = token.exec(body);
-    if (!match) return;
-    args.push(match[1] ?? match[2] ?? match[3]);
+  // commands and must never be swallowed as token whitespace. Adjacent
+  // literal fragments also form one word (e.g. --format="%h %s").
+  const part = /"([^"]*)"|'([^']*)'|([^\s"'|&;<>()]+)/gy;
+  let cursor = 0;
+  while (cursor < body.length) {
+    while (/[ \t]/.test(body[cursor] ?? '')) cursor++;
+    if (cursor === body.length) break;
+    let word = '';
+    do {
+      part.lastIndex = cursor;
+      const match = part.exec(body);
+      if (!match) return;
+      word += match[1] ?? match[2] ?? match[3];
+      cursor = part.lastIndex;
+    } while (cursor < body.length && !/[ \t]/.test(body[cursor]));
+    args.push(word);
   }
   return args.length ? args : undefined;
 }
@@ -390,6 +400,80 @@ const gitRules = {
   status: { id: 'builtin-git-status', match: 'shell', target: 'git', output: 'git-status' },
   diff: { id: 'builtin-git-diff', match: 'shell', target: 'git', output: 'git-diff' },
 } as const satisfies Record<string, ToolRenderingRule>;
+
+// Java launcher and compiler have different operand grammars. Read only
+// literal options with known arity; an unknown option falls back to raw.
+function javaTarget(argv: readonly string[] | undefined) {
+  if (!argv) return;
+  const app = executable(argv[0]);
+  const options = argv.slice(1);
+  if (app === 'java') {
+    for (let i = 0; i < options.length; i++) {
+      const arg = options[i];
+      if (['-jar', '-m', '--module'].includes(arg)) {
+        const target = options[i + 1];
+        return literalPath(target ?? '') ? target : undefined;
+      }
+      if (/^--module=.+$/.test(arg)) {
+        const target = arg.slice('--module='.length);
+        return literalPath(target) ? target : undefined;
+      }
+      if (/^(?:-cp|-classpath|--class-path|-p|--module-path|--add-modules|--add-opens|--add-exports|--source)$/.test(arg)) {
+        if (!options[++i]) return;
+        continue;
+      }
+      if (/^--(?:class-path|module-path|add-modules|add-opens|add-exports|source)=.+$/.test(arg) ||
+          /^(?:-D[^=]+(?:=.*)?|-X(?:mx|ms|ss).+|-ea|-da|-enableassertions|-disableassertions|--enable-preview)$/.test(arg)) continue;
+      if (literalPath(arg) && !arg.startsWith('@')) return arg;
+      return;
+    }
+  } else if (app === 'javac') {
+    const sources: string[] = [];
+    for (let i = 0; i < options.length; i++) {
+      const arg = options[i];
+      if (/^(?:-d|-s|-h|-cp|-classpath|--class-path|-p|--module-path|--module-source-path|-source|--source|-target|--target|--release|-encoding|-processor|-processorpath|--processor-path)$/.test(arg)) {
+        if (!options[++i]) return;
+      } else if (/^--(?:class-path|module-path|module-source-path|source|target|release|processor-path)=.+$/.test(arg) ||
+          /^(?:-g(?::[a-z,]+)?|-O|-Werror|-nowarn|-verbose|-deprecation|-parameters|-Xlint(?::[^ ]+)?|--enable-preview|-proc:(?:none|full))$/.test(arg)) continue;
+      else if (literalPath(arg) && /\.java$/i.test(arg) && !arg.startsWith('@')) sources.push(arg);
+      else return;
+    }
+    if (sources.length) return sources.join(', ');
+  }
+}
+
+// Derived display-only fields. For ambiguous shell expressions retain the
+// original command headline rather than treating expressions as literal argv.
+export function shellHeadlineArguments(command: string, args: unknown) {
+  const producer = shellDisplayProducer(command);
+  const argv = simpleShellArgs(producer);
+  const literal = argv && !argv.slice(1).some(arg => /[$`\r\n]/.test(arg)) ? argv : undefined;
+  return { ...(args && typeof args === 'object' ? args : {}), argv: literal,
+    inlinePython: inlinePython(producer) !== undefined, javaTarget: javaTarget(literal) };
+}
+
+export function builtinShellHeadline({ argv, inlinePython: inline, javaTarget: java }: ReturnType<typeof shellHeadlineArguments>) {
+  const app = executable(argv?.[0] ?? '');
+  // Help/version requests describe introspection, not the named operation.
+  if (argv?.slice(1).some(arg => /^(?:--help|--version|-h|-V)$/.test(arg))) return;
+  if (inline) return BUILT_IN_SHELL_HEADLINES.python;
+  const first = argv?.[1];
+  const literalOperand = !!first && !first.startsWith('-');
+  if (/^(?:python(?:3(?:\.\d+)?)?|py)$/.test(app)) {
+    if (literalOperand || first === '-m' && argv?.[2] && !argv[2].startsWith('-')) return BUILT_IN_SHELL_HEADLINES.python;
+    return;
+  }
+  if (app === 'java' && java) return BUILT_IN_SHELL_HEADLINES.java;
+  if (app === 'javac' && java) return BUILT_IN_SHELL_HEADLINES.javac;
+  if (app === 'jshell' && literalOperand) return BUILT_IN_SHELL_HEADLINES.jshell;
+  if (app === 'cargo') return BUILT_IN_SHELL_HEADLINES.cargo;
+  if (app === 'npm') return argv?.[2]?.startsWith('-') && argv[1] === 'run' ? undefined : BUILT_IN_SHELL_HEADLINES.npm;
+  if ((app === 'node' || app === 'nodejs') && (literalOperand || first === '-e' || first === '--eval')) return BUILT_IN_SHELL_HEADLINES.node;
+  // Preprocess-only and syntax-check-only modes do not compile a file.
+  if (argv?.some(arg => /^(?:-E|-M|-MM|-fsyntax-only|\/E|\/EP|\/P|\/Zs)$/.test(arg))) return;
+  if (app === 'rustc' && literalOperand) return BUILT_IN_SHELL_HEADLINES.rustc;
+  if (literalOperand && compilerToolIcon(argv) === 'cpp') return BUILT_IN_SHELL_HEADLINES.cpp;
+}
 
 export function selectToolRenderingRule(rules: readonly ToolRenderingRule[], name: string, command: string, server?: string, shell = false): ToolRenderingRule | undefined {
   const args = shell && !server ? inspectionArgs(command) : undefined;

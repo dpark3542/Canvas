@@ -87,13 +87,13 @@ test('observed work boundaries count quiet gaps without adding tool runtimes', (
   assert.equal(activityDuration([{ startedAtMs: 50_300, completedAtMs: 50_800 }], undefined, { startedAtMs: 50_200, endedAtMs: 50_000 }), 600);
 });
 
-test('Python commands use the Python icon in every state without changing labels or input', () => {
+test('Python commands use the Python icon and descriptive script name without changing input', () => {
   for (const state of ['pending', 'running', 'complete', 'error', 'incomplete'] as const) {
     const command = 'python demo.py';
     const display = toolPresentation('bash', { command }, state);
     assert.equal(display.icon, 'python');
     assert.equal(display.target, command);
-    assert.equal(display.hint, command);
+    assert.equal(display.hint, 'Python script demo.py');
     assert.equal(toolPresentation('bash', { command: 'echo python' }, state).icon, 'terminal');
   }
 });
@@ -282,7 +282,30 @@ test('search, list, and Git inspection use semantic labels, not raw shell labels
   }
   assert.equal(toolPresentation('bash', { command: 'git diff --cached' }, 'complete').rule?.output, 'git-diff');
   assert.equal(toolPresentation('bash', { command: 'git status --porcelain' }, 'complete').rule?.output, 'git-status');
-  for (const command of ['git reset --hard', 'git status && git add .', 'git diff > log', 'ls | wc -l', 'rg --help']) {
+  for (const command of ['git status && git add .', 'git diff > log', 'ls | wc -l', 'rg --help']) {
     assert.equal(toolPresentation('bash', { command }, 'complete').icon, 'terminal', command);
+  }
+});
+
+test('Git identity comes from the literal executable, not the subcommand', () => {
+  for (const command of [
+    'git show', 'git show HEAD:src/main.ts', 'git log --oneline', 'git blame main.ts',
+    'git rev-parse HEAD', 'git reset --hard', 'git future-subcommand --new-flag',
+    'git -c color.ui=always show --format="%h %s" HEAD', "git show --pretty=format:'%h %s' HEAD",
+    '/usr/bin/git --no-pager show HEAD', String.raw`& "C:\Program Files\Git\bin\git.exe" show HEAD`,
+    "/bin/zsh -lc 'git show HEAD | head -n 20'",
+  ]) {
+    for (const state of ['running', 'complete', 'error'] as const) {
+      const row = toolPresentation('bash', { command }, state);
+      assert.equal(row.icon, 'git', command);
+      assert.equal(row.kind, 'command', command);
+      assert.equal(row.target, command);
+      assert.equal(row.hint, shellCommandLabel(command));
+    }
+  }
+  const split = toolPresentation('bash', { command: 'git show HEAD; git ls-files; npm test' }, 'complete');
+  assert.deepEqual(split.steps?.map(step => step.presentation.icon), ['git', 'git', 'npm']);
+  for (const command of ['echo git show', 'python script.py git show', 'notgit show', 'git show > result', 'git show | wc -l']) {
+    assert.notEqual(toolPresentation('bash', { command }, 'complete').icon, 'git', command);
   }
 });

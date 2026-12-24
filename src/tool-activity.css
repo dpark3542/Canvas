@@ -43,6 +43,7 @@
 
 .mcp-server-icon { display: block; object-fit: contain; flex-shrink: 0; }
 
+.file-tool-icon { width: 16px; height: 16px; object-fit: contain; }
 .custom-tool-icon { font-size: 15px; line-height: 16px; }
 .tool-output-mode { display: flex; gap: 2px; margin: 0 0 6px; }
 .tool-output-mode button { border: 0; border-radius: 5px; background: transparent; color: var(--activity-text); padding: 3px 6px; font: inherit; cursor: pointer; }

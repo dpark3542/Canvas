@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
-test('Rust and C++ icons load at the native tool size in single and split calls', async ({ page }) => {
+test('Rust, C++ and Java icons load at the native tool size in single and split calls', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'compiler-icons'), dev: true, codex: fixture.codex });
   try {
@@ -15,7 +15,8 @@ test('Rust and C++ icons load at the native tool size in single and split calls'
     await page.getByTitle('Show activity').click();
     const rust = page.locator('.codex-tool-row > summary [data-tool-icon="rust"] img');
     const cpp = page.locator('.codex-tool-row > summary [data-tool-icon="cpp"] img');
-    for (const icons of [rust, cpp]) {
+    const java = page.locator('.codex-tool-row > summary [data-tool-icon="java"] img');
+    for (const icons of [rust, cpp, java]) {
       await expect(icons).toHaveCount(2);
       await expect.poll(() => icons.evaluateAll(nodes => nodes.every(node => {
         const image = node as HTMLImageElement;
@@ -23,7 +24,15 @@ test('Rust and C++ icons load at the native tool size in single and split calls'
         return image.complete && image.naturalWidth > 0 && width === 16 && height === 16;
       }))).toBe(true);
     }
+    const javaRows = page.locator('.codex-tool-row > summary').filter({ has: page.locator('[data-tool-icon="java"]') });
+    await expect(javaRows.locator('.tool-headline')).toHaveText(['Compiled Main.java', 'Ran Main']);
+    await javaRows.nth(1).click();
+    const javaOverlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(javaOverlay.locator('.tool-arguments')).toHaveText('java -cp out Main');
+    await expect(javaOverlay.getByRole('region', { name: 'Command output' })).toHaveText('Hello');
+    await page.keyboard.press('Escape');
     const group = page.locator('.codex-tool-row.tool-block-grouped > summary');
+    await expect(group.locator('.tool-group-row .tool-headline')).toHaveText(['Ran Rust tests', 'Compiled main.cpp', 'Searched for TODO']);
     expect(await group.locator('.tool-group-row [data-tool-icon]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-icon')))).toEqual(['rust', 'cpp', 'search']);
     await group.locator('.tool-group-brace').click();
     const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
@@ -46,6 +55,7 @@ test('inline Python is recognized in native escaped shell commands and within sp
     await page.getByTitle('Show activity').click();
     const single = page.locator('.codex-tool-row:not(.tool-block-grouped) > summary').filter({ has: page.locator('[data-tool-icon="python"]') });
     await expect(single).toHaveCount(1);
+    await expect(single.locator('.tool-headline')).toHaveText('Ran Python');
     await single.click();
     const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
     await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'print("hi")');
@@ -212,7 +222,7 @@ test('compound shell input has one focus target and timer, and Raw copies native
     const group = page.locator('.codex-tool-row > summary').filter({ has: page.locator('.tool-group-stack') });
     const steps = group.locator('.tool-group-row');
     await expect(group).toHaveCount(1);
-    await expect(steps.locator('.tool-hint')).toHaveText(['Searched for TODO', 'Read README.md', 'Read package.json']);
+    await expect(steps.locator('.tool-headline')).toHaveText(['Searched for TODO', 'Read README.md', 'Read package.json']);
     await expect(group.locator('[data-tool-duration]:visible')).toHaveCount(1);
     await expect(steps.locator('[data-tool-duration]')).toHaveCount(0);
     await expect(group.locator('.tool-group-brace')).toBeVisible();

@@ -9,15 +9,119 @@ function trimRange(text: string, range: TextRange): TextRange {
   while (end > start && /\s/u.test(text[end - 1])) end--;
   return { start, end };
 }
-export function paragraphRanges(text: string): TextRange[] {
+function rawParagraphRanges(text: string): TextRange[] {
   const ranges: TextRange[] = [];
   let start = 0;
   for (const match of text.matchAll(/\n[\t ]*\n+/g)) {
-    ranges.push(trimRange(text, { start, end: match.index }));
+    ranges.push({ start, end: match.index });
     start = match.index + match[0].length;
   }
-  ranges.push(trimRange(text, { start, end: text.length }));
-  return ranges.filter(r => r.end > r.start);
+  ranges.push({ start, end: text.length });
+  return ranges;
+}
+export function paragraphRanges(text: string): TextRange[] {
+  return rawParagraphRanges(text).map(range => trimRange(text, range)).filter(r => r.end > r.start);
+}
+
+// Trimming is for presentation boundaries, not permission to discard a
+// selected separator. Keep exactly the whitespace already in the selection.
+function semanticRange(text: string, range: TextRange, current: TextRange): TextRange {
+  const core = trimRange(text, range);
+  return contains(range, current) ? { start: Math.min(core.start, current.start), end: Math.max(core.end, current.end) } : core;
+}
+
+type LexicalToken = TextRange & { kind: 'word' | 'space' | 'connector' | 'punctuation'; level?: number };
+// Tight intra-word joins, compound joins, then qualification/path joins.
+// This models generic lexical structure, not filenames or particular words.
+// Operators and balanced delimiters are handled by expressionRanges instead.
+function connectorLevel(value: string): number | undefined {
+  if (/^[.·'’\p{Pc}]+$/u.test(value)) return 0;
+  if (/^[\p{Pd}]+$/u.test(value)) return 1;
+  if (/^[\/\\:@]+$/u.test(value)) return 2;
+}
+function lexicalTokens(source: string, base: number): LexicalToken[] {
+  const tokens: LexicalToken[] = [];
+  const graphemes = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
+  const add = (value: string, start: number, kind: LexicalToken['kind'], level?: number, joinWord = false) => {
+    const preceding = tokens.at(-1);
+    if (preceding?.end === start && preceding.kind === kind && preceding.level === level &&
+        (kind === 'space' || kind === 'connector' || kind === 'word' && joinWord)) {
+      preceding.end += value.length;
+    } else tokens.push({ start, end: start + value.length, kind, ...(level === undefined ? {} : { level }) });
+  };
+  for (const part of new Intl.Segmenter(undefined, { granularity: 'word' }).segment(source)) {
+    const start = base + part.index;
+    if (/^\s+$/u.test(part.segment)) { add(part.segment, start, 'space'); continue; }
+    if (part.isWordLike && /^[\p{L}\p{N}\p{M}]+$/u.test(part.segment)) { add(part.segment, start, 'word'); continue; }
+    for (const glyph of graphemes.segment(part.segment)) {
+      const at = start + glyph.index, value = glyph.segment;
+      const level = connectorLevel(value);
+      const kind = level !== undefined ? 'connector' : part.isWordLike && /[\p{L}\p{N}\p{M}]/u.test(value) ? 'word' : 'punctuation';
+      add(value, at, kind, level, glyph.index > 0);
+    }
+  }
+  return tokens;
+}
+
+function lexicalRanges(text: string, scope: TextRange, current: TextRange): TextRange[] {
+  const tokens = lexicalTokens(text.slice(scope.start, scope.end), scope.start);
+  const ranges: TextRange[] = [];
+  const atWord = current.start === current.end && tokens.some(token => token.kind === 'word' && contains(token, current));
+  const adjacent = (a: LexicalToken | undefined, b: LexicalToken | undefined) => !!a && !!b && a.end === b.start;
+  const word = (token: LexicalToken | undefined) => token?.kind === 'word';
+  const connector = (token: LexicalToken | undefined, maxLevel = Infinity) => token?.kind === 'connector' && token.level! <= maxLevel;
+  const linked = (index: number, maxLevel = Infinity) => word(tokens[index]) && connector(tokens[index + 1], maxLevel) && word(tokens[index + 2]) &&
+    adjacent(tokens[index], tokens[index + 1]) && adjacent(tokens[index + 1], tokens[index + 2]);
+  const extendablePunctuation = (token: LexicalToken | undefined) => token && (token.kind === 'connector' ||
+    token.kind === 'punctuation' && /^[.,;!?…]+$/u.test(text.slice(token.start, token.end)));
+  for (const [index, token] of tokens.entries()) {
+    // At an ordinary word boundary prefer a word over its neighboring
+    // separator. Inside or after trailing whitespace there may be no word.
+    if (token.kind === 'word' || !atWord) ranges.push({ start: token.start, end: token.end });
+    const before = tokens[index - 1], after = tokens[index + 1];
+    if (token.kind === 'space' && contains(token, current)) {
+      // Horizontal/vertical whitespace is a real unit. Starting there,
+      // incorporate the preceding lexical atom, including its attached
+      // punctuation, or the following atom at the beginning of the text.
+      let left = index - 1;
+      while (extendablePunctuation(tokens[left]) && adjacent(tokens[left], tokens[left + 1])) left--;
+      if (word(tokens[left]) && adjacent(tokens[left], tokens[left + 1])) ranges.push({ start: tokens[left].start, end: token.end });
+      else if (before && before.kind !== 'space' && adjacent(before, token)) ranges.push({ start: before.start, end: token.end });
+      else if (word(after) && adjacent(token, after)) ranges.push({ start: token.start, end: after!.end });
+    }
+    // Symmetric separators belonging to one lexical tier are a meaningful
+    // intermediate range: user -> .user. -> qualified word.
+    if (token.kind === 'word' && connector(before) && connector(after) && before!.level === after!.level &&
+        adjacent(before, token) && adjacent(token, after)) {
+      ranges.push({ start: before!.start, end: after!.end });
+    }
+    if (!atWord && token.kind !== 'space' && token.kind !== 'word' && contains(token, current)) {
+      if (word(before) && adjacent(before, token) && extendablePunctuation(token)) ranges.push({ start: before!.start, end: token.end });
+      else if (word(after) && adjacent(token, after) && extendablePunctuation(token)) ranges.push({ start: token.start, end: after!.end });
+    }
+  }
+  for (const level of [0, 1, 2]) {
+    for (let index = 0; index < tokens.length; index++) {
+      if (!linked(index, level) || linked(index - 2, level)) continue;
+      let last = index;
+      while (linked(last, level)) last += 2;
+      let start = tokens[index].start, end = tokens[last].end;
+      // Only a complete lexical compound owns its outer punctuation. An
+      // inner qualified term must stop at the next weaker join.
+      if (!linked(index - 2) && !linked(last)) {
+        const left = tokens[index - 1], right = tokens[last + 1];
+        if (extendablePunctuation(left) && adjacent(left, tokens[index])) start = left!.start;
+        if (extendablePunctuation(right) && adjacent(tokens[last], right)) end = right!.end;
+      }
+      // A compound next to already-selected whitespace must remain an
+      // eligible enclosing range rather than force a jump to the sentence.
+      if (current.start < start && current.end >= start && /^\s+$/u.test(text.slice(current.start, start))) start = current.start;
+      if (current.end > end && current.start <= end && /^\s+$/u.test(text.slice(end, current.end))) end = current.end;
+      ranges.push({ start, end });
+      index = last;
+    }
+  }
+  return ranges;
 }
 
 // Balanced groups supplement prose segmentation; this is not a source parser.
@@ -56,23 +160,17 @@ function expressionRanges(text: string, base: number): TextRange[] {
 // sentences across scripts, surrogate pairs and combining marks without a regex tokenizer.
 export function expandOffsets(text: string, current: TextRange, context: SemanticContext = {}): TextRange | undefined {
   if (!text.length || current.start < 0 || current.end > text.length || current.start > current.end) return;
+  const rawParagraphs = context.paragraphs ?? rawParagraphRanges(text);
   const paragraphs = context.paragraphs ?? paragraphRanges(text);
-  const paragraph = [...paragraphs].filter(r => contains(r, current)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0] ?? { start: 0, end: text.length };
+  const paragraph = [...rawParagraphs].filter(r => contains(r, current)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0] ?? { start: 0, end: text.length };
   const source = text.slice(paragraph.start, paragraph.end);
-  const candidates: TextRange[] = [];
-  const segments = [...new Intl.Segmenter(undefined, { granularity: 'word' }).segment(source)];
-  const segmentRange = (part: (typeof segments)[number]) => ({
-    start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length,
-  });
-  const atWord = current.start === current.end && segments.some(part => part.isWordLike && contains(segmentRange(part), current));
-  for (const part of segments) {
-    if (!part.isWordLike && (atWord || !/\S/u.test(part.segment))) continue;
-    candidates.push(segmentRange(part));
-  }
+  const candidates = lexicalRanges(text, paragraph, current);
   for (const part of new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(source)) {
-    candidates.push(trimRange(text, { start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length }));
+    candidates.push(semanticRange(text, { start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length }, current));
   }
-  candidates.push(...expressionRanges(source, paragraph.start), ...context.structures ?? [], ...paragraphs, ...context.blocks ?? [], { start: 0, end: text.length });
+  candidates.push(...expressionRanges(source, paragraph.start), ...context.structures ?? [], ...paragraphs,
+    ...rawParagraphs.filter(range => contains(range, current)).map(range => semanticRange(text, range, current)),
+    ...context.blocks ?? [], { start: 0, end: text.length });
   const line = context.line ?? logicalLine(text, current, paragraph);
   // Don't take an expression or sentence that straddles the current line
   // before offering the line itself. Don't require a duplicate step when

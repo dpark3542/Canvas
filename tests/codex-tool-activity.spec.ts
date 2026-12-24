@@ -301,6 +301,40 @@ test('formats Git status and native diff output while retaining the raw text', a
   });
 });
 
+test('arbitrary Git subcommands inherit the Git icon in live and historical activity', async ({ page }) => {
+  await withFixture(page, async fixture => {
+    await submit(page, 'no-tool-held');
+    await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
+    const preview = page.locator('.live-work-preview');
+    const commands = ['git show HEAD', 'git show --format="%h %s" HEAD | head -n 5', 'git log --oneline', 'git future-subcommand --flag'];
+    for (const command of commands) {
+      fixture.codex.addProgressCommand(command);
+      await expect(preview).toContainText(command);
+      await expect(preview.locator('[data-tool-icon="git"]')).toHaveCount(1);
+    }
+    const compound = 'git show HEAD; git ls-files; npm test';
+    fixture.codex.addProgressCommand(compound);
+    await expect(preview).toContainText('3 commands');
+    fixture.releaseTools();
+    await page.getByTitle('Show activity').click();
+    const rows = page.locator('.work-log-details .tool-block > summary');
+    for (const command of commands) {
+      const row = rows.filter({has: page.locator('.tool-headline', {hasText: 'Ran ' + command})});
+      // The shorter "git show HEAD" is also in the compound group.
+      const single = row.filter({hasNot:page.locator('.tool-group-stack')});
+      await expect(single.locator('[data-tool-icon="git"]')).toHaveCount(1);
+    }
+    const group = rows.locator('.tool-group-stack');
+    await expect(group.locator('[data-tool-icon="git"]')).toHaveCount(2);
+    await expect(group.locator('[data-tool-icon="npm"]')).toHaveCount(1);
+    await rows.filter({hasText: 'git future-subcommand'}).click();
+    const dialog = page.getByRole('dialog', {name: 'Expanded tool call'});
+    await expect(dialog.locator('.tool-arguments')).toHaveText(commands[3]);
+    await dialog.getByRole('button', {name:'Raw', exact:true}).click();
+    await expect(dialog.locator('.tool-card-output pre')).toHaveJSProperty('textContent', 'Checked.');
+  });
+});
+
 test('one typographic space separates every tool phase from its target', async ({ page }) => {
   await withFixture(page, async fixture => {
     await submit(page, 'codex-tool-activity-live');

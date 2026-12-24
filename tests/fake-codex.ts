@@ -526,6 +526,8 @@ export class FakeCodex implements CodexRpc {
       for (const [command, aggregatedOutput] of [
         ['cargo check 2>&1 | tail -n 5', 'Finished dev profile\n'],
         ['g++ -std=c++20 main.cpp -o main |& head', 'Compiled\n'],
+        ['javac -d out Main.java', 'Compiled\n'],
+        ['java -cp out Main', 'Hello\n'],
         ['cargo test | tail; clang++ main.cpp | head; rg TODO src | head', 'test result: ok\nCompiled\nTODO\n'],
       ]) this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput, exitCode: 0 });
       this.answer(thread, turn, 'Fixture compiler commands complete.');
@@ -779,11 +781,11 @@ export class FakeCodex implements CodexRpc {
   addPlanProse(message: string) {
     for (const { thread, turn } of this.held.values()) this.fixtureTool(thread, turn, { type: 'plan', text: message });
   }
-  startProgressMcpTool(server: string, tool: string) {
+  startProgressMcpTool(server: string, tool: string, args: Record<string, unknown> = {}) {
     const thread = [...this.threads.values()].find(thread => thread.turns.at(-1)?.status === 'inProgress' && !this.ephemeralThreads.has(thread.id));
     const turn = thread?.turns.at(-1);
     if (!thread || !turn) throw new Error('Fixture needs an active turn.');
-    const item: Item = { type: 'mcpToolCall', id: this.id('mcp'), server, tool, arguments: {}, status: 'inProgress', startedAtMs: this.now(), result: null, error: null };
+    const item: Item = { type: 'mcpToolCall', id: this.id('mcp'), server, tool, arguments: copy(args), status: 'inProgress', startedAtMs: this.now(), result: null, error: null };
     turn.items.push(item);
     this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: item.startedAtMs, item: copy(item) });
     return () => {

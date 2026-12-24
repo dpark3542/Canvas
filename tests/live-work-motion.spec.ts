@@ -59,7 +59,7 @@ test('live tools keep their icon through completion while arrivals respect reduc
 
     await page.emulateMedia({ reducedMotion: 'reduce' });
     fixture.codex.startTerminal(thread, '8102', 'npm run build ' + 'x'.repeat(1500));
-    await expect(live.locator('.live-work-preview')).toContainText('npm run build');
+    await expect(live.locator('.live-work-preview')).toContainText('npm script: build');
     await expect(live.locator('.live-work-preview .tool-symbol svg')).toHaveCSS('animation-name', 'none');
     fixture.codex.finishTerminal('8102', false, 1);
     await expect(live.locator('.live-work-preview .live-tool')).toHaveAttribute('data-tool-state', 'error');
@@ -227,7 +227,7 @@ for (const planned of [false, true]) test(`current tool opens a stable live insp
     const thread = app.agent.activeNativeThreadId(app.agent.snapshot().state!.sessionId)!;
     fixture.codex.startTerminal(thread, '9301', 'cargo test');
     const preview = live.locator('button.live-tool');
-    await expect(preview).toContainText('cargo test');
+    await expect(preview).toContainText('Rust tests');
     await expect(live.getByTitle('Show activity')).toHaveAttribute('aria-expanded','false');
     const initial = await live.boundingBox();
     await preview.click();

@@ -398,3 +398,67 @@ test('table and diagram copy controls use the block contents without copying the
     await page.close(); await app.close(); await fixture.close();
   }
 });
+
+test('selection expands through a trailing space then the adjacent word in the real composer', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root,'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox',{name:'Prompt',exact:true});
+    const text = 'this is a test ';
+    await prompt.fill(text);
+    await caret(prompt,text.length);
+    for (const expected of [' ', 'test ', text]) {
+      await page.keyboard.press('Control+Period');
+      expect(await selected(prompt)).toBe(expected);
+    }
+    for (const expected of ['test ', ' ', '']) {
+      await page.keyboard.press('Control+Shift+Period');
+      expect(await selected(prompt)).toBe(expected);
+    }
+    expect(await prompt.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(text.length);
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('successive clicks and shortcuts expand lexical compounds without skipping punctuation', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root,'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.setViewportSize({width:1400,height:900});
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox',{name:'Prompt',exact:true});
+    const text = 'The userscript is ready at codeforces-to-trace.user.js.';
+    await prompt.fill(text);
+    await prompt.press('Enter');
+    const paragraph = page.locator('article.user').getByText(text,{exact:true});
+    await expect(paragraph).toBeVisible();
+    const point = await textPoint(paragraph,text.indexOf('user.js') + 1);
+    const selection = () => page.evaluate(() => getSelection()?.toString());
+    await page.mouse.click(point.x,point.y);
+    await expect.poll(selection).toBe('');
+    for (const [index,expected] of ['user','.user.','trace.user.js','codeforces-to-trace.user.js.',text].entries()) {
+      await page.mouse.down({clickCount:index+2});
+      await page.mouse.up({clickCount:index+2});
+      await expect.poll(selection).toBe(expected);
+    }
+    await page.keyboard.press('Control+Shift+Period');
+    await expect.poll(selection).toBe('codeforces-to-trace.user.js.');
+
+    // The punctuation engine uses rendered text offsets across inline nodes,
+    // not DOM-local strings or a special filename pattern.
+    await prompt.fill('The name is namespace::group-member.**property**.value.');
+    await prompt.press('Enter');
+    const strong = page.locator('article.user').last().getByText('property',{exact:true});
+    await expect(strong).toBeVisible();
+    await strong.evaluate(element => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      const node = element.firstChild!;
+      getSelection()!.setBaseAndExtent(node,2,node,2);
+    });
+    for (const expected of ['property','.property.','member.property.value','group-member.property.value','namespace::group-member.property.value.','The name is namespace::group-member.property.value.']) {
+      await page.keyboard.press('Control+Period');
+      await expect.poll(selection).toBe(expected);
+    }
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});

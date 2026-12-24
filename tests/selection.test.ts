@@ -82,3 +82,51 @@ test('a line comes before a longer sentence, with no indentation-only expansion'
   const line = { start: 0, end: text.indexOf('\n') };
   assert.deepEqual(expansions(text, text.indexOf('only') + 1, { line }), ['only', text.slice(0, line.end), text]);
 });
+
+test('trailing and interior whitespace expands from the actual separator without losing it', () => {
+  assert.deepEqual(expansions('this is a test ', 15), [' ', 'test ', 'this is a test ']);
+  assert.deepEqual(expansions('this is a test  ', 16), ['  ', 'test  ', 'this is a test  ']);
+  assert.deepEqual(expansions('Start  here.', 6), ['  ', 'Start  ', 'Start  here.']);
+  assert.deepEqual(expansions('  indented text.', 1), ['  ', '  indented', '  indented text.']);
+  const terminated = 'This is a test. ';
+  assert.deepEqual(expansions(terminated, terminated.length), [' ', 'test. ', terminated]);
+  const compound = 'This is foo.bar. ';
+  assert.deepEqual(expansions(compound, compound.length), [' ', 'bar. ', 'foo.bar. ', compound]);
+  const paragraphs = 'First line  \n\nSecond.';
+  assert.deepEqual(expansions(paragraphs, 12), ['  ', 'line  ', 'First line  ', paragraphs]);
+});
+
+test('nested lexical joins preserve surrounding punctuation independently of filenames', () => {
+  const text = 'The userscript is ready at codeforces-to-trace.user.js.';
+  assert.deepEqual(expansions(text, text.indexOf('user.js') + 2), ['user', '.user.', 'trace.user.js', 'codeforces-to-trace.user.js.', text]);
+  const qualified = 'The name is namespace::group-member.property.value.';
+  assert.deepEqual(expansions(qualified, qualified.indexOf('property') + 2), [
+    'property', '.property.', 'member.property.value', 'group-member.property.value', 'namespace::group-member.property.value.', qualified,
+  ]);
+  const underscored = 'The key is alpha_beta_gamma.';
+  assert.deepEqual(expansions(underscored, underscored.indexOf('beta') + 1), ['beta', '_beta_', 'alpha_beta_gamma.', underscored]);
+  const mixed = 'The value is foo.bar-baz now.';
+  assert.deepEqual(expansions(mixed, mixed.indexOf('bar') + 1), ['bar', 'foo.bar', 'foo.bar-baz', mixed]);
+});
+
+test('arbitrary caret positions form a finite, strictly nested chain on grapheme boundaries', () => {
+  const cases = [
+    '  alpha.beta-gamma.  ', 'A :: B / C', 'Hi 👩‍💻 café cafe\u0301.',
+    '你好世界。下一个句子。', '   ', 'one   two\n\nthree.  ', 'f(x+y), a_b::c.',
+  ];
+  for (const text of cases) {
+    const boundaries = new Set([...new Intl.Segmenter(undefined, {granularity:'grapheme'}).segment(text)].map(part => part.index));
+    boundaries.add(text.length);
+    for (const position of boundaries) {
+      let range: TextRange = {start:position,end:position};
+      for (let step = 0; step <= text.length; step++) {
+        const next = expandOffsets(text, range);
+        if (!next) break;
+        assert(next.start <= range.start && next.end >= range.end && next.end - next.start > range.end - range.start);
+        assert(boundaries.has(next.start) && boundaries.has(next.end), JSON.stringify({text,range,next}));
+        range = next;
+      }
+      assert.deepEqual(range, {start:0,end:text.length}, JSON.stringify({text,position}));
+    }
+  }
+});
