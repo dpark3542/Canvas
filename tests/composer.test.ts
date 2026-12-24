@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { promptImages, promptInput, splitAnnotatedPrompt } from '../server/input.ts';
 import { locateQuote } from '../src/annotations.ts';
-import { checklistActivityRows, conversationTurns, messageKey, workState } from '../src/turns.ts';
+import { checklistActivityRows, checklistRowDuration, conversationTurns, messageKey, workState } from '../src/turns.ts';
 import { annotatedPrompt, annotationHeader, type Assistant, type Message, type Transcript } from '../shared.ts';
 import { testPng as png } from './image.ts';
 const assistant: Assistant = { role: 'assistant', content: [], timestamp: 2, api: 'openai-completions', provider: 'test', model: 'test', stopReason: 'stop', usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
@@ -212,4 +212,72 @@ test('a steer after tool-free work closes the waiting slot at acceptance', () =>
   }
   const incompleteHistory = conversationTurns([user, { ...steer, workStartedAtMs: undefined }], 0, progress, new Map());
   assert.equal(incompleteHistory.work.kind === 'footer' ? incompleteHistory.work.group.startedAtMs : 'wrong-kind', undefined);
+});
+
+test('live checklist ownership has exactly one active slot and cannot place the preview under completed work', () => {
+  const activity = [10, 120, 140, 160, undefined].map((time, i) => ({ key: String(i), message: 0, block: i, time }));
+  const messages: Message[] = [{ ...assistant, content: activity.map(step => ({ type: 'toolCall' as const, id: step.key, name:'bash', arguments:{} })) }];
+  const tools: Transcript['tools'] = Object.fromEntries(activity.map(step => [step.key, { toolName:'bash', args:{}, running:false, startedAtMs:step.time }]));
+  const states = ['completed', 'inProgress', 'pending'] as const;
+  for (const a of states) for (const b of states) for (const c of states) {
+    const checklist = [{step:'A',status:a},{step:'B',status:b},{step:'C',status:c}];
+    const group = { id:'test', steps:activity, checklist, completionBatches: checklist.filter(step => step.status === 'completed').map(step => ({steps:[step.step],completedAtMs:100})) };
+    for (const latest of activity) {
+      const rows = checklistActivityRows(group, activity, messages, tools, {latest});
+      const active = rows.filter(row => row.status === 'inProgress');
+      assert.equal(active.length, 1);
+      assert.equal(active[0].preview?.key, latest.key);
+      assert.equal(rows.filter(row => row.preview).length, 1);
+      assert.equal(rows.filter(row => row.status === 'completed' && row.preview).length, 0);
+      assert.deepEqual(rows.flatMap(row => row.activity.map(step => step.key)).sort(), ['0','1','2','3','4']);
+      assert.deepEqual(rows.filter(row => row.index !== -1).flatMap(row => row.names).sort(), ['A','B','C']);
+    }
+  }
+  const group = { id:'test', steps:activity, checklist:[{step:'A',status:'completed' as const},{step:'B',status:'inProgress' as const},{step:'C',status:'inProgress' as const}],
+    stepIntervals:[{steps:['B','C'],startedAtMs:110}], completionBatches:[{steps:['A'],completedAtMs:100}] };
+  const rows = checklistActivityRows(group, activity, messages, tools, {latest:activity.at(-1)});
+  assert.deepEqual(rows.map(row => row.names), [['A'],['B','C']]);
+  assert.deepEqual(rows.map(row => row.activity.map(step => step.key)), [['0'],['1','2','3','4']]);
+  assert.equal(checklistRowDuration(rows[1],200),90);
+  assert.equal(rows[1].preview?.key,'4');
+  tools['0'] = { ...tools['0'], running:true };
+  const transition = checklistActivityRows(group, activity, messages, tools, {latest:activity[0]});
+  assert.equal(transition.find(row => row.status === 'inProgress')?.activity.filter(step => step.key === '0').length, 1);
+  assert(!transition.some(row => row.status === 'completed' && row.activity.some(step => step.key === '0')));
+
+});
+
+test('conversation projection delivers checklist ownership before any renderer runs', () => {
+  const user: Message = {role:'user', content:'work', timestamp:1};
+  const native = [{step:'Done',status:'completed' as const},{step:'A',status:'inProgress' as const},{step:'B',status:'inProgress' as const}];
+  const messages: Message[] = [user, {...assistant, stopReason:'pending', content:[
+    {type:'progress', steps:native, completionBatches:[{steps:['Done'],completedAtMs:100}],stepIntervals:[{steps:['A','B'],startedAtMs:100}]},
+    {type:'toolCall',id:'live',name:'bash',arguments:{command:'echo current'}},
+  ]}];
+  const projection = conversationTurns(messages,0,{busy:true,activity:'Working',tools:{live:{toolName:'bash',args:{},running:true,startedAtMs:150}}},new Map());
+  assert.equal(projection.work.kind,'inline');
+  const rows = projection.work.group.checklistRows!;
+  assert.equal(rows.filter(row => row.status === 'inProgress').length,1);
+  assert.deepEqual(rows.find(row => row.preview)?.names,['A','B']);
+  assert.equal(rows.find(row => row.preview)?.activity.length,1);
+  assert.equal(rows.find(row => row.preview)?.runningSinceMs,100);
+});
+
+test('every observed completion has a clock even when no active interval was reported', () => {
+  const checklist = [{step:'A',status:'completed' as const},{step:'B',status:'completed' as const},{step:'C',status:'inProgress' as const}];
+  const batchA = {steps:['A'],startedAtMs:1000,completedAtMs:4000};
+  const batchB = {steps:['B'],startedAtMs:4000,completedAtMs:8000};
+  const group = {id:'clock',steps:[],checklist,completionBatches:[batchA,batchB],stepIntervals:[{step:'B',startedAtMs:5000,completedAtMs:8000},{step:'C',startedAtMs:8000}]};
+  const rows = checklistActivityRows(group,[],[],{}, {});
+  assert.equal(checklistRowDuration(rows[0],14000),3000);
+  assert.equal(rows[0].durationKind,'window');
+  assert.equal(checklistRowDuration(rows[1],14000),3000);
+  assert.equal(rows[1].durationKind,'step');
+  assert.equal(checklistRowDuration(rows[2],14000),6000);
+  const late = [{key:'old',message:0,block:0}];
+  const messages:Message[] = [{...assistant,content:[{type:'toolCall',id:'old',name:'bash',arguments:{}}]}];
+  const merged = checklistActivityRows({...group,checklist:checklist.slice(0,2)},late,messages,{});
+  assert.deepEqual(merged.map(row=>row.names),[['A','B']]);
+  assert.equal(checklistRowDuration(merged[0],14000),7000);
+  assert.equal(merged[0].durationKind,'window');
 });

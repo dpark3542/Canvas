@@ -1,4 +1,4 @@
-import type { ProgressCompletionBatch, ProgressStep, ProgressStepInterval } from './progress.ts';
+import type { ProgressCompletionBatch, ProgressPlan, ProgressStep, ProgressStepInterval } from './progress.ts';
 import type { CapabilitySelection, CapabilityTag } from './capabilities.ts';
 import type { GoalAction, ThreadGoal } from './goals.ts';
 import type { ToolRenderingRule } from './tool-rendering.ts';
@@ -23,7 +23,7 @@ export type ActivityTiming = { startedAtMs?: number; completedAtMs?: number; dur
 export type ThinkingSource = 'reasoning' | 'plan' | 'hookPrompt';
 export type ThinkingBlock = ActivityTiming & { type: 'thinking'; thinking: string; source?: ThinkingSource; summaryParts?: string[] };
 export type ToolCallBlock = { type: 'toolCall'; id: string; name: string; arguments: unknown };
-export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: ProgressStep[]; stepIntervals?: ProgressStepInterval[]; completionBatches?: ProgressCompletionBatch[] };
+export type ProgressBlock = ActivityTiming & { type: 'progress'; steps: ProgressStep[]; plan?: ProgressPlan; stepIntervals?: ProgressStepInterval[]; completionBatches?: ProgressCompletionBatch[] };
 export type Block = TextBlock | ThinkingBlock | ToolCallBlock | ProgressBlock;
 export type DisplayBlock = TextBlock | ImageBlock;
 

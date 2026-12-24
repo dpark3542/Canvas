@@ -1,5 +1,5 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { observeProgressCompletions, observeProgressStep, parseProgress, progressDelayMs, progressInstruction, type ProgressObservation, type ProgressStepInterval } from '../progress.ts';
+import { observeProgressCompletions, observeProgressStep, parseProgress, progressPlan, progressDelayMs, progressInstruction, type ProgressObservation, type ProgressStepInterval } from '../progress.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, extname, relative, resolve, sep } from 'node:path';
@@ -2798,7 +2798,7 @@ export class Agent {
     const steps = parseProgress(params.plan);
     if (!steps) return;
     const now = Date.now();
-    turn.observation = observeProgressCompletions(turn.observation, steps, now);
+    turn.observation = observeProgressCompletions(turn.observation, steps, now, turn.started);
     turn.stepIntervals = observeProgressStep(turn.stepIntervals ?? [], steps, now);
     if (now - turn.started < progressDelayMs ||
         (!turn.block && !steps.some(step => step.status !== 'completed'))) return;
@@ -2808,7 +2808,7 @@ export class Agent {
     }
     const { assistant, index } = turn.block;
     const previous = assistant.message.content[index];
-    const progress = { type: 'progress' as const, steps, stepIntervals: turn.stepIntervals, completionBatches: turn.observation.batches,
+    const progress = { type: 'progress' as const, steps, plan: progressPlan(steps, turn.observation.batches), stepIntervals: turn.stepIntervals, completionBatches: turn.observation.batches,
       startedAtMs: previous?.type === 'progress' ? previous.startedAtMs : now };
     assistant.message.content[index] = progress;
     this.updateAssistant(run, assistant, { type: 'progress', contentIndex: index, progress });

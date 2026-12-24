@@ -18,7 +18,7 @@ import { MarkdownRenderBoundary } from './MarkdownRenderBoundary.tsx';
 import { Annotations } from './Annotations.tsx';
 import { AnnotationMath } from './AnnotationMath.tsx';
 import type { Annotation } from './annotations.ts';
-import { assistantStatus, conversationTurns, messageKey, checklistActivityRows, rendersToolResult, workState, type ActivityGroup, type ActivityStep, type AssistantEntry, type ConversationWork, type WorkState } from './turns.ts';
+import { assistantStatus, conversationTurns, messageKey, checklistRowDuration, visibleActivitySteps, rendersToolResult, workState, type ActivityGroup, type ActivityStep, type AssistantEntry, type ConversationWork, type WorkState } from './turns.ts';
 import { Icon } from './Icon.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 import { McpIconScope, McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
@@ -525,11 +525,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   group: ActivityGroup; state: WorkState; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText'];
   now: number; expanded: boolean; pins: Set<string>; onToggle: (control: HTMLElement) => void; onInspect: (key: string) => void;
 }) {
-  const steps = group.steps.filter(step => {
-    const block = activityBlock(step, messages);
-    if (block?.type === 'progress') return false;
-    return block?.type !== 'thinking' || block.source !== 'reasoning' || reasoningRows(block.thinking, true, block.summaryParts).length > 0;
-  });
+  const steps = visibleActivitySteps(group.steps, messages);
   const checklist = group.checklist;
   const disclosed = (steps.length > 0 || !!checklist?.length) && (expanded || steps.some(step => pins.has(step.key)));
   const live = state.kind === 'working';
@@ -553,11 +549,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
         {() => <ActivityStack className="activity-children" inset>{cluster.steps.map(row)}</ActivityStack>}
       </Disclosure>;
   });
-  const intervals = group.stepIntervals ?? [];
-  const orderedChecklist = checklistActivityRows(group, steps, messages, tools);
-  const activeRows = orderedChecklist.filter(item => item.status === 'inProgress');
-  const previewRow = live && activeRows.length === 1 ? activeRows[0] :
-    orderedChecklist.find(item => item.activity.some(step => step.key === latest?.key));
+  const orderedChecklist = group.checklistRows ?? [];
   const rootTools = new Set(steps.flatMap(step => {
     const block = activityBlock(step, messages);
     return block?.type === 'toolCall' ? [block.id] : [];
@@ -567,23 +559,15 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   const preview = !note && latest && !disclosed ? <LiveActivityPreview step={latest} messages={messages} tools={tools} offset={offset} /> : undefined;
   const checklistView = (live || disclosed) && <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
     {orderedChecklist.map(item => {
-      const { names, status, index, batch, activity: rows, shared } = item;
+      const { names, status, index, activity: rows, shared } = item;
       const active = status === 'inProgress' && live;
-      const step = names[0];
-      const grouped = names.length > 1;
-      const elapsed = grouped ? (batch?.startedAtMs === undefined ? [] : [Math.max(0, batch.completedAtMs - batch.startedAtMs)]) :
-        checklist?.filter(item => item.step === step).length !== 1 ? [] :
-        intervals.filter(interval => interval.step === step).flatMap(interval => {
-          const end = interval.completedAtMs ?? (active ? Math.max(now, interval.startedAtMs) : undefined);
-          return end === undefined ? [] : [Math.max(0, end - interval.startedAtMs)];
-        });
-      const duration = elapsed.length ? formatDuration(elapsed.reduce((sum, value) => sum + value, 0)) : '';
-      const nestedPreview = item === previewRow ? preview : undefined;
+      const duration = formatDuration(checklistRowDuration(item, now));
+      const nestedPreview = item.preview && !disclosed && !note ? <LiveActivityPreview step={item.preview} messages={messages} tools={tools} offset={offset} /> : undefined;
       return <li key={index} data-step-status={status}>
         <div className="activity-row progress-step-row" title={shared ? 'Shared activity; individual step attribution unavailable' : undefined}>
           <StatusBadge state={status === 'completed' ? 'read' : active ? 'working' : 'open'} />
           <span><span className="sr-only">{status === 'completed' ? 'Completed: ' : active ? 'In progress: ' : 'Not completed: '}</span>{names.join('; ')}</span>
-          {duration && <span className="progress-step-duration" aria-label={`${grouped ? 'Observed batch window' : 'Time on step'}: ${duration}`}>{duration}</span>}
+          {duration && <span className="progress-step-duration" title={item.durationKind === 'window' ? 'Observed group window' : 'Time on step'} aria-label={`${item.durationKind === 'window' ? 'Observed batch window' : 'Time on step'}: ${duration}`}>{duration}</span>}
         </div>
         {disclosed && rows.length ? <ActivityStack className="progress-step-activity">{activityRows(rows)}</ActivityStack> :
           nestedPreview ? <ActivityStack className="progress-step-activity">{nestedPreview}</ActivityStack> : null}
@@ -738,7 +722,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const offset = pages[0]?.offset ?? history.offset;
   const visible = useMemo(() => visibleMessages([...pages.flatMap(page => page.messages), ...transcript.messages]), [pages, transcript.messages]);
   const tools = useMemo(() => Object.fromEntries([...pages.flatMap(page => Object.entries(page.tools)), ...Object.entries(transcript.tools)]), [pages, transcript.tools]);
-  const plan = useMemo(() => conversationTurns(visible, offset, { busy: transcript.busy, activity: transcript.activity, tools: transcript.tools, runStartedAt: transcript.runStartedAt }, membership.current), [visible, offset, transcript.busy, transcript.activity, transcript.tools, transcript.runStartedAt]);
+  const plan = useMemo(() => conversationTurns(visible, offset, { busy: transcript.busy, activity: transcript.activity, tools, runStartedAt: transcript.runStartedAt }, membership.current), [visible, offset, transcript.busy, transcript.activity, tools, transcript.runStartedAt]);
   const bookmarkControl = useMemo<BookmarkControl | undefined>(() => onToggleBookmark ? { source: '', marked: new Set(bookmarks.map(bookmark => bookmark.id)), onToggle: onToggleBookmark } : undefined, [bookmarks, onToggleBookmark]);
   useLayoutEffect(() => { membership.current = plan.membership; }, [plan]);
   const current = plan.turns.at(-1);

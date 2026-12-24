@@ -31,7 +31,7 @@ test('only a long run shows one progress checklist, with finished work collapsed
     await expect(checklist.getByRole('listitem')).toHaveCount(2);
     await expect(checklist.locator('[data-step-status="inProgress"]')).toContainText('Review the diff');
     fixture.codex.addProgressCommand('git diff --check');
-    await expect(checklist.locator('[data-step-status="inProgress"] .live-work-preview')).toContainText('git diff --check');
+    await expect(checklist.locator('[data-step-status="inProgress"] .live-work-preview')).toContainText('Viewed diff');
     fixture.codex.addProgressProse('The diff is ready.');
     fixture.codex.updateProgress([
       { step: 'Reproduce the session reorder bug', status: 'completed' },
@@ -48,12 +48,13 @@ test('only a long run shows one progress checklist, with finished work collapsed
     await expect(checklist.locator('[data-step-status="completed"] .status-badge.indicator-read')).toHaveCount(2);
     await expect(checklist.locator('[data-step-status="inProgress"] .status-badge.indicator-working')).toHaveCount(1);
     await expect(checklist.locator('[data-step-status="pending"] .status-badge.indicator-open')).toHaveCount(1);
-    await expect(checklist.locator('.progress-step-duration')).toHaveCount(2);
+    await expect(checklist.locator('[data-step-status="completed"] .progress-step-duration')).toHaveCount(2);
+    await expect(checklist.locator('[data-step-status="inProgress"] .progress-step-duration')).toHaveCount(1);
     await expect(checklist).toHaveCount(1);
     if (process.env.CANVAS_TEST_PROGRESS_COLLAPSED_SCREENSHOT) await live.screenshot({ path: process.env.CANVAS_TEST_PROGRESS_COLLAPSED_SCREENSHOT });
     const disclosure = live.getByRole('button', { name: /^Working for .+…$/ });
     await disclosure.click();
-    await expect(checklist.getByRole('listitem').filter({ hasText: 'Review the diff' }).locator('.progress-step-activity')).toContainText('git diff --check');
+    await expect(checklist.getByRole('listitem').filter({ hasText: 'Review the diff' }).locator('.progress-step-activity')).toContainText('Viewed diff');
     await expect(checklist.locator('[data-step-status="inProgress"] .progress-step-activity')).toContainText('npm test');
     const expandedActivity = checklist.locator('[data-step-status="inProgress"] .progress-step-activity').first();
     await expect(expandedActivity).toBeVisible();
@@ -139,4 +140,92 @@ test('one checkmark owns each simultaneous completion, without dropping or dupli
     await app.close();
     await fixture.close();
   }
+});
+
+test('concurrent native plan steps are one active group and own the live preview', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('long-progress-checklist');
+    await prompt.press('Enter');
+    const live = page.locator('.work-log[data-work-state="working"]');
+    const checklist = live.getByRole('list', { name: 'Progress checklist' });
+    await expect(checklist).toBeVisible();
+    fixture.codex.updateProgress([
+      { step: 'Document the plan', status: 'inProgress' },
+      { step: 'Implement state', status: 'pending' },
+      { step: 'Expand coverage', status: 'pending' },
+      { step: 'Verify', status: 'pending' },
+    ]);
+    await expect(checklist.locator('[data-step-status="inProgress"]')).toContainText('Document the plan');
+    fixture.codex.addProgressCommand('git diff --check');
+    await expect(checklist.locator('[data-step-status="inProgress"] .live-work-preview')).toContainText('Viewed diff');
+    fixture.codex.updateProgress([
+      { step: 'Document the plan', status: 'completed' },
+      { step: 'Implement state', status: 'inProgress' },
+      { step: 'Expand coverage', status: 'inProgress' },
+      { step: 'Verify', status: 'pending' },
+    ]);
+    const active = checklist.locator('[data-step-status="inProgress"]');
+    await expect(active).toHaveCount(1);
+    await expect(active).toContainText('Implement state; Expand coverage');
+    // During the gap, the last visible call stays in the one current slot,
+    // even though the historical call was attributed to the completed step.
+    await expect(active.locator('.live-work-preview')).toContainText('Viewed diff');
+    await expect(checklist.locator('[data-step-status="completed"] .live-work-preview')).toHaveCount(0);
+    fixture.codex.addProgressCommand('echo editing-native-history-fixture');
+    await expect(active.locator('.live-work-preview')).toContainText('echo editing-native-history-fixture');
+    await expect(active.locator('.progress-step-duration')).toBeVisible();
+    if (process.env.CANVAS_TEST_PROGRESS_COLLAPSED_SCREENSHOT) await live.screenshot({path:process.env.CANVAS_TEST_PROGRESS_COLLAPSED_SCREENSHOT});
+    await live.getByTitle('Show activity').click();
+    await expect(checklist.locator('[data-step-status="completed"] .tool-block > summary').filter({hasText:'Viewed diff'})).toHaveCount(1);
+    await expect(active.locator('.tool-block > summary').filter({hasText:'echo editing-native-history-fixture'})).toHaveCount(1);
+    await expect(checklist.locator('.tool-block > summary').filter({hasText:'echo editing-native-history-fixture'})).toHaveCount(1);
+    await expect(active).toHaveCount(1);
+    if (process.env.CANVAS_TEST_PROGRESS_SCREENSHOT) await live.screenshot({path:process.env.CANVAS_TEST_PROGRESS_SCREENSHOT});
+    fixture.releaseThoughts();
+    await expect(live).toHaveCount(0);
+  } finally { await app.close(); await fixture.close(); }
+});
+
+test('completed steps without in-progress intervals have frozen measured durations', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name:'Prompt', exact:true });
+    await prompt.fill('long-progress-checklist');
+    await prompt.press('Enter');
+    const live = page.locator('.work-log[data-work-state="working"]');
+    const checklist = live.getByRole('list',{name:'Progress checklist'});
+    await expect(checklist).toBeVisible();
+    const update = (a: 'pending' | 'completed', b: 'pending' | 'completed', c: 'pending' | 'inProgress') => fixture.codex.updateProgress([
+      {step:'Keep architecture docs current',status:a},
+      {step:'Implement mutation protocol',status:b},
+      {step:'Complete persistent history',status:c},
+      {step:'Verify results',status:'pending'},
+    ]);
+    update('pending','pending','pending');
+    await expect(checklist.getByText('Implement mutation protocol')).toBeVisible();
+    await page.waitForTimeout(1100);
+    update('completed','pending','pending');
+    await expect(checklist.locator('[data-step-status="completed"] .progress-step-duration')).toHaveText(/^[1-9]\ds$|^[1-9]s$|^\d+m /);
+    await page.waitForTimeout(1100);
+    update('completed','completed','inProgress');
+    const completed = checklist.locator('[data-step-status="completed"] .progress-step-duration');
+    await expect(completed).toHaveCount(2);
+    const active = checklist.locator('[data-step-status="inProgress"]');
+    fixture.codex.addProgressCommand('node --test tests/debug-native.test.mjs');
+    await expect(active.locator('.live-work-preview')).toContainText('node --test');
+    await expect(active.locator('.progress-step-duration')).toBeVisible();
+    const frozen = await completed.allTextContents();
+    await page.waitForTimeout(1150);
+    expect(await completed.allTextContents()).toEqual(frozen);
+    if (process.env.CANVAS_TEST_COMPLETED_TIMERS_SCREENSHOT) await live.screenshot({path:process.env.CANVAS_TEST_COMPLETED_TIMERS_SCREENSHOT});
+    await live.getByTitle('Show activity').click();
+    await expect(checklist.locator('[data-step-status="completed"] .progress-step-duration')).toHaveCount(2);
+    expect(await completed.allTextContents()).toEqual(frozen);
+  } finally { await app.close(); await fixture.close(); }
 });
