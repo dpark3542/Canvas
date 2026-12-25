@@ -168,3 +168,51 @@ test('renaming an empty chat keeps it in the sidebar after creating another and 
     expect(fixture.requests.filter(request => request.method === 'turn/start')).toHaveLength(0);
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
+
+test('dragging a subtree under a parent inherits its directory, and later changes apply only to new chats', async ({ page }) => {
+  const fixture = await createFixture();
+  const changed = join(fixture.cwd, 'changed');
+  await mkdir(changed);
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await app.metadata.update(m => ({ ...m, groups: [
+      ...m.groups,
+      { id: 'child', name: 'Child', collapsed: false, cwd: fixture.otherCwd },
+      { id: 'grandchild', name: 'Grandchild', collapsed: false, parentId: 'child' },
+      { id: 'parent', name: 'Parent', collapsed: false, cwd: fixture.cwd },
+    ] }));
+    const old = (await app.agent.open({ folderId: 'grandchild' })).state!.sessionId;
+    await page.goto(`${app.url}/#${app.token}`);
+    const button = (name: string) => page.getByRole('button', { name, exact: true });
+    const menu = page.getByRole('group', { name: 'Folder actions' });
+    const cwdRow = menu.getByRole('button', { name: /^Edit Working directory:/ });
+    await button('Child').dragTo(button('Parent'));
+    await expect(page.locator('[data-folder-id="parent"] [data-folder-id="child"] [data-folder-id="grandchild"]')).toBeVisible();
+    await expect.poll(() => app.metadata.get().groups.find(f => f.id === 'grandchild')?.cwd).toBe(fixture.cwd);
+    expect(app.agent.view.cwd).toBe(fixture.otherCwd);
+    await button('Grandchild').click({ button: 'right' });
+    await expect(cwdRow).toHaveAttribute('title', fixture.cwd);
+    await expect(cwdRow).toBeDisabled();
+    await page.keyboard.press('Escape');
+
+    await button('Parent').click({ button: 'right' });
+    await cwdRow.click();
+    const field = menu.getByRole('combobox', { name: 'Working directory' });
+    await field.fill('~/changed');
+    await field.press('Enter');
+    await expect(cwdRow).toHaveAttribute('title', changed);
+    await page.keyboard.press('Escape');
+    await expect.poll(() => app.metadata.get().groups.filter(f => ['parent', 'child', 'grandchild'].includes(f.id)).map(f => f.cwd)).toEqual([changed, changed, changed]);
+    expect(app.agent.view.cwd).toBe(fixture.otherCwd);
+
+    await button('Grandchild').click({ button: 'right' });
+    await expect(cwdRow).toHaveAttribute('title', changed);
+    await menu.getByRole('button', { name: 'New chat' }).click();
+    await expect.poll(() => app.agent.view.state?.sessionId).not.toBe(old);
+    expect(app.agent.view.cwd).toBe(changed);
+    await page.reload();
+    await page.locator(`[data-session-path="${old}"]`).click();
+    await expect.poll(() => app.agent.view.state?.sessionId).toBe(old);
+    expect(app.agent.view.cwd).toBe(fixture.otherCwd);
+  } finally { await app.close(); await fixture.close(); }
+});

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { isThinkingLevel, sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
-import { folderPromptLimit, UNSORTED, unsortedFolder } from '../folders.ts';
+import { folderPromptLimit, inheritFolderDirectories, UNSORTED, unsortedFolder } from '../folders.ts';
 import { isToolIconPath, validateToolRenderingRules } from '../tool-rendering.ts';
 import { readToolRenderingFiles } from './tool-rendering-files.ts';
 import { readToolIcon, toolIconRevision } from './tool-icon-files.ts';
@@ -78,7 +78,7 @@ export function validatePreferences(input: unknown): Preferences {
   }));
   if (p.sessionOrder !== undefined && (!Array.isArray(p.sessionOrder) || p.sessionOrder.length > 5_000 ||
       p.sessionOrder.some(path => typeof path !== 'string' || !path || path.length > 256))) throw new Error('Invalid chat order.');
-  return { groups, sessionGroups, ...(p.sessionOrder !== undefined ? { sessionOrder: [...new Set(p.sessionOrder)] } : {}), ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
+  return { groups: inheritFolderDirectories(groups), sessionGroups, ...(p.sessionOrder !== undefined ? { sessionOrder: [...new Set(p.sessionOrder)] } : {}), ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
 // This width is persisted independently from the full sidebar preference form.

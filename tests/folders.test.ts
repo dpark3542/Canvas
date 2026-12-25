@@ -83,3 +83,39 @@ test('legacy v1 Unfiled collapse/assignments migrate without changing storage ke
   assert.equal(loaded.get().sidebarWidth, 332);
   assert.equal(JSON.parse(await readFile(path, 'utf8')).ungroupedCollapsed, true);
 });
+
+test('folder directories are canonical for whole subtrees, even with legacy overrides', async t => {
+  const tree: Folder[] = [
+    { id: 'grandchild', name: 'Grandchild', collapsed: false, parentId: 'child', cwd: '/old/grandchild' },
+    { id: 'destination', name: 'Destination', collapsed: false, cwd: '/destination' },
+    { id: 'child', name: 'Child', collapsed: false, parentId: 'source', cwd: '/old/child' },
+    { id: 'source', name: 'Source', collapsed: false, cwd: '/source' },
+    { id: 'home', name: 'Home', collapsed: false },
+  ];
+  const dirs = (folders: Folder[]) => Object.fromEntries(folders.filter(f => f.id !== UNSORTED).map(f => [f.id, f.cwd]));
+  const canonical = validatePreferences({ ...preferences, groups: tree }).groups;
+  assert.deepEqual(dirs(canonical), {
+    grandchild: '/source', destination: '/destination', child: '/source', source: '/source', home: undefined,
+  });
+  const moved = dropFolder(canonical, 'source', 'destination', 'inside');
+  for (const id of ['child', 'grandchild', 'source']) assert.equal(dirs(moved)[id], '/destination');
+  const promoted = relocateFolder(moved, 'source');
+  for (const id of ['child', 'grandchild', 'source']) assert.equal(dirs(promoted)[id], '/destination');
+  const home = dropFolder(promoted, 'source', 'home', 'inside');
+  for (const id of ['child', 'grandchild', 'source']) assert.equal(dirs(home)[id], undefined);
+  const homePromoted = removeFolder(home, 'home');
+  for (const id of ['child', 'grandchild', 'source']) assert.equal(dirs(homePromoted)[id], undefined);
+  assert.equal(tree.find(f => f.id === 'child')?.cwd, '/old/child', 'Input is not mutated.');
+
+  const directory = await mkdtemp(resolve('.cache/folders-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const path = join(directory, 'ui.json');
+  await writeFile(path, JSON.stringify({ ...preferences, version: 1, sessionDirs: [], groups: tree }));
+  const store = new MetadataStore(path);
+  await store.load();
+  assert.deepEqual(dirs(store.get().groups), dirs(canonical));
+  await store.update(m => ({ ...m, groups: m.groups.map(f => f.id === 'source' ? { ...f, cwd: '/new' } : f) }));
+  const reopened = new MetadataStore(path);
+  await reopened.load();
+  for (const id of ['child', 'grandchild', 'source']) assert.equal(dirs(reopened.get().groups)[id], '/new');
+});

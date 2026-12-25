@@ -1139,7 +1139,7 @@ export class Agent {
     this.changing = true;
     try {
       for (const folder of next.groups) {
-        if (folder.cwd && folder.cwd !== oldFolders.get(folder.id)) {
+        if (!folder.parentId && folder.cwd && folder.cwd !== oldFolders.get(folder.id)) {
           folder.cwd = await workingDirectory(folder.cwd, this.sessions.homeDirectory);
         }
       }

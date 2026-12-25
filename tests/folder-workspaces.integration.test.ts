@@ -51,3 +51,35 @@ test('a folder directory only applies at chat creation, not to active, moved, or
   assert(!fixture.requests.some(request => request.method === 'thread/settings/update' &&
     Object.hasOwn(request.params as object, 'cwd')));
 });
+
+test('reparenting and changing a directory affect new descendant chats only', async t => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(async () => { fixture.releaseThoughts(); await app.close(); await fixture.close(); });
+  const changed = join(fixture.cwd, 'changed');
+  await mkdir(changed);
+  await app.agent.savePreferences({ ...app.metadata.get(), groups: [
+    ...app.metadata.get().groups,
+    { id: 'grandchild', name: 'Grandchild', collapsed: false, parentId: 'child' },
+    { id: 'child', name: 'Child', collapsed: false, cwd: fixture.otherCwd },
+    { id: 'parent', name: 'Parent', collapsed: false, cwd: fixture.cwd },
+  ] });
+  const old = (await app.agent.open({ folderId: 'grandchild' })).state!.sessionId;
+  assert.equal(app.agent.view.cwd, fixture.otherCwd);
+  await app.agent.savePreferences({ ...app.metadata.get(), groups: app.metadata.get().groups.map(folder =>
+    folder.id === 'child' ? { ...folder, parentId: 'parent' } : folder) });
+  for (const id of ['child', 'grandchild']) assert.equal(app.metadata.get().groups.find(folder => folder.id === id)?.cwd, fixture.cwd);
+  assert.equal(app.agent.view.cwd, fixture.otherCwd);
+  await app.agent.savePreferences({ ...app.metadata.get(), groups: app.metadata.get().groups.map(folder =>
+    folder.id === 'parent' ? { ...folder, cwd: '~/changed' } : folder) });
+  for (const id of ['parent', 'child', 'grandchild']) assert.equal(app.metadata.get().groups.find(folder => folder.id === id)?.cwd, changed);
+  assert.equal(app.agent.view.cwd, fixture.otherCwd);
+  const fresh = (await app.agent.open({ folderId: 'grandchild' })).state!.sessionId;
+  assert.notEqual(fresh, old);
+  assert.equal(app.agent.view.cwd, changed);
+  await app.agent.open({ path: old });
+  assert.equal(app.agent.view.cwd, fixture.otherCwd);
+  assert.equal(app.metadata.get().sessionGroups[old], 'grandchild');
+  assert.deepEqual(fixture.requests.filter(r => r.method === 'thread/start').map(r => (r.params as {cwd: string}).cwd), [fixture.otherCwd, changed]);
+  assert(!fixture.requests.some(r => ['thread/resume', 'thread/settings/update', 'turn/start'].includes(r.method) && Object.hasOwn(r.params as object, 'cwd')));
+});

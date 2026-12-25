@@ -23,6 +23,21 @@ export function folderStartPrompts(metadata: Pick<Metadata, 'groups' | 'sessionG
   });
 }
 
+// The root of a folder tree owns the directory for new chats. Materialize
+// that value in every descendant so moving a subtree back to the root keeps
+// its last effective directory, without bringing back an obsolete override.
+// Call after validating the hierarchy (or a valid tree relocation).
+export function inheritFolderDirectories(groups: Folder[]): Folder[] {
+  const byId = new Map(groups.map(folder => [folder.id, folder]));
+  return groups.map(folder => {
+    let root = folder;
+    while (root.parentId) root = byId.get(root.parentId)!;
+    if (folder.cwd === root.cwd) return folder;
+    const { cwd: _previous, ...rest } = folder;
+    return root.cwd === undefined ? rest : { ...rest, cwd: root.cwd };
+  });
+}
+
 export function orderedFolders(groups: Folder[], parentId?: string): Folder[] {
   return folderChildren(groups, parentId).flatMap(f => [f, ...orderedFolders(groups, f.id)]);
 }
@@ -33,7 +48,7 @@ export function relocateFolder(groups: Folder[], id: string, parentId?: string, 
   const moved: Folder = { ...folder, parentId };
   const before = beforeId ? next.findIndex(f => f.id === beforeId && f.parentId === parentId) : -1;
   next.splice(before < 0 ? next.length : before, 0, moved);
-  return next;
+  return inheritFolderDirectories(next);
 }
 export function dropFolder(groups: Folder[], id: string, target: string, position: 'before' | 'inside' | 'after'): Folder[] {
   if (id === target) return groups;
@@ -49,7 +64,7 @@ export function removeFolder(groups: Folder[], id: string): Folder[] {
   if (!folder || id === UNSORTED) return groups;
   // Promote children at the removed parent's displayed position, even when
   // creation/reordering left the flat storage array in non-preorder form.
-  return orderedFolders(groups).filter(f => f.id !== id).map(f => f.parentId === id ? { ...f, parentId: folder.parentId } : f);
+  return inheritFolderDirectories(orderedFolders(groups).filter(f => f.id !== id).map(f => f.parentId === id ? { ...f, parentId: folder.parentId } : f));
 }
 
 

@@ -504,7 +504,8 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           case '/api/folder-directory': {
             const id = text(input.folderId, 'folder id'), cwd = text(input.cwd, 'working directory');
             const current = metadata.get();
-            if (id === UNSORTED || !current.groups.some(folder => folder.id === id)) throw new Conflict('This folder’s working directory cannot be changed.');
+            const target = current.groups.find(folder => folder.id === id);
+            if (!target || id === UNSORTED || target.parentId) throw new Conflict('This folder’s working directory cannot be changed.');
             const next = await agent.savePreferences({ ...current, groups: current.groups.map(folder => folder.id === id ? { ...folder, cwd } : folder) });
             publish('metadata', next);
             return json(res, 200, next);
