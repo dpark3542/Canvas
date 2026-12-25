@@ -317,13 +317,18 @@ function MarkdownPre(props: ComponentProps<typeof StreamdownPre>) {
       className="block-copy" disabled={incomplete || isAnimating} text={source} />, box)}
   </div>;
 }
-const StreamdownTable = defaultComponents.table;
-function MarkdownTable(props: ComponentProps<typeof StreamdownTable>) {
-  const [table, setTable] = useState<HTMLTableElement | null>(null);
-  const wrapper = table?.closest('[data-streamdown="table-wrapper"]');
-  const copy = wrapper && table && createPortal(<CopyButton label="Copy table" className="block-copy"
-    text={() => tableDataToMarkdown(extractTableDataFromElement(table))} />, wrapper);
-  return <><StreamdownTable {...props} ref={setTable} />{copy}</>;
+function MarkdownTable({ node: _node, children, ...props }: ComponentProps<typeof defaultComponents.table>) {
+  const table = useRef<HTMLTableElement>(null);
+  // Canvas owns the table's scroll viewport, just as it owns the fitted
+  // diagram stage. Do not inherit Streamdown's inline height cap in a
+  // different (fullscreen) layout. Preserve the native table and its cells.
+  return <div data-streamdown="table-wrapper">
+    <div className="table-stage" data-scroll-stage>
+      <table {...props} ref={table} data-streamdown="table">{children}</table>
+    </div>
+    <CopyButton label="Copy table" className="block-copy"
+      text={() => table.current ? tableDataToMarkdown(extractTableDataFromElement(table.current)) : ''} />
+  </div>;
 }
 export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, streamImages = false, eagerImages = false, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; streamImages?: boolean; eagerImages?: boolean; diagrams?: boolean; userAuthored?: boolean }) {
   const { cwd: fileCwd, sshHost: vscodeSSHHost } = useContext(LocalFileLinkScope) ?? {};
@@ -412,7 +417,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} codeBlockMaxHeight="var(--canvas-code-max-height, 400px)" lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 export type AnnotationEdit = { position: number; index: number };

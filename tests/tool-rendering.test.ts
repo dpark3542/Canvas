@@ -245,6 +245,12 @@ test('built-in headlines describe recognized inputs and leave exact commands ava
     ["python3 - <<'PY'\nprint(42)\nPY", 'Python'],
     ['python -m pytest -q', 'Python module pytest'],
     ['python3 "my script.py"', 'Python script my script.py'],
+    ['python3 -u -m pytest', 'Python module pytest'],
+    ['python -B demo.py', 'Python script demo.py'],
+    ['py -3.12 demo.py', 'Python script demo.py'],
+    ['python "$FILE"', 'Python'],
+    ['python -c "$SCRIPT"', 'Python'],
+    ['python -m -invalid', 'Python'],
     ['node -e "console.log(42)"', 'JavaScript'],
     ['node app.mjs', 'Node.js script app.mjs'],
     ['npm run build -- --watch', 'npm script: build'],
@@ -266,7 +272,7 @@ test('built-in headlines describe recognized inputs and leave exact commands ava
       assert.equal(view.target, command);
     }
   }
-  for (const command of ['clang++ main.cpp -E', 'clang++ main.cpp -fsyntax-only', 'cargo test --help', 'cargo arbitrary', 'npm run --if-present build', 'node --version', 'python "$FILE"', 'python -c "$SCRIPT"', 'python -m -invalid', 'node --bad.js', 'rustc --bad.rs', 'echo cargo test', 'cargo test | wc -l']) {
+  for (const command of ['clang++ main.cpp -E', 'clang++ main.cpp -fsyntax-only', 'cargo test --help', 'cargo arbitrary', 'npm run --if-present build', 'node --version', 'node --bad.js', 'rustc --bad.rs', 'echo cargo test', 'cargo test | wc -l']) {
     assert.equal(toolPresentation('bash', { command }, 'complete').customHeadline, undefined, command);
   }
   const compound = 'cargo test | head; npm run build; python -c "print(42)"';

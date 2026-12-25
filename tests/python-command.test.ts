@@ -58,3 +58,26 @@ test('recognizes Python invocations independently of extractable inline source',
     'cat python.py | head', 'notpython -m pytest',
   ]) assert.equal(isPythonCommand(command), false, command);
 });
+
+test('Python identity is preserved even without extractable source, including quoted multiline heredocs', () => {
+  // The native launcher can shell-quote an entire payload, retaining
+  // newlines after the delimiter when the enclosing shell quote is peeled.
+  const source = "import json,urllib.request,sqlite3,datetime\nbase='https://codeforces.com/api/'\ndef get(q):\n    with urllib.request.urlopen(base+q) as response: return json.load(response)";
+  const body = "python3 - <<'PY'\n" + source + "\nPY\n\n";
+  const wrapped = "/bin/zsh -lc '" + body.replaceAll("'", "'\"'\"'") + "'";
+  const wrappedTrailingSpaces = "/bin/bash -lc '" + (body + ' \t\n').replaceAll("'", "'\"'\"'") + "'";
+  const incomplete = "python3 - <<'PY'\n" + source.slice(0, 94);
+  const abbreviated = "python3 - <<'PY' import json,urllib.request,sqlite3,datetime base='https://codeforces.com/api/' def get(q): with urllib.re";
+  for (const [command, extracted] of [[body, source], [wrapped, source], [wrappedTrailingSpaces, source], [incomplete, undefined], [abbreviated, undefined], ['python -c "$SCRIPT"', undefined]] as const) {
+    assert.equal(isPythonCommand(command), true);
+    assert.equal(inlinePython(command), extracted);
+    for (const state of ['pending', 'running', 'complete', 'error', 'incomplete'] as const) {
+      const view = toolPresentation('bash', { command }, state);
+      assert.equal(view.icon, 'python', command);
+      assert.equal(view.hint, 'Python', command);
+      assert.equal(view.customHeadline, true, command);
+      assert.equal(view.target, command, command);
+    }
+  }
+  assert.equal(inlinePython("/bin/zsh -lc 'python3 - <<PY\nprint(2)\nPY\necho done\n'"), undefined);
+});

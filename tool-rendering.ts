@@ -65,10 +65,9 @@ export const BUILT_IN_TOOL_RENDERING_RULES: readonly ToolRenderingRule[] = [
 type BuiltinShellHeadlineRule = ToolRenderingRule & { phases?: { working: string; complete: string; error: string; incomplete: string } };
 const compilerPhases = { working: 'Compiling', complete: 'Compiled', error: 'Compilation failed:', incomplete: 'Compilation not completed:' };
 export const BUILT_IN_SHELL_HEADLINES: Record<'python' | 'cargo' | 'npm' | 'node' | 'rustc' | 'cpp' | 'java' | 'javac' | 'jshell', BuiltinShellHeadlineRule> = {
-  python: { id: 'builtin-headline-python', match: 'shell', target: 'python', headlines: [
-    { when: { inlinePython: true }, text: '{phase} Python' },
-    { when: { 'argv.1': '-m', 'argv.2': { exists: true } }, text: '{phase} Python module {args.argv.2}' },
-    { when: { 'argv.1': { endsWith: '.py' } }, text: '{phase} Python script {args.argv.1}' },
+  python: { id: 'builtin-headline-python', match: 'shell', target: 'python', headline: '{phase} Python', headlines: [
+    { when: { pythonModule: { exists: true } }, text: '{phase} Python module {args.pythonModule}' },
+    { when: { pythonScript: { exists: true } }, text: '{phase} Python script {args.pythonScript}' },
   ] },
   cargo: { id: 'builtin-headline-cargo', match: 'shell', target: 'cargo', headlines: [
     { when: { 'argv.1': 'test' }, text: '{phase} Rust tests' },

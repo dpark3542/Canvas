@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
+import { pythonHeredocCommand, pythonHeredocSource, partialPythonHeredocCommand } from './fake-codex.ts';
 
 test('Rust, C++ and Java icons load at the native tool size in single and split calls', async ({ page }) => {
   const fixture = await createFixture();
@@ -68,6 +69,32 @@ test('inline Python is recognized in native escaped shell commands and within sp
     await group.locator('.tool-group-row').nth(1).click();
     await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'x = 2;\nprint(x)');
     await expect(overlay.getByRole('region', { name: 'Command output' })).toHaveJSProperty('textContent', 'readme\n2\nsrc/app.ts:TODO\n');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('native Python heredocs always show a Python headline, but format only available literal source', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'heredoc-python'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('python-heredoc-tool-overlay');
+    await prompt.press('Enter');
+    await expect(page.getByText('Fixture Python heredocs complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const rows = page.locator('.codex-tool-row > summary').filter({ has: page.locator('[data-tool-icon="python"]') });
+    await expect(rows.locator('.tool-headline')).toHaveText(['Ran Python', 'Ran Python']);
+    await rows.first().click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', pythonHeredocSource);
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', pythonHeredocCommand);
+    await page.keyboard.press('Escape');
+    await rows.nth(1).click();
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveCount(0);
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', partialPythonHeredocCommand);
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', partialPythonHeredocCommand);
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
 

@@ -29,8 +29,8 @@ export function inlinePython(command: string): string | undefined {
     // In an unquoted heredoc, the shell can expand or rewrite this
     // text before Python sees it. Only highlight a known literal body.
     const firstTerminator = lines.indexOf(delimiter);
-    if (firstTerminator !== lines.length - 1 || firstTerminator <= 0) return;
-    const source = lines.slice(0, -1).join('\n');
+    if (firstTerminator <= 0 || lines.slice(firstTerminator + 1).some(line => !/^[ \t]*$/.test(line))) return;
+    const source = lines.slice(0, firstTerminator).join('\n');
     if (!quote && (/[$`]/.test(source) || /\\(?:[\\\n]|$)/.test(source))) return;
     return source || undefined;
   }

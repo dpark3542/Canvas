@@ -1,6 +1,6 @@
 import { BUILT_IN_TOOL_RENDERING_RULES, BUILT_IN_SHELL_HEADLINES, compilerToolIcon, shellExecutableName, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { shellCommandLabel } from './shell-command.ts';
-import { inlinePython } from './python-command.ts';
+import { inlinePython, isPythonCommand } from './python-command.ts';
 
 const limit = 32_000;
 const lineLimit = 800;
@@ -448,21 +448,30 @@ export function shellHeadlineArguments(command: string, args: unknown) {
   const producer = shellDisplayProducer(command);
   const argv = simpleShellArgs(producer);
   const literal = argv && !argv.slice(1).some(arg => /[$`\r\n]/.test(arg)) ? argv : undefined;
+  // Python identity must not depend on successfully extracting script bytes
+  // (e.g. a live/partial heredoc or an expanded shell argument). The same
+  // invocation recognizer drives the icon and compact headline; extraction
+  // only controls whether the full-screen formatted input can show Python.
+  const python = isPythonCommand(producer);
+  let pythonModule: string | undefined, pythonScript: string | undefined;
+  if (python && literal) {
+    let i = 1;
+    if (executable(literal[0]) === 'py' && /^-3(?:\.\d+)?$/.test(literal[i] ?? '')) i++;
+    while (/^-(?:u|B|I|E|S|s)$/.test(literal[i] ?? '')) i++;
+    if (literal[i] === '-m' && literal[i + 1] && !literal[i + 1].startsWith('-')) pythonModule = literal[i + 1];
+    else if (literal[i] && !literal[i].startsWith('-') && /\.py$/i.test(literal[i])) pythonScript = literal[i];
+  }
   return { ...(args && typeof args === 'object' ? args : {}), argv: literal,
-    inlinePython: inlinePython(producer) !== undefined, javaTarget: javaTarget(literal) };
+    python, pythonModule, pythonScript, inlinePython: inlinePython(producer) !== undefined, javaTarget: javaTarget(literal) };
 }
 
-export function builtinShellHeadline({ argv, inlinePython: inline, javaTarget: java }: ReturnType<typeof shellHeadlineArguments>) {
+export function builtinShellHeadline({ argv, python, javaTarget: java }: ReturnType<typeof shellHeadlineArguments>) {
   const app = executable(argv?.[0] ?? '');
+  if (python) return BUILT_IN_SHELL_HEADLINES.python;
   // Help/version requests describe introspection, not the named operation.
   if (argv?.slice(1).some(arg => /^(?:--help|--version|-h|-V)$/.test(arg))) return;
-  if (inline) return BUILT_IN_SHELL_HEADLINES.python;
   const first = argv?.[1];
   const literalOperand = !!first && !first.startsWith('-');
-  if (/^(?:python(?:3(?:\.\d+)?)?|py)$/.test(app)) {
-    if (literalOperand || first === '-m' && argv?.[2] && !argv[2].startsWith('-')) return BUILT_IN_SHELL_HEADLINES.python;
-    return;
-  }
   if (app === 'java' && java) return BUILT_IN_SHELL_HEADLINES.java;
   if (app === 'javac' && java) return BUILT_IN_SHELL_HEADLINES.javac;
   if (app === 'jshell' && literalOperand) return BUILT_IN_SHELL_HEADLINES.jshell;

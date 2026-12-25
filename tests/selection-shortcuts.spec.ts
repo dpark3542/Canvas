@@ -211,7 +211,7 @@ test('user and agent messages paint a caret before expanding without becoming ed
       await page.mouse.down({ clickCount: 3 });
       expect(await selection()).toBe('Alpha');
       await page.mouse.up({ clickCount: 3 });
-      expect(await selection()).toBe(paragraph.slice(0, paragraph.indexOf('.') + 1));
+      expect(await selection()).toBe('Alpha beta.');
     }
     await prompt.click();
     await expect(page.locator('.message-caret')).toHaveCount(0);
@@ -252,8 +252,9 @@ test('click and shortcut expand through a call and rendered equation before surr
     const p = await placeAtX(plain);
     await page.mouse.click(p.x, p.y);
     await expect.poll(selection).toBe('');
-    for (const expected of ['x', 'x+y', '(x+y)', 'f(x+y)']) {
-      await page.mouse.click(p.x, p.y);
+    for (const [index, expected] of ['x', 'x+y', '(x+y)', 'f(x+y)'].entries()) {
+      await page.mouse.down({ clickCount: index + 2 });
+      await page.mouse.up({ clickCount: index + 2 });
       await expect.poll(selection).toBe(expected);
     }
     await page.keyboard.press('Control+Shift+Period');
@@ -352,7 +353,7 @@ test('a wrapped sentence selects the visible line before the whole paragraph', a
     const message = 'Alpha follows beta and gamma while delta follows epsilon and zeta until the sequence eventually stops.';
     await prompt.fill(message);
     await prompt.press('Enter');
-    const paragraph = page.getByRole('article', { name: 'Codex message', exact: true }).last().getByText('Fixture reply: ' + message, { exact: true });
+    const paragraph = page.locator('article.user').getByText(message, { exact: true });
     const line = await paragraph.evaluate(element => {
       (document.activeElement as HTMLElement | null)?.blur();
       const node = element.firstChild!;
@@ -380,7 +381,7 @@ test('a wrapped sentence selects the visible line before the whole paragraph', a
     await page.keyboard.press('Control+Period');
     await expect.poll(selection).toBe(line);
     await page.keyboard.press('Control+Period');
-    await expect.poll(selection).toBe('Fixture reply: ' + message);
+    await expect.poll(selection).toBe(message);
   } finally {
     await page.close(); await app.close(); await fixture.close();
   }
@@ -525,5 +526,66 @@ test('word-start affinity and neighbors work with the actual composer and render
       await page.keyboard.press('Control+Shift+Period');
       await expect.poll(selection).toBe(expected);
     }
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('slow word re-clicks restart at the word; rapid clicks and shortcuts expand to its clause', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root,'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({width: 1300, height: 900});
+    await page.goto(`${app.url}/#${app.token}`);
+    const text = 'The shell runs in an environment with restricted network access, and its DNS lookup for codeforces.com failed.';
+    const clause = text.slice(0, text.indexOf(','));
+    const index = text.indexOf('environment') + 2;
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    const semicolon = 'Stored rating unavailable; current rating 800';
+    await prompt.fill(semicolon);
+    await caret(prompt, 9);
+    for (const expected of ['rating', 'Stored rating unavailable', semicolon]) {
+      await page.keyboard.press('Control+Period');
+      expect(await selected(prompt)).toBe(expected);
+    }
+    await prompt.fill(text);
+    await caret(prompt, index);
+    for (const expected of ['environment', 'an environment with ', clause, text]) {
+      await page.keyboard.press('Control+Period');
+      expect(await selected(prompt)).toBe(expected);
+    }
+    await prompt.press('End');
+    await prompt.press('Enter');
+    const paragraph = page.locator('article.user').getByText(text, { exact: true });
+    await expect(paragraph).toBeVisible();
+    const point = await textPoint(paragraph, index);
+    const selection = () => page.evaluate(() => document.getSelection()?.toString());
+    await page.mouse.click(point.x, point.y);
+    await expect.poll(selection).toBe('');
+    await page.mouse.down({clickCount: 2});
+    await page.mouse.up({clickCount: 2});
+    await expect.poll(selection).toBe('environment');
+    // A separate native single click, even after a long pause, selects the
+    // same word rather than expanding by another level.
+    await page.waitForTimeout(650);
+    await page.mouse.click(point.x, point.y, {clickCount: 1});
+    await expect.poll(selection).toBe('environment');
+    await page.mouse.down({clickCount: 2});
+    await page.mouse.up({clickCount: 2});
+    await expect.poll(selection).toBe('an environment with ');
+    let sawClause = false;
+    for (let i = 0; i < 5; i++) {
+      await page.keyboard.press('Control+Period');
+      const value = await selection();
+      if (value === clause) sawClause = true;
+      if (value === text) break;
+    }
+    expect(sawClause).toBe(true);
+    await expect.poll(selection).toBe(text);
+    await page.waitForTimeout(650);
+    const otherPoint = await textPoint(paragraph, index + 3);
+    await page.mouse.click(otherPoint.x, otherPoint.y, {clickCount: 1});
+    await expect.poll(selection).toBe('environment');
+    await page.keyboard.press('Control+Shift+Period');
+    await expect.poll(selection).toBe('');
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });

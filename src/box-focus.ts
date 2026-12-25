@@ -67,6 +67,8 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       spacer.className = 'canvas-box-space';
       spacer.setAttribute('aria-hidden', 'true');
       const bounds = box.getBoundingClientRect();
+      const scrollStage = box.querySelector<HTMLElement>(':scope > [data-scroll-stage], :scope > [data-streamdown="code-block-body"]');
+      const priorScroll = scrollStage && { top: scrollStage.scrollTop, left: scrollStage.scrollLeft };
       Object.assign(spacer.style, {
         height: `${bounds.height}px`, margin: layout.margin,
         ...(layout.display === 'inline-block' ? { display: 'inline-block', width: `${bounds.width}px`, verticalAlign: layout.verticalAlign } : { display: 'block' }),
@@ -103,6 +105,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         if (ariaLabel === null) box.removeAttribute('aria-label'); else box.setAttribute('aria-label', ariaLabel);
         close.remove();
         spacer.remove();
+        if (scrollStage && priorScroll) scrollStage.scrollTo(priorScroll.left, priorScroll.top);
         if (restoreClosed && box instanceof HTMLDetailsElement) box.open = false;
         trigger.setAttribute('aria-expanded', 'false');
         if (active?.box === box) active = undefined;
@@ -134,6 +137,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         if (box.hasAttribute('data-visual-focus')) box.dispatchEvent(new Event('canvas:fit-visual'));
         close.focus({ preventScroll: true });
         box.scrollTop = 0; box.scrollLeft = 0;
+        scrollStage?.scrollTo(0, 0);
       } catch { finish(); }
     }
 

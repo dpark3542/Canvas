@@ -123,3 +123,39 @@ test('fullscreen always fits and centers complete wide and tall drawings, includ
     }
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
+
+test('Mermaid renders HTML labels and multiple native diagram types', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, dev: true, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const sources = [
+      'flowchart LR\nA["Read & write<br>State&nbsp;changes"] --> B["<b>Output</b>"]',
+      'flowchart TD\nA["`**Bold** & text\nnewline`"] --> B[Done]',
+      'sequenceDiagram\nAlice->>Bob: Hello<br/>World',
+      'classDiagram\nclass Box {\n  +int value\n}',
+      'stateDiagram-v2\n[*] --> Working\nWorking --> [*]',
+      'gantt\ntitle Plan\ndateFormat YYYY-MM-DD\nsection Build\nWork :2026-12-24, 1d',
+      'pie title Results\n"Pass": 3\n"Fail": 1',
+      'erDiagram\nCUSTOMER ||--o{ ORDER : places',
+      'journey\ntitle Journey\nsection Work\nBuild: 5: Me',
+      'mindmap\n  root((Topic))\n    Child',
+      'gitGraph\n commit\n branch feature\n checkout feature\n commit',
+    ];
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Diagrams.\n\n' + sources.map(source => ['```mermaid', source, '```'].join('\n')).join('\n\n'));
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const frames = page.getByRole('article', { name: 'Codex message' }).last().locator('[data-streamdown="mermaid-block"]');
+    await expect(frames).toHaveCount(sources.length);
+    for (let i = 0; i < sources.length; i++) {
+      const svg = frames.nth(i).getByRole('img', { name: 'Mermaid chart' }).locator('svg');
+      await expect(svg, sources[i]).toBeVisible({timeout: 10000});
+      expect(await svg.evaluate((node: SVGSVGElement) => node.viewBox.baseVal.width)).toBeGreaterThan(0);
+    }
+    const label = frames.first().locator('svg foreignObject').filter({ hasText: 'Read & write' });
+    await expect(label).toContainText(/State\s+changes/);
+    await expect(label.locator('br')).toHaveCount(1);
+    await page.reload();
+    const restored = page.getByRole('article', { name: 'Codex message' }).last().locator('[data-streamdown="mermaid-block"]');
+    await expect(restored.locator('.mermaid-drawing > svg[viewBox]')).toHaveCount(sources.length);
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});

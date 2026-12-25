@@ -368,9 +368,9 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown .mermaid-controls button { display: grid; place-items: center; width: 25px; height: 25px; padding: 0; color: var(--text); }
 .markdown .mermaid-controls button:disabled { opacity: .45; }
 .mermaid-loading { min-height: 100px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
-.markdown [data-streamdown="table-wrapper"] > div { overflow: auto; }
+.markdown .table-stage { overflow: auto; max-height: 300px; }
 .markdown [data-streamdown="table-wrapper"]:has(> .block-copy):not([data-box-expanded]) { padding-top: 39px; }
-.markdown [data-streamdown="table-wrapper"]:is([data-bookmark-id], [data-focus-box]):not([data-box-expanded]) > div { border-top: 1px solid var(--border); }
+.markdown [data-streamdown="table-wrapper"]:is([data-bookmark-id], [data-focus-box]):not([data-box-expanded]) > .table-stage { border-top: 1px solid var(--border); }
 .markdown table { width: 100%; border-collapse: collapse; text-align: left; font-size: 16px; }
 .markdown :is(th, td) { border-bottom: 1px solid var(--border); padding: 8px 12px; }
 .markdown [data-streamdown="table-wrapper"] tbody > tr:nth-child(even) { background-color: color-mix(in srgb, var(--code) 94%, var(--link)); }

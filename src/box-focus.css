@@ -48,15 +48,35 @@
 [data-focus-box][data-box-expanded] > .motion-expand > .motion-expand-inner > .tool-body { margin-inline-start: 0; }
 .tool-block[data-box-expanded][popover] pre { max-height: none; overflow: visible; }
 .tool-block[data-box-expanded] > .motion-expand { animation: none; }
-/* Fullscreen is a frame, not a scaled version of the inline box. Every
-   visual gets the remaining content area, independent of its inline height. */
-[data-focus-box][data-box-expanded][data-visual-focus][popover] {
-  display: flex; flex-direction: column; overflow: auto;
+/* Fullscreen is a frame, not a scaled version of the inline box. Staged
+   content owns all remaining space below its controls, independent of
+   the inline height. Drawing stages fit; textual stages scroll. */
+[data-focus-box][data-box-expanded][popover]:is([data-visual-focus], [data-streamdown="table-wrapper"], [data-streamdown="code-block"]) {
+  display: flex; flex-direction: column; overflow: auto; min-height: 0;
 }
-[data-focus-box][data-box-expanded][data-visual-focus] > .canvas-box-close {
+[data-focus-box][data-box-expanded]:is([data-visual-focus], [data-streamdown="table-wrapper"], [data-streamdown="code-block"]) > .canvas-box-close {
   position: absolute; inset: 14px 14px auto auto; float: none; margin: 0;
 }
-[data-focus-box][data-box-expanded][data-visual-focus]:not([data-streamdown="mermaid-block"]) { padding-top: 48px; }
+[data-focus-box][data-box-expanded]:is([data-visual-focus], [data-streamdown="table-wrapper"]):not([data-streamdown="mermaid-block"]) { padding-top: 48px; }
+/* A table or code block gets one full-height scroll stage, never the
+   thumbnail limit. The panel controls stay stationary outside the stage. */
+[data-focus-box][data-box-expanded][popover]:is([data-streamdown="table-wrapper"], [data-streamdown="code-block"]) {
+  overflow: hidden;
+  --canvas-code-max-height: none;
+}
+[data-focus-box][data-box-expanded] > :is([data-scroll-stage], [data-streamdown="code-block-body"]) {
+  flex: 1 1 0; min-width: 0; min-height: 0; max-height: none; overflow: auto;
+}
+[data-focus-box][data-box-expanded] > [data-streamdown="code-block-header"] { flex: none; }
+[data-focus-box][data-box-expanded][data-streamdown="table-wrapper"] > .table-stage {
+  display: flex; flex-direction: column; overflow-wrap: break-word;
+}
+/* Auto margins center a naturally sized table only when there is free
+   space on that axis. Overflow starts at the leading edge and remains
+   scrollable in both directions. Never scale, stretch, or clip the cells. */
+[data-focus-box][data-box-expanded] > .table-stage > table {
+  flex: none; width: max-content; max-width: 100%; margin: auto;
+}
 [data-visual-focus][data-box-expanded] > :is(img, video) {
   flex: 1 1 0; display: block; width: 100%; height: 100%; min-height: 0;
   max-width: 100%; max-height: none !important; object-fit: contain; object-position: center; margin: 0;

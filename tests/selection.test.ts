@@ -143,3 +143,26 @@ test('arbitrary caret positions form a finite, strictly nested chain on grapheme
     }
   }
 });
+
+test('clauses precede the sentence and cannot be skipped by a crossing visual line', () => {
+  const text = 'The shell runs in an environment with restricted network access, and its DNS lookup for codeforces.com failed.';
+  const first = 'The shell runs in an environment with restricted network access';
+  const cursor = text.indexOf('environment') + 2;
+  const expected = ['environment', 'an environment with ', first, text];
+  assert.deepEqual(expansions(text, cursor), expected);
+  const crossing = { start: text.indexOf('in an'), end: text.indexOf('DNS') + 3 };
+  assert.deepEqual(expansions(text, cursor, { line: crossing }), expected);
+  assert.deepEqual(expansions(text, text.indexOf('DNS') + 1).slice(-2), ['and its DNS lookup for codeforces.com failed.', text]);
+  const quoted = 'Read "alpha, beta" and f(x, y), then write the output.';
+  assert(expansions(quoted, quoted.indexOf('alpha') + 1).includes('Read "alpha, beta" and f(x, y)'));
+  assert(!expansions(quoted, quoted.indexOf('alpha') + 1).includes('Read "alpha'));
+  const semicolon = 'Check the file; then open the folder.';
+  assert.deepEqual(expansions('Stored rating unavailable; current rating 800', 9), ['rating', 'Stored rating unavailable', 'Stored rating unavailable; current rating 800']);
+  assert(expansions(semicolon, semicolon.indexOf('file') + 1).includes('Check the file'));
+  for (const separator of [': ', '—', ' – ', '，', '；', '：', '、']) {
+    const fragment = 'Stored rating unavailable', full = fragment + separator + 'current rating 800';
+    assert(expansions(full, 9).includes(fragment), separator);
+  }
+  const code = 'int alpha, beta;';
+  assert(!expansions(code, code.indexOf('alpha') + 1, { prose: false }).includes('int alpha'));
+});

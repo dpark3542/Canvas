@@ -1,6 +1,6 @@
 export type TextRange = { start: number; end: number };
 type DirectedRange = TextRange & { backward: boolean };
-export type SemanticContext = { paragraphs?: TextRange[]; blocks?: TextRange[]; structures?: TextRange[]; line?: TextRange };
+export type SemanticContext = { paragraphs?: TextRange[]; blocks?: TextRange[]; structures?: TextRange[]; line?: TextRange; prose?: boolean };
 const contains = (outer: TextRange, inner: TextRange) => outer.start <= inner.start && outer.end >= inner.end;
 const equal = (a: TextRange, b: TextRange) => a.start === b.start && a.end === b.end;
 function trimRange(text: string, range: TextRange): TextRange {
@@ -187,6 +187,35 @@ function expressionRanges(text: string, base: number): TextRange[] {
   return result;
 }
 
+// Punctuation-delimited clauses are a lexical level within a sentence. Do
+// not split balanced expressions or quoted text, and never split a number,
+// URL, number or identifier at ordinary punctuation without a separator.
+function clauseRanges(text: string, sentence: TextRange, current: TextRange): TextRange[] {
+  const source = text.slice(sentence.start, sentence.end);
+  const pairs: Record<string, string> = { '(': ')', '[': ']', '{': '}', '⟨': '⟩', '“': '”', '‘': '’' };
+  const stack: string[] = [];
+  const ranges: TextRange[] = [];
+  let start = sentence.start;
+  const add = (end: number) => {
+    const range = semanticRange(text, { start, end }, current);
+    if (range.end > range.start) ranges.push(range);
+  };
+  for (const match of source.matchAll(/"(?:[^"\\]|\\.)*"|(?<![\p{L}\p{N}])'(?:[^'\\]|\\.)*'|`[^`]*`|[()[\]{}⟨⟩“”‘’,;:—–，；：、]/gu)) {
+    const token = match[0], at = sentence.start + match.index;
+    if (pairs[token]) stack.push(pairs[token]);
+    else if (stack.at(-1) === token && !(token === '’' && /[\p{L}\p{N}]/u.test(text[at - 1] ?? '') && /[\p{L}\p{N}]/u.test(text[at + 1] ?? ''))) stack.pop();
+    else if (!stack.length && (/^[,;:]$/u.test(token) && /\s/u.test(text[at + 1] ?? '') || /^[—，；：、]$/u.test(token) || token === '–' && /\s/u.test(text[at - 1] ?? '') && /\s/u.test(text[at + 1] ?? '')) &&
+        /[\p{L}\p{N}]/u.test(text.slice(start, at)) &&
+        /[\p{L}\p{N}]/u.test(text.slice(at + 1, sentence.end))) {
+      add(at);
+      start = at + token.length;
+    }
+  }
+  if (!ranges.length) return [];
+  add(sentence.end);
+  return ranges;
+}
+
 // Offsets are UTF-16, matching DOM Range and textarea APIs. Intl handles words and
 // sentences across scripts, surrogate pairs and combining marks without a regex tokenizer.
 export function expandOffsets(text: string, current: TextRange, context: SemanticContext = {}): TextRange | undefined {
@@ -196,12 +225,24 @@ export function expandOffsets(text: string, current: TextRange, context: Semanti
   const paragraph = [...rawParagraphs].filter(r => contains(r, current)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0] ?? { start: 0, end: text.length };
   const source = text.slice(paragraph.start, paragraph.end);
   const tokens = lexicalTokens(source, paragraph.start);
-  const line = context.line ?? logicalLine(text, current, paragraph);
+  let line = context.line ?? logicalLine(text, current, paragraph);
   const firstWord = wordAtCaret(tokens, current);
   if (firstWord && (!line || contains(line, firstWord))) return { start: firstWord.start, end: firstWord.end };
   const candidates = lexicalRanges(text, tokens, current);
+  let clause: TextRange | undefined;
   for (const part of new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(source)) {
-    candidates.push(semanticRange(text, { start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length }, current));
+    const sentence = semanticRange(text, { start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length }, current);
+    candidates.push(sentence);
+    if (context.prose === false || !contains(sentence, current)) continue;
+    clause = clauseRanges(text, sentence, current).find(range => contains(range, current));
+    if (clause) {
+      candidates.push(clause);
+      // Wrapping a sentence can produce a visual line that crosses a clause
+      // boundary. Such a range would make the clause unreachable forever.
+      // Keep the line only when it nests inside the clause or encloses the
+      // whole sentence. Geometry must not override semantic containment.
+      if (line && !contains(clause, line) && !contains(line, sentence)) line = undefined;
+    }
   }
   candidates.push(...expressionRanges(source, paragraph.start), ...context.structures ?? [], ...paragraphs,
     ...rawParagraphs.filter(range => contains(range, current)).map(range => semanticRange(text, range, current)),
@@ -214,6 +255,7 @@ export function expandOffsets(text: string, current: TextRange, context: Semanti
   const nextLine = line && contains(line, current) && !sameLineText(current) ? line : undefined;
   if (nextLine) candidates.push(nextLine);
   return candidates.filter(r => contains(r, current) && !equal(r, current) &&
+    (!clause || equal(clause, current) || contains(clause, r)) &&
     (!nextLine || contains(nextLine, r)) && (!sameLineText(r) || (nextLine && equal(r, nextLine))))
     .sort((a, b) => (a.end - a.start) - (b.end - b.start))[0];
 }
@@ -448,7 +490,7 @@ function capture(document: Document): SelectionContext | undefined {
     backward: offsetAt(content.spans, selection.anchorNode!, selection.anchorOffset) > offsetAt(content.spans, selection.focusNode!, selection.focusOffset),
   };
   return {
-    root, text: content.text, range, semantic: content, spans: content.spans, visualLine: range => renderedLine(content, range),
+    root, text: content.text, range, semantic: { ...content, prose: !element.closest('pre,' + codeBlockSelector) }, spans: content.spans, visualLine: range => renderedLine(content, range),
     apply: target => {
       const [startNode, start] = pointAt(content.spans, target.start, false);
       const [endNode, end] = pointAt(content.spans, target.end, true);
@@ -509,8 +551,8 @@ export class SelectionExpansion {
   }
 
   listenForClicks(document: Document = window.document) {
-    let gesture: { id: number; x: number; y: number; previous?: SelectionPosition } | undefined;
-    let lastClick: { root: HTMLElement; x: number; y: number } | undefined;
+    let gesture: { id: number; x: number; y: number; previous?: SelectionPosition; resetAt?: number } | undefined;
+    let lastClick: { root: HTMLElement; text: string; at: number; x: number; y: number } | undefined;
     // A collapsed DOM selection in read-only prose needs a visible caret.
     let caretRoot: HTMLElement | undefined;
     const marker = document.createElement('span');
@@ -564,20 +606,42 @@ export class SelectionExpansion {
     const cancel = () => { gesture = undefined; };
     const repeat = (press: NonNullable<typeof gesture>, event: MouseEvent, context: SelectionContext, caret?: number) => {
       const previous = press.previous;
-      if (!sameScope(previous, context) || !previous || lastClick?.root !== context.root || distance(event, lastClick) > 4) return;
+      if (event.detail < 2 || !sameScope(previous, context) || !previous || lastClick?.root !== context.root || distance(event, lastClick) > 4) return;
       const clicked = caret === undefined ? context.range : { start: caret, end: caret };
       if ((lastClick.x === event.clientX && lastClick.y === event.clientY) ||
           contains(previous.range, clicked) || (caret === undefined && event.detail > 1)) return previous;
+    };
+    const firstAt = (context: SelectionContext, at: number) => {
+      const point = { start: at, end: at };
+      return expandOffsets(context.text, point, { ...context.semantic, line: context.visualLine?.(point) });
+    };
+    const sameWord = (context: SelectionContext, at: number) => {
+      if (lastClick?.root !== context.root || lastClick.text !== context.text) return;
+      const first = firstAt(context, at);
+      if (first && first.start <= lastClick.at && lastClick.at <= first.end) return first;
     };
     const mouseDown = (event: MouseEvent) => {
       // Native multi-click selection happens on press. Suppress it only for
       // a click in Canvas's expansion sequence, before any paragraph flashes.
       const press = gesture;
       const element = event.target instanceof Element ? event.target : undefined;
-      if (!press?.previous || event.defaultPrevented || !plain(event) || event.detail < 2 ||
+      if (!press?.previous || event.defaultPrevented || !plain(event) ||
           distance(event, press) > 4 || !element || excludedClick(element)) return;
       const context = capture(document);
-      if (context?.root.contains(element) && repeat(press, event, context, caretAt(document, event, context))) event.preventDefault();
+      if (!context?.root.contains(element)) return;
+      const at = caretAt(document, event, context);
+      if (repeat(press, event, context, at)) {
+        event.preventDefault();
+      } else if (event.detail === 1 && press.previous.range.start !== press.previous.range.end) {
+        // Clicking inside highlighted text can initiate a native text drag.
+        // The browser then clears selection after click, overwriting our word
+        // range. Claim this same-word press before that native interaction.
+        const clicked = at ?? (lastClick && distance(event, lastClick) <= 4 ? lastClick.at : undefined);
+        if (clicked !== undefined && sameWord(context, clicked)) {
+          press.resetAt = clicked;
+          event.preventDefault();
+        }
+      }
     };
     const click = (event: MouseEvent) => {
       const press = gesture;
@@ -590,19 +654,22 @@ export class SelectionExpansion {
       const message = context.root.matches('.message.user, .message.assistant');
       const caret = caretAt(document, event, context);
       const previous = repeat(press, event, context, caret);
+      const at = press.resetAt ?? (message && caret !== undefined ? caret
+        : context.range.start === context.range.end ? context.range.start : caret ?? Math.floor((context.range.start + context.range.end) / 2));
       if (previous) {
+        // Only the native multi-click sequence can advance another level.
         context.range = previous.range;
         this.step('expand', context, document, true);
       } else {
-        // Like a normal click, start at the caret. A repeat click (or the
-        // keyboard shortcut) is what takes the first expansion step.
-        const at = message && caret !== undefined ? caret
-          : context.range.start === context.range.end ? context.range.start : caret ?? Math.floor((context.range.start + context.range.end) / 2);
-        context.apply({ start: at, end: at, backward: false });
-        this.history = [];
+        const point = { start: at, end: at, backward: false };
+        const word = event.detail === 1 && press.previous ? sameWord(context, at) : undefined;
+        // A normal single click starts at the caret. An isolated re-click of
+        // the same word starts over at that word, not at a wider level.
+        this.history = word ? [point] : [];
+        context.apply(word ? { ...word, backward: false } : point);
         this.remember(document);
       }
-      lastClick = { root: context.root, x: event.clientX, y: event.clientY };
+      lastClick = { root: context.root, text: context.text, at: previous && lastClick ? lastClick.at : at, x: event.clientX, y: event.clientY };
       trackCaret(message ? context.root : undefined);
     };
     document.addEventListener('pointerdown', down, true);

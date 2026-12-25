@@ -19,9 +19,14 @@ const fitted = { x: 0, y: 0, zoom: 1 };
 let renderSequence = 0;
 
 function fitSvg(svg: string, code: string): Diagram {
-  const parsed = new DOMParser().parseFromString(svg, 'image/svg+xml');
-  const element = parsed.documentElement;
-  if (element.localName !== 'svg') throw new Error('Invalid Mermaid SVG');
+  // Mermaid produces inline SVG for an HTML document, including foreignObject
+  // HTML labels and HTML named character references. An XML parser rejects
+  // those valid outputs (e.g. &nbsp;). Parse as an inert HTML fragment, exactly
+  // as the browser will when inserting the sanitized Mermaid output.
+  const template = document.createElement('template');
+  template.innerHTML = svg;
+  const element = template.content.firstElementChild;
+  if (!element || element.localName !== 'svg' || element.namespaceURI !== 'http://www.w3.org/2000/svg') throw new Error('Invalid Mermaid SVG');
   let bounds = element.getAttribute('viewBox')?.trim().split(/[ ,]+/).map(Number);
   if (!bounds || bounds.length !== 4 || !bounds.every(Number.isFinite) || bounds[2] <= 0 || bounds[3] <= 0) {
     const dimension = (name: string) => /^(?:\d+(?:\.\d+)?|\.\d+)(?:px)?$/.test(element.getAttribute(name) ?? '') ? Number.parseFloat(element.getAttribute(name)!) : NaN;
@@ -34,7 +39,7 @@ function fitSvg(svg: string, code: string): Diagram {
   // it in the allocated stage; zoom is relative to that fitted view, never a
   // second scale inferred from a small inline viewport.
   element.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-  return { code, svg: new XMLSerializer().serializeToString(element), width: bounds[2], height: bounds[3] };
+  return { code, svg: element.outerHTML, width: bounds[2], height: bounds[3] };
 }
 
 export function MermaidDiagram({ code, isIncomplete }: CustomRendererProps) {

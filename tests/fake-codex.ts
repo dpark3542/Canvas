@@ -21,6 +21,12 @@ function inputText(input: unknown[]) {
   }).join('\n');
 }
 
+// Native tool fixtures also retain the exact command for raw-view checks.
+export const pythonHeredocSource = "import json,urllib.request,sqlite3,datetime\nbase='https://codeforces.com/api/'\ndef get(q):\n    with urllib.request.urlopen(base+q) as response: return json.load(response)";
+const pythonHeredocPayload = "python3 - <<'PY'\n" + pythonHeredocSource + "\nPY\n\n";
+export const pythonHeredocCommand = "/bin/zsh -lc '" + pythonHeredocPayload.replaceAll("'", "'\"'\"'") + "'";
+export const partialPythonHeredocCommand = "python3 - <<'PY' import json,urllib.request,sqlite3,datetime base='https://codeforces.com/api/' def get(q): with urllib.re";
+
 /** In-process app-server double. It emits the same JSON-RPC notification names Canvas consumes. */
 export class FakeCodex implements CodexRpc {
   private readonly notifications = new Set<CodexNotificationListener>();
@@ -510,6 +516,12 @@ export class FakeCodex implements CodexRpc {
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: "python3 - <<PY\ndef f(x):\n    return x + 1\n\nprint(f(4))\nPY", commandActions: [], aggregatedOutput: '5', exitCode: 0 });
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: 'python demo.py', commandActions: [], aggregatedOutput: 'Fixture Python file output', exitCode: 0 });
       this.answer(thread, turn, 'The Python commands finished.\n\n```python\nprint(5)\n```');
+      return;
+    }
+    if (prompt === 'python-heredoc-tool-overlay') {
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: pythonHeredocCommand, commandActions: [], aggregatedOutput: 'Fixture Python response', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: partialPythonHeredocCommand, commandActions: [], aggregatedOutput: 'Fixture recorded output', exitCode: 0 });
+      this.answer(thread, turn, 'Fixture Python heredocs complete.');
       return;
     }
     if (prompt === 'python-inline-tool-overlay') {
