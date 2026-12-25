@@ -11,7 +11,7 @@ export type ThreadGoal = {
 };
 export type GoalAction =
   | { action: 'set'; objective: string }
-  | { action: 'pause' | 'resume' | 'clear' };
+  | { action: 'pause' | 'resume' | 'retry' | 'clear' };
 
 export const goalObjectiveLimit = 4_000;
 
@@ -20,7 +20,7 @@ export function goalSlashCommand(input: string): GoalAction | { action: 'show' }
   if (!match) return;
   const objective = (match[1] ?? '').trim();
   if (!objective) return { action: 'show' };
-  if (objective === 'pause' || objective === 'resume' || objective === 'clear') return { action: objective };
+  if (objective === 'pause' || objective === 'resume' || objective === 'retry' || objective === 'clear') return { action: objective };
   return { action: 'set', objective };
 }
 

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { isThinkingLevel, type CanvasCommand, type NewChatSettings } from '../shared.ts';
 import { UNSORTED } from '../folders.ts';
 import { goalObjectiveLimit } from '../goals.ts';
-import { Agent, Conflict } from './agent.ts';
+import { Agent, Conflict, PromptAdmissionUncertain } from './agent.ts';
 import { boundedCodexRequest, CodexAppServer, type CodexRpc } from './codex.ts';
 import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts, workingDirectory } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
@@ -93,7 +93,7 @@ export function controlCommand(value: unknown): CanvasCommand {
   switch (c.type) {
     case 'prompt': return promptInput(c);
     case 'goal': {
-      if (c.action === 'pause' || c.action === 'resume' || c.action === 'clear') return { type: 'goal', action: c.action };
+      if (c.action === 'pause' || c.action === 'resume' || c.action === 'retry' || c.action === 'clear') return { type: 'goal', action: c.action };
       if (c.action !== 'set') throw new Error('Unsupported goal action.');
       const objective = text(c.objective, 'goal objective').trim();
       if (objective.length > goalObjectiveLimit) throw new Error(`Goal objective must be at most ${goalObjectiveLimit} characters.`);
@@ -622,7 +622,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
     } catch (error) {
       if (res.headersSent) { res.destroy(); return; }
       const status = error instanceof Conflict ? 409 : (error as NodeJS.ErrnoException).code === 'ENOENT' ? 404 : 400;
-      json(res, status, { error: error instanceof Error ? error.message : String(error) });
+      json(res, status, { error: error instanceof Error ? error.message : String(error), ...(error instanceof PromptAdmissionUncertain ? { admissionUncertain: true } : {}) });
     } finally { if (admittedWrite) --writes; }
   }
   await new Promise<void>((done, fail) => {

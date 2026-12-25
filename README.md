@@ -58,7 +58,7 @@ Type `/` in the composer to find installed Codex skills and plugins. A complete,
 
 ## Goals
 
-Type `/goal <objective>` in the composer to set a native Codex goal, or type `/goal` to open goal controls. The goal card above the composer shows Codex's current status; its menu can edit, pause, resume, or clear the goal. `/goal pause`, `/goal resume`, and `/goal clear` work from the composer too.
+Type `/goal <objective>` in the composer to set a native Codex goal, or type `/goal` to open goal controls. The goal card above the composer shows Codex's current status; its controls can edit, pause, resume, retry a completed goal, or clear the goal. `/goal pause`, `/goal resume`, `/goal retry`, and `/goal clear` work from the composer too.
 
 Goals belong to the Codex thread, not to Canvas UI storage. Codex owns continuation, sandboxing, and approvals. If your Codex build has Goals disabled, run `codex features enable goals` and restart Canvas.
 

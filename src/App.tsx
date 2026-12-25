@@ -13,7 +13,7 @@ import { RightPane } from './RightPane.tsx';
 import { hasUnsentNoteDraft, removeNote } from './Notes.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
 import { Composer } from './Composer.tsx';
-import { getDraft, loadDraft, saveDraft, type Draft } from './drafts.ts';
+import { emptyDraft, getDraft, loadPendingDraft, mergeDrafts, saveDraft, savePendingDraft, type Draft } from './drafts.ts';
 import { hasUnsavedPromptDraft, takeUpdateResume, Updater } from './Updater.tsx';
 import { GoalCard, GoalDialog } from './Goal.tsx';
 import { BackgroundWakeCard } from './ComposerStatus.tsx';
@@ -33,13 +33,16 @@ import type { SearchDetail, SearchResult } from '../search.ts';
 import { loadVSCodeSSHHost, vscodeSSHHostKey } from './workspaceFileLink.ts';
 
 let pendingWrites = 0;
+class ApiError extends Error {
+  constructor(message: string, readonly admissionUncertain = false) { super(message); }
+}
 export async function api<T>(path: string, input?: unknown, signal?: AbortSignal): Promise<T> {
   const writes = input !== undefined && path !== '/api/history';
   if (writes) pendingWrites++;
   try {
     const response = await fetch(path, input === undefined ? { signal } : { signal, method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Canvas-Request': '1' }, body: JSON.stringify(input) });
     const value = await response.json();
-    if (!response.ok) throw new Error(value.error || `HTTP ${response.status}`);
+    if (!response.ok) throw new ApiError(value?.error || `HTTP ${response.status}`, response.status >= 500 || !value?.error || value.admissionUncertain === true);
     return value;
   } finally { if (writes) pendingWrites--; }
 }
@@ -83,6 +86,7 @@ export function App() {
   const browserPreviews = useRef(new Map<string, WarmSessionPreview>());
   const openingSession = useRef<object & { path: string }>(undefined);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
+  const [unconfirmedDrafts, setUnconfirmedDrafts] = useState<Record<string, Draft | null>>({});
   const [followSent, setFollowSent] = useState<{ sessionId: string; turn: number }>();
   const [notice, setNotice] = useState('');
   const [connected, setConnected] = useState(false);
@@ -139,7 +143,22 @@ export function App() {
   const draft = useMemo(() => getDraft(drafts, draftKey), [drafts, draftKey]);
   const updateDraft = (change: (value: Draft) => Draft) => setDrafts(old => ({ ...old, [draftKey]: change(getDraft(old, draftKey)) }));
   const report = (error: unknown) => setNotice(error instanceof Error ? error.message : String(error));
-  useEffect(() => saveDraft(draftKey, draft), [draftKey, draft]);
+  // Persist edited drafts even when the server has switched the visible
+  // conversation before a pending submit has resolved.
+  const savedDrafts = useRef<Record<string, Draft>>({});
+  useEffect(() => {
+    for (const [key, value] of Object.entries(drafts)) {
+      if (savedDrafts.current[key] !== value) saveDraft(key, value);
+    }
+    savedDrafts.current = drafts;
+  }, [drafts]);
+  const unconfirmedDraft = !sending.current && (Object.hasOwn(unconfirmedDrafts, draftKey) ? unconfirmedDrafts[draftKey] : loadPendingDraft(draftKey));
+  function resolveUnconfirmedDraft(restore: boolean) {
+    if (!unconfirmedDraft || sending.current) return;
+    if (restore) updateDraft(current => mergeDrafts(unconfirmedDraft, current));
+    savePendingDraft(draftKey);
+    setUnconfirmedDrafts(previous => ({ ...previous, [draftKey]: null }));
+  }
   useEffect(() => {
     const media = matchMedia(mobileLayout);
     const update = () => { setNarrow(media.matches); if (!media.matches) setMobileSidebarOpen(false); };
@@ -594,14 +613,14 @@ export function App() {
     setNewChatSettings({});
     return result;
   }
-  async function changeGoal(change: GoalAction) {
-    const state = view.state ?? (change.action === 'set' && boot
+  async function changeGoal(change: GoalAction, override?: SessionState) {
+    const state = override ?? view.state ?? (change.action === 'set' && boot
       ? (await createChat()).state : null);
     if (!state) throw new Error('No goal in this conversation.');
     try {
       await api('/api/command', { sessionId: state.sessionId, command: { type:'goal', ...change } });
     } catch (error) {
-      if (error instanceof Error && /goals feature is disabled/i.test(error.message)) throw new Error('Goals are disabled in Codex. Run codex features enable goals, then restart Canvas.');
+      if (error instanceof Error && /goals feature is disabled/i.test(error.message)) throw new ApiError('Goals are disabled in Codex. Run codex features enable goals, then restart Canvas.', error instanceof ApiError ? error.admissionUncertain : true);
       throw error;
     }
   }
@@ -614,37 +633,60 @@ export function App() {
     }
   }
   function send() {
-    if ((!draft.text.trim() && !draft.annotations.length && !draft.images.length) || pending || restoringRef.current || sending.current || !connected || !boot) return;
+    if ((!draft.text.trim() && !draft.annotations.length && !draft.images.length) || pending || restoringRef.current || sending.current || unconfirmedDraft || !connected || !boot) return;
     if (draft.images.length && composerModel?.input && !composerModel.input.includes('image')) return;
     const submitted = draft, originalKey = draftKey;
     const goalCommand = !submitted.images.length && !submitted.annotations.length ? goalSlashCommand(submitted.text) : undefined;
-    if (goalCommand) {
-      const consume = () => {
-        setDrafts(old => {
-          const current = getDraft(old, originalKey);
-          return current.text === submitted.text ? { ...old, [originalKey]: { ...current, text:'' } } : old;
-        });
-        try { if (loadDraft(originalKey).text === submitted.text) localStorage.removeItem(`canvas.draft.${originalKey}`); } catch { /* optional draft cache */ }
-      };
-      if (goalCommand.action === 'show') { consume(); showGoal(); }
-      else perform(async () => { await changeGoal(goalCommand); consume(); });
+    if (goalCommand?.action === 'show') {
+      setDrafts(old => ({ ...old, [originalKey]: emptyDraft() }));
+      showGoal();
       return;
     }
-    requestNotificationPermission();
+    if (!goalCommand) requestNotificationPermission();
+    // The draft is no longer editable as soon as this admission begins.
+    // Preserve its full contents in the attempt, independent of any new
+    // composer text, and never clear by comparing text after a remote reply.
     sending.current = true;
+    savePendingDraft(originalKey, submitted);
+    saveDraft(originalKey, emptyDraft());
+    setDrafts(old => ({ ...old, [originalKey]: emptyDraft() }));
     perform(async () => {
       let destination = originalKey;
+      let attempted = false;
       try {
-        const state = view.state ?? (await createChat()).state!;
+        if (!view.state && goalCommand && goalCommand.action !== 'set') throw new Error('No goal in this conversation.');
+        const state = view.state ?? (await createChat()).state;
+        if (!state) throw new Error('Could not open the conversation.');
         if (!view.state) {
           destination = state.sessionId;
-          setDrafts(old => { const next = { ...old, [destination]: Object.hasOwn(old, originalKey) ? old[originalKey] : submitted }; delete next[originalKey]; return next; });
-          try { localStorage.removeItem(`canvas.draft.${originalKey}`); } catch { /* optional draft cache */ }
+          savePendingDraft(destination, submitted);
+          savePendingDraft(originalKey);
+          // The new session can become visible before /api/new returns.
+          // Move only fresh edits from the original draft, preserving edits
+          // already entered in that new session.
+          const key = destination;
+          setDrafts(old => ({ ...old, [originalKey]: emptyDraft(),
+            [key]: mergeDrafts(getDraft(old, originalKey), getDraft(old, key)) }));
         }
-        await api('/api/command', { sessionId: state.sessionId, command: { type: 'prompt', streamingBehavior: 'steer', message: submitted.text, images: submitted.images.map(({ type, data, mimeType }) => ({ type, data, mimeType })), capabilities: submitted.capabilities, annotations: submitted.annotations.map(({ quote, comment, source, sourceKey, start, end, prefix, suffix, projection }) => ({ quote, comment, source, anchor: { sourceKey, start, end, prefix, suffix, ...(projection ? { projection } : {}) } })) } });
-        setFollowSent(previous => ({ sessionId: state.sessionId, turn: (previous?.turn ?? 0) + 1 }));
-        const imageIds = new Set(submitted.images.map(image => image.id)), annotationIds = new Set(submitted.annotations.map(note => note.id));
-        setDrafts(old => { const current = Object.hasOwn(old, destination) ? old[destination] : submitted; return { ...old, [destination]: { text: current.text === submitted.text ? '' : current.text, capabilities: current.text === submitted.text ? undefined : current.capabilities, images: current.images.filter(image => !imageIds.has(image.id)), annotations: current.annotations.filter(note => !annotationIds.has(note.id)) } }; });
+        attempted = true;
+        if (goalCommand) await changeGoal(goalCommand, state);
+        else {
+          await api('/api/command', { sessionId: state.sessionId, command: { type: 'prompt', streamingBehavior: 'steer', message: submitted.text, images: submitted.images.map(({ type, data, mimeType }) => ({ type, data, mimeType })), capabilities: submitted.capabilities, annotations: submitted.annotations.map(({ quote, comment, source, sourceKey, start, end, prefix, suffix, projection }) => ({ quote, comment, source, anchor: { sourceKey, start, end, prefix, suffix, ...(projection ? { projection } : {}) } })) } });
+          setFollowSent(previous => ({ sessionId: state.sessionId, turn: (previous?.turn ?? 0) + 1 }));
+        }
+        savePendingDraft(destination);
+      } catch (error) {
+        const key = destination;
+        if (attempted && (!(error instanceof ApiError) || error.admissionUncertain)) {
+          // A lost acknowledgement is not a rejection. Keep the draft
+          // recoverable without putting a possibly-sent prompt back in the
+          // active composer (and inviting a duplicate on the next Enter).
+          setUnconfirmedDrafts(previous => ({ ...previous, [key]: submitted }));
+        } else {
+          setDrafts(old => ({ ...old, [key]: mergeDrafts(submitted, getDraft(old, key)) }));
+          savePendingDraft(key);
+        }
+        throw error;
       } finally { sending.current = false; }
     });
   }
@@ -779,6 +821,11 @@ export function App() {
         : <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} reviewAnnotations={sessionReview?.annotations} followSent={followSent?.sessionId === sessionId ? followSent?.turn : undefined} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} searchFocus={searchFocus?.path === active ? searchFocus?.key : undefined} onSearchFocusDone={finishSearchJump} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} onSaveAnnotation={(edit, comment) => transact(() => api('/api/rewrite', { sessionId, revision: view.history.revision, position: edit.position, annotation: { index: edit.index, comment } }))} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}</ToolRenderingScope>
       <div className="composer-area" hidden={!!sessionPreview}>
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
+        {unconfirmedDraft && <div className="notice" role="alert">
+          <span>Canvas could not confirm whether this message was sent. Check the conversation before restoring the draft.</span>
+          <button type="button" onClick={() => resolveUnconfirmedDraft(true)}>Restore draft</button>
+          <button type="button" onClick={() => resolveUnconfirmedDraft(false)}>Discard draft</button>
+        </div>}
         <Composer key={draftKey} reviewLevel={sessionReview?.thinkingLevel} reviewLevels={reviewLevels}
           onReviewLevel={sessionId ? level => perform(async () => {
             const next = await api<Metadata>('/api/review-thinking-level', { sessionId, level });
@@ -786,7 +833,7 @@ export function App() {
           }) : undefined} statusRows={(view.goal || pendingWake) && <>
           {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
           {pendingWake && <BackgroundWakeCard wake={pendingWake} activeGoal={view.goal?.status === 'active'} onCancel={itemId => { void api('/api/command', { sessionId: pendingWake.sessionId, command: { type: 'cancel_background', itemId } }).catch(report); }} />}
-        </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
+        </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} sendBlocked={!!unconfirmedDraft} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>
     </main>
     {metadata && !narrow && !rightPaneOpen && <div className="sidebar-rail sidebar-rail-right">
@@ -813,7 +860,7 @@ export function App() {
     !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.annotation-editor, .session-header-edit, .canvas-settings-dialog[open] .inline-preference-edit, .sidebar-row-context:popover-open .inline-preference-edit') ||
     view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' ||
     !!view.state?.pendingMessageCount || hasUnsentNoteDraft(undefined, metadata?.archivedSessions) ||
-    hasUnsavedPromptDraft(draftKey, draft, drafts)
+    !!unconfirmedDraft || Object.values(unconfirmedDrafts).some(Boolean) || hasUnsavedPromptDraft(draftKey, draft, drafts)
   } />
   </>;
 }

@@ -1,5 +1,5 @@
 import { compilerToolIcon, shellExecutableName, renderToolHeadline, type ToolRenderingRule } from '../tool-rendering.ts';
-import { selectToolRenderingRule, builtinShellHeadline, shellHeadlineArguments, shellFileRead, shellFileEdit, shellInspection, shellDisplayProducer, shellDisplaySteps, simpleShellArgs, type ShellDisplayStep } from './tool-renderers.ts';
+import { selectToolRenderingRule, builtinShellHeadline, shellHeadlineArguments, shellFileRead, shellFileEdit, shellInspection, shellDisplayProducer, shellDisplaySteps, simpleShellArgs, partialShellExecutable, isSqliteCommand, type ShellDisplayStep } from './tool-renderers.ts';
 import { shellCommandLabel } from './shell-command.ts';
 import { isPythonCommand } from './python-command.ts';
 import { formatDuration, wholeSeconds } from './duration.ts';
@@ -82,15 +82,21 @@ function singleToolPresentation(name: string, args: unknown, state: ToolState, r
 function executableToolIcon(command: string) {
   // Native shell tools are historically named bash even on Windows.
   const args = simpleShellArgs(shellCommandLabel(command).replace(/^&[ \t]+/, ''));
-  const first = shellExecutableName(args?.[0] ?? '');
+  const partial = partialShellExecutable(command);
+  const first = shellExecutableName(args?.[0] ?? partial ?? '');
   // The Git icon belongs to the executable, not to a list of recognized
   // subcommands. Unrecognized operations keep their complete shell headline.
   if (first === 'git') return 'git';
+  if (isSqliteCommand(command)) return 'sqlite';
+  if (partial && /^(?:rg|grep)$/.test(first)) return 'search';
+  if (partial && /^(?:ls|dir|get-childitem|gci)$/.test(first)) return 'folder';
+  if (partial && /^(?:cat|nl|head|tail|get-content)$/.test(first)) return 'file';
+  if (partial && /^(?:sleep|start-sleep)$/.test(first)) return 'sleep';
   if (first === 'node' || first === 'nodejs') return 'node';
   if (/^(?:java|javac|jshell|jar|javap|javadoc)$/.test(first)) return 'java';
   const runner = first === 'corepack' ? shellExecutableName(args?.[1] ?? '') : first;
   if (runner === 'npm' || runner === 'npx') return 'npm';
-  return compilerToolIcon(args);
+  return compilerToolIcon(args ?? (partial ? [partial] : undefined));
 }
 
 function baseToolPresentation(name: string, args: unknown, state: ToolState, clock?: { startedAtMs?: number; now: number }) {
@@ -152,6 +158,15 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, clo
   const basename = path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
   const hint = kind === 'edit' && changes.length > 1 ? `${changes.length} files` : kind === 'read' || kind === 'edit' || kind === 'write' ? basename || path : kind === 'command' ? shellCommandLabel(command) : target;
   const icon = kind === 'command' ? (isPythonCommand(producer) ? 'python' : executableToolIcon(producer) ?? 'terminal') : kind === 'search' ? 'search' : kind === 'list' ? 'folder' : kind === 'edit' || kind === 'write' ? 'edit' : kind === 'read' ? 'file' : 'tool';
+  // All known executable identities survive an incomplete argument. Do not
+  // guess a search term, filename, script contents or actual operation.
+  const partial = shell && kind === 'command' ? partialShellExecutable(producer) : undefined;
+  if (partial && icon !== 'terminal') {
+    if (icon === 'search') return { kind, label: state === 'error' ? 'Search failed' : state === 'incomplete' ? 'Search not completed' : working ? 'Searching' : 'Searched', hint: '', target, icon, working } as const;
+    const identities: Record<string, string> = { python:'Python', sqlite:'SQLite', git:'Git', node:'Node.js', npm:'npm', rust:'Rust', cpp:'C++', java:'Java' };
+    const identity = identities[icon] ?? partial;
+    return { kind, label, hint: identity, target, icon, working } as const;
+  }
   return { kind, label, hint, target, icon, working } as const;
 }
 /** Prefer the native item lifecycle over its optional execution-only duration. */

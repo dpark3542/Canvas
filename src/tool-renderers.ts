@@ -1,18 +1,16 @@
 import { BUILT_IN_TOOL_RENDERING_RULES, BUILT_IN_SHELL_HEADLINES, compilerToolIcon, shellExecutableName, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
-import { shellCommandLabel } from './shell-command.ts';
+import { shellCommandIdentityLabel, shellCommandLabel } from './shell-command.ts';
 import { inlinePython, isPythonCommand } from './python-command.ts';
 
 const limit = 32_000;
 const lineLimit = 800;
 
-// Read only the shape of a simple invocation. Never execute or interpolate it.
-export function simpleShellArgs(command: string) {
-  const body = shellCommandLabel(command).replace(/^&[ \t]+/, '');
+// One simple-argv scanner serves both complete argument parsing and partial
+// executable identity. The latter retains only *complete* words before an
+// unfinished quote; never promote a partial word to a known executable.
+function scanSimpleShellArgs(body: string): { args: string[]; partial: boolean } | undefined {
   if (body.length > limit) return;
   const args: string[] = [];
-  // Quoted newlines belong to one argument; unquoted newlines separate
-  // commands and must never be swallowed as token whitespace. Adjacent
-  // literal fragments also form one word (e.g. --format="%h %s").
   const part = /"([^"]*)"|'([^']*)'|([^\s"'|&;<>()]+)/gy;
   let cursor = 0;
   while (cursor < body.length) {
@@ -22,15 +20,52 @@ export function simpleShellArgs(command: string) {
     do {
       part.lastIndex = cursor;
       const match = part.exec(body);
-      if (!match) return;
+      if (!match) {
+        // A quote that reaches the end of a retained preview is different
+        // from an unsupported operator, pipeline or expansion.
+        if ((body[cursor] === '"' || body[cursor] === "'") &&
+            !body.slice(cursor + 1).includes(body[cursor]) && args.length) return { args, partial: true };
+        return;
+      }
       word += match[1] ?? match[2] ?? match[3];
       cursor = part.lastIndex;
     } while (cursor < body.length && !/[ \t]/.test(body[cursor]));
     args.push(word);
   }
-  return args.length ? args : undefined;
+  return args.length ? { args, partial: false } : undefined;
+}
+export function simpleShellArgs(command: string) {
+  const parsed = scanSimpleShellArgs(shellCommandLabel(command).replace(/^&[ \t]+/, ''));
+  return parsed && !parsed.partial ? parsed.args : undefined;
+}
+/** Only identity can use an incomplete launcher/quoted argument. All exact
+ * argv, source extraction, output parser and grouping decisions stay strict. */
+export function partialShellExecutable(command: string): string | undefined {
+  const complete = shellCommandLabel(command), prefix = shellCommandIdentityLabel(command);
+  const parsed = scanSimpleShellArgs(prefix.replace(/^&[ \t]+/, ''));
+  if (!parsed || !(parsed.partial || complete !== prefix)) return;
+  // At least one delimiter must establish that the executable name ended.
+  if (parsed.args.length === 1 && !/\s/.test(prefix)) return;
+  return shellExecutableName(parsed.args[0]);
 }
 const executable = shellExecutableName;
+/** Native SQLite CLI identity is independent of SQL source or redirection. */
+export function isSqliteCommand(command: string) {
+  const prefix = shellCommandIdentityLabel(command).replace(/^&[ \t]+/, '');
+  const argv = simpleShellArgs(command);
+  return /^sqlite3?$/.test(executable(argv?.[0] ?? partialShellExecutable(command) ?? '')) ||
+    /^(?:"(?:[^"\n]+[\\/])?sqlite3?(?:\.exe)?"|'(?:[^'\n]+[\\/])?sqlite3?(?:\.exe)?'|(?:[^\s"'|;&<>]+[\\/])?sqlite3?(?:\.exe)?)(?=$|[\s<>])/i.test(prefix) && /<<-?[ \t]*['"]?[A-Za-z_][\w-]*/.test(prefix);
+}
+function sqliteDatabase(argv: readonly string[] | undefined) {
+  if (!argv) return;
+  // Do not guess the database from a SQL statement or an unknown option.
+  let i = 1;
+  while (/^--?(?:readonly|header|noheader|column|json|csv|batch|line|list|bail|echo|box|table|markdown|tabs|quote)$/.test(argv[i] ?? '')) i++;
+  if (argv[i] === '--') i++;
+  const path = argv[i];
+  if (path && (/\.(?:sqlite3?|db|db3)$/i.test(path) && literalPath(path) || path === ':memory:')) return path;
+}
+
 // Merging stderr into stdout is common with compiler/test commands. Unlike
 // a file redirect, this does not add another source or sink to the pipe.
 const stderrMergeAt = (body: string, i: number) => body.startsWith('2>&1', i) &&
@@ -453,6 +488,7 @@ export function shellHeadlineArguments(command: string, args: unknown) {
   // invocation recognizer drives the icon and compact headline; extraction
   // only controls whether the full-screen formatted input can show Python.
   const python = isPythonCommand(producer);
+  const sqlite = isSqliteCommand(producer);
   let pythonModule: string | undefined, pythonScript: string | undefined;
   if (python && literal) {
     let i = 1;
@@ -462,12 +498,13 @@ export function shellHeadlineArguments(command: string, args: unknown) {
     else if (literal[i] && !literal[i].startsWith('-') && /\.py$/i.test(literal[i])) pythonScript = literal[i];
   }
   return { ...(args && typeof args === 'object' ? args : {}), argv: literal,
-    python, pythonModule, pythonScript, inlinePython: inlinePython(producer) !== undefined, javaTarget: javaTarget(literal) };
+    python, pythonModule, pythonScript, sqlite, sqliteDatabase: sqlite ? sqliteDatabase(literal) : undefined, inlinePython: inlinePython(producer) !== undefined, javaTarget: javaTarget(literal) };
 }
 
-export function builtinShellHeadline({ argv, python, javaTarget: java }: ReturnType<typeof shellHeadlineArguments>) {
+export function builtinShellHeadline({ argv, python, sqlite, javaTarget: java }: ReturnType<typeof shellHeadlineArguments>) {
   const app = executable(argv?.[0] ?? '');
   if (python) return BUILT_IN_SHELL_HEADLINES.python;
+  if (sqlite) return BUILT_IN_SHELL_HEADLINES.sqlite;
   // Help/version requests describe introspection, not the named operation.
   if (argv?.slice(1).some(arg => /^(?:--help|--version|-h|-V)$/.test(arg))) return;
   const first = argv?.[1];
@@ -487,7 +524,7 @@ export function builtinShellHeadline({ argv, python, javaTarget: java }: ReturnT
 export function selectToolRenderingRule(rules: readonly ToolRenderingRule[], name: string, command: string, server?: string, shell = false): ToolRenderingRule | undefined {
   const args = shell && !server ? inspectionArgs(command) : undefined;
   const read = shell && !server && !args ? shellFileRead(command) : undefined;
-  const app = args ? executable(args[0]) : read ? read.executable : shell && !server ? shellFileEdit(command)?.executable : undefined;
+  const app = args ? executable(args[0]) : read ? read.executable : shell && !server ? shellFileEdit(command)?.executable ?? partialShellExecutable(command) : undefined;
   const matches = (rule: ToolRenderingRule) => {
     if (rule.match === 'mcp') return !!server && rule.target === `${server}/${name.startsWith(server + '.') ? name.slice(server.length + 1) : name}`;
     if (rule.match === 'shell') return !!app && executable(rule.target) === app;

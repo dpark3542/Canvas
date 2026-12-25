@@ -1,4 +1,4 @@
-import { literalSingleQuotedWord, shellCommandLabel } from './shell-command.ts';
+import { literalSingleQuotedWord, shellCommandIdentityLabel, shellCommandLabel } from './shell-command.ts';
 
 const executable = String.raw`python(?:3(?:\.\d+)?)?(?:\.exe)?`;
 const launcher = String.raw`(?:&[ \t]+)?(?:"(?:[^"\n]+[\\/])?${executable}"|'(?:[^'\n]+[\\/])?${executable}'|(?:[^\s"'|;&<>]+[\\/])?${executable}|py(?:\.exe)?(?:[ \t]+-3(?:\.\d+)?)?)(?:[ \t]+-(?:u|B|I|E|S|s))*`;
@@ -12,7 +12,7 @@ const startsPython = new RegExp(String.raw`^${launcher}(?=$|[\s<>])`, 'i');
 const powershellLauncher = /^\s*["']?(?:[^"'\n]*[\\/])?(?:powershell|pwsh)(?:\.exe)?["']?\s/i;
 
 export function isPythonCommand(command: string): boolean {
-  const shell = shellCommandLabel(command).replace(/\r\n/g, '\n');
+  const shell = shellCommandIdentityLabel(command).replace(/\r\n/g, '\n');
   if (startsPython.test(shell)) return true;
   const pipe = /^@'\n([\s\S]*?)\n'@[ \t]*\|[ \t]*(.+)$/.exec(shell);
   return !!pipe && runStdin.test(pipe[2]) && !/^'@/m.test(pipe[1]);

@@ -105,7 +105,7 @@ test('the slash picker offers Goal without treating it as a capability', async (
     await expect(picker).toHaveCount(0);
     await prompt.pressSequentially('Verify the first build');
     await prompt.press('Enter');
-    await expect(page.getByText('Verify the first build', { exact: true })).toBeVisible();
+    await expect(page.getByRole('region', { name: 'Goal', exact: true }).getByTitle('Verify the first build')).toBeVisible();
     expect(fixture.requests.some(request => request.method === 'thread/goal/set')).toBe(true);
     expect(fixture.requests.some(request => request.method === 'turn/start')).toBe(false);
   } finally {

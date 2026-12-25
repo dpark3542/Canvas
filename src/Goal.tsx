@@ -17,14 +17,14 @@ export function GoalCard({ goal, disabled, onEdit, onAction }: {
   const seconds = Math.floor(goal.timeUsedSeconds);
   const elapsed = seconds >= 3600 ? `${Math.floor(seconds / 3600)}h ${Math.floor(seconds / 60) % 60}m`
     : formatDuration(goal.timeUsedSeconds * 1000);
-  const action = goal.status === 'active' ? 'pause' : 'resume';
-  const actionLabel = action === 'pause' ? 'Pause goal' : 'Resume goal';
+  const action = goal.status === 'complete' ? 'retry' : goal.status === 'active' ? 'pause' : 'resume';
+  const actionLabel = action === 'retry' ? 'Retry goal' : action === 'pause' ? 'Pause goal' : 'Resume goal';
   return <ComposerStatusRow label="Goal" hideStatusLabel status={statusLabels[goal.status]} icon={<StatusBadge state={goal.status === 'complete' ? 'read' : goal.status === 'active' ? 'working' : goal.status === 'paused' ? 'paused' : 'open'} />}
     summary={<span title={goal.objective}>{goal.objective}</span>}
     meta={elapsed && <span title="Time spent on goal">{elapsed}</span>}
     actions={<>
       <button type="button" className="icon-button" aria-label="Edit goal" title="Edit goal" disabled={disabled} onClick={onEdit}><Icon name="pencil" size={15} /></button>
-      {goal.status !== 'complete' && <button type="button" className="icon-button" aria-label={actionLabel} title={actionLabel} disabled={disabled} onClick={() => onAction({ action })}><Icon name={action === 'pause' ? 'pauseCircle' : 'playCircle'} size={15} /></button>}
+      <button type="button" className="icon-button" aria-label={actionLabel} title={actionLabel} disabled={disabled} onClick={() => onAction({ action })}><Icon name={action === 'retry' ? 'resetView' : action === 'pause' ? 'pauseCircle' : 'playCircle'} size={15} /></button>
       <button type="button" className="icon-button" aria-label="Clear goal" title="Clear goal" disabled={disabled} onClick={() => onAction({ action: 'clear' })}><Icon name="trash" size={15} /></button>
       <ComposerStatusDetails label="Goal details" className="goal-details">
         <div>{goal.objective}</div>

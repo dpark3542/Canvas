@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { expect, test } from '@playwright/test';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
+import { mixedQuotedSearch, decodedSearch, searchPattern } from './shell-quoting-fixture.ts';
 import { pythonHeredocCommand, pythonHeredocSource, partialPythonHeredocCommand } from './fake-codex.ts';
 
 test('Rust, C++ and Java icons load at the native tool size in single and split calls', async ({ page }) => {
@@ -354,4 +355,48 @@ test('recognized command logs color actual status words without changing raw out
     await overlay.getByRole('button', { name: 'Raw' }).click();
     expect(await output.textContent()).toBe('\x1b[38;2;12;34;56mCompiling\x1b[0m sample');
   } finally { await app.close(); await fixture.close(); }
+});
+
+test('mixed zsh argv quotes preserve one search call, exact decoded input and raw command', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'mixed-quoted-rg'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('mixed-quoted-rg');
+    await prompt.press('Enter');
+    await expect(page.getByText('Fixture mixed-quoted search complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const row = page.locator('.codex-tool-row > summary').filter({ has: page.locator('[data-tool-icon="search"]') });
+    await expect(row).toHaveCount(1);
+    await expect(row.locator('.tool-headline')).toHaveText('Searched for ' + searchPattern);
+    await row.click();
+    const overlay = page.getByRole('dialog', {name:'Expanded tool call'});
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', decodedSearch);
+    await overlay.getByRole('button', {name:'Raw', exact:true}).click();
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', mixedQuotedSearch);
+    await expect(overlay.getByRole('region', {name:'Command output'})).toHaveJSProperty('textContent', 'src/demo.ts:12:strength\n');
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('partial launchers preserve known tool identity and SQLite has its own normalized mark', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({port:0,cwd:fixture.cwd,dataDir:join(fixture.root,'partial-shell'),dev:true,codex:fixture.codex});
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox',{name:'Prompt',exact:true});
+    await prompt.fill('partial-shell-and-sqlite'); await prompt.press('Enter');
+    await expect(page.getByText('Fixture partial shell and SQLite complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const rows = page.locator('.codex-tool-row > summary');
+    await expect(rows.locator('.tool-headline')).toHaveText(['Ran Python','Ran Node.js','Ran SQLite on stats.sqlite','Ran SQLite']);
+    expect(await rows.locator('[data-tool-icon]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-icon')))).toEqual(['python','node','sqlite','sqlite']);
+    const marks = rows.locator('[data-tool-icon="sqlite"] img');
+    await expect.poll(() => marks.evaluateAll(nodes=>nodes.length === 2 && nodes.every(el=>{const i=el as HTMLImageElement;const r=i.getBoundingClientRect();return i.complete && i.naturalWidth>0 && r.width===16 && r.height===16;}))).toBe(true);
+    await rows.first().click();
+    const overlay = page.getByRole('dialog',{name:'Expanded tool call'});
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveCount(0);
+    await overlay.getByRole('button',{name:'Raw',exact:true}).click();
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', "/bin/zsh -lc \"python3 -c 'from itertools import product,combinations,permutations\nfor k in range(1,10):");
+  } finally {await page.close();await app.close();await fixture.close();}
 });

@@ -12,8 +12,8 @@ import { matches, shortcuts } from './shortcuts.ts';
 const goalOption = { id: 'goal', kind: 'command', name: 'goal', label: 'Goal', description: '' } as const;
 const thinkingLabel = (level: string) => level === 'xhigh' ? 'Extra high' : level[0].toUpperCase() + level.slice(1);
 
-export function Composer({ draft, update, busy, pending, connected, hasMessages, state, model, thinkingLevel, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities, statusRows, reviewLevel, reviewLevels, onReviewLevel }: {
-  draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; connected: boolean; hasMessages: boolean;
+export function Composer({ draft, update, busy, pending, sendBlocked, connected, hasMessages, state, model, thinkingLevel, models, levels, onSend, onStop, onCommand, onAnnotation, onError, restoring, onAttachmentReading, loadCapabilities, statusRows, reviewLevel, reviewLevels, onReviewLevel }: {
+  draft: Draft; update: (change: (draft: Draft) => Draft) => void; busy: boolean; pending: boolean; sendBlocked?: boolean; connected: boolean; hasMessages: boolean;
   state: SessionState | null; model?: Model; thinkingLevel?: ThinkingLevel; models: Model[]; levels: string[];
   onSend: () => void; onStop: () => void; onCommand: (command: { type: 'set_model'; provider: string; modelId: string } | { type: 'set_thinking_level'; level: NonNullable<SessionState>['thinkingLevel'] }) => void;
   onAnnotation: (note: Annotation) => void; onError: (error: unknown) => void;
@@ -46,7 +46,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
     if (!catalog) return picked;
     return [...picked, ...matchCapabilityMentions(mentions, catalog, picked)];
   }, [catalog, draft.capabilities, draft.text, mentions]);
-  const query = typedQuery && !draftTags.some(tag => typedQuery.start >= tag.start && typedQuery.start < capabilityEnd(tag)) ? typedQuery : undefined;
+  const query = typedQuery && draft.text.slice(typedQuery.start, typedQuery.end) === '/' + typedQuery.name && !draftTags.some(tag => typedQuery.start >= tag.start && typedQuery.start < capabilityEnd(tag)) ? typedQuery : undefined;
   const candidates = query && !draft.text.slice(0, query.start).trim() ? [goalOption, ...catalog ?? []] : catalog ?? [];
   const options = query ? candidates.filter(item => {
     const name = query.name.toLowerCase();
@@ -135,7 +135,7 @@ export function Composer({ draft, update, busy, pending, connected, hasMessages,
   const sendModel = busy && state?.nextModelSelected ? state.activeModel : currentModel;
   const imageUnsupported = !!(draft.images.length && sendModel?.input && !sendModel.input.includes('image'));
   const hasContent = !!(draft.text.trim() || draft.annotations.length || draft.images.length);
-  const canSend = hasContent && !reading && !restoring && !imageUnsupported && connected;
+  const canSend = hasContent && !sendBlocked && !reading && !restoring && !imageUnsupported && connected;
   async function attach(items: File[]) {
     if (!items.length || reading || restoring) return;
     setReading(true); onAttachmentReading(true);

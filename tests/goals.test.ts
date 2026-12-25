@@ -9,6 +9,8 @@ test('parses goal actions without intercepting unrelated slash commands', () => 
   assert.equal(goalSlashCommand('/goalkeeper'), undefined);
   assert.deepEqual(goalSlashCommand('/goal'), { action:'show' });
   assert.deepEqual(goalSlashCommand('/goal pause'), { action:'pause' });
+  assert.deepEqual(goalSlashCommand('/goal retry'), { action:'retry' });
+  assert.deepEqual(controlCommand({ type:'goal', action:'retry' }), { type:'goal', action:'retry' });
   assert.deepEqual(goalSlashCommand('/goal Finish the task\nKeep the tests.'), { action:'set', objective:'Finish the task\nKeep the tests.' });
   assert.throws(() => controlCommand({ type:'goal', action:'set', objective:' '.repeat(10) }), /Missing goal objective/);
   assert.throws(() => controlCommand({ type:'goal', action:'set', objective:'x'.repeat(4_001) }), /at most/);
@@ -45,4 +47,26 @@ test('uses native per-thread goals and updates the current view only', async t =
 test('goal notifications are eligible only with no goal, paused, or complete', () => {
   for (const status of [undefined, 'paused', 'complete'] as const) assert.equal(suppressGoalNotification(status), false);
   for (const status of ['active', 'blocked', 'usageLimited', 'budgetLimited'] as const) assert.equal(suppressGoalNotification(status), true);
+});
+
+test('retry reactivates only a completed native goal, without changing its objective or accounting', async t => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port:0, cwd:fixture.cwd, dataDir:join(fixture.root, 'ui'), codex:fixture.codex });
+  t.after(async () => { await app.close(); await fixture.close(); });
+  const id = (await app.agent.open({ cwd:fixture.cwd })).state!.sessionId;
+  await assert.rejects(() => app.agent.command(id, { type:'goal', action:'retry' }), /completed goal/);
+  await app.agent.command(id, { type:'goal', action:'set', objective:'Verify all tests' });
+  await assert.rejects(() => app.agent.command(id, { type:'goal', action:'retry' }), /completed goal/);
+  await fixture.codex.request('thread/goal/set', { threadId:id, origin:'user', status:'complete' });
+  const done = app.agent.snapshot().goal!;
+  assert.equal(done.status, 'complete');
+  const start = fixture.requests.length;
+  await app.agent.command(id, { type:'goal', action:'retry' });
+  const retried = app.agent.snapshot().goal!;
+  assert.deepEqual(fixture.requests.slice(start).filter(r => r.method === 'thread/goal/set').map(r => r.params), [
+    { threadId:id, origin:'user', status:'active' },
+  ]);
+  assert.deepEqual({ ...retried, updatedAt:done.updatedAt }, { ...done, status:'active' });
+  await assert.rejects(() => app.agent.command(id, { type:'goal', action:'retry' }), /completed goal/);
+  assert(!fixture.requests.slice(start).some(r => ['thread/goal/clear','turn/start'].includes(r.method)));
 });

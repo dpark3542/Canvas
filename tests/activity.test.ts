@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import type { ToolExecution } from '../shared.ts';
 import { activityDuration, executionDuration, toolArguments, toolKind, shellCommandLabel, toolPresentation, toolPreview, toolState } from '../src/activity.ts';
 import { formatDuration } from '../src/duration.ts';
+import { mixedQuotedSearch, decodedSearch, searchPattern } from './shell-quoting-fixture.ts';
+import { simpleShellArgs } from '../src/tool-renderers.ts';
 
 const result = { content: [{ type: 'text' as const, text: 'output' }], details: {} };
 
@@ -307,5 +309,75 @@ test('Git identity comes from the literal executable, not the subcommand', () =>
   assert.deepEqual(split.steps?.map(step => step.presentation.icon), ['git', 'git', 'npm']);
   for (const command of ['echo git show', 'python script.py git show', 'notgit show', 'git show > result', 'git show | wc -l']) {
     assert.notEqual(toolPresentation('bash', { command }, 'complete').icon, 'git', command);
+  }
+});
+
+test('decode mixed quoted shell launcher words before all semantic recognition', () => {
+  assert.equal(shellCommandLabel(mixedQuotedSearch), decodedSearch);
+  const args = simpleShellArgs(mixedQuotedSearch)!;
+  assert.deepEqual(args.slice(0, 6), ['rg', '-n', '-i', '--hidden', '-g', '!.git/**']);
+  assert.deepEqual(args.slice(-2), [searchPattern, '.']);
+  for (const [state, label] of [['running', 'Searching for'], ['complete', 'Searched for']] as const) {
+    const view = toolPresentation('bash', {command: mixedQuotedSearch}, state);
+    assert.equal(view.icon, 'search');
+    assert.equal(view.label, label);
+    assert.equal(view.hint, searchPattern);
+    assert.equal('sourceCommand' in view && view.sourceCommand, mixedQuotedSearch);
+    assert.equal(view.rule?.output, 'search-results');
+  }
+  // General shell word serialization, not a special case for rg or particular options.
+  for (const inner of ['git show --format="%h %s" HEAD', `rg -g '!*.json' "one two" .`, "python -c 'print(42)'", 'cat "some file.txt"']) {
+    const a = "'" + inner.replaceAll("'", "'\"'\"'") + "'";
+    const b = '"' + inner.replace(/[\\"$`]/g, char => '\\' + char) + '"';
+    // Encode each character using alternating valid adjacent literal fragments.
+    const joined = [...inner].map((char, i) => i % 2 === 0 && char !== "'" ? "'" + char + "'" : '"' + char.replace(/[\\"$`]/g, c => '\\' + c) + '"').join('');
+    for (const serialized of [a, b, joined]) assert.equal(shellCommandLabel('/bin/bash -lc ' + serialized), inner);
+  }
+  assert.equal(shellCommandLabel("/bin/zsh -lc 'rg one .' extra"), "'rg one .' extra");
+  assert.equal(shellCommandLabel('/bin/zsh -lc "rg one ." && echo done'), '"rg one ." && echo done');
+});
+
+test('partial native shell arguments preserve each known executable identity without guessing the command contents', () => {
+  for (const [prefix, icon, headline] of [
+    ["python3 -c 'from itertools import product,combinations,permutations\nfor k in range(1,10):", 'python', 'Ran Python'],
+    ["node -e 'console.log(", 'node', 'Ran Node.js'],
+    ["git show 'HEAD:", 'git', 'Ran Git'],
+    ["npm run 'long", 'npm', 'Ran npm'],
+    ["cargo test 'some", 'rust', 'Ran Rust'],
+    ["clang++ 'main", 'cpp', 'Ran C++'],
+    ["javac 'Main", 'java', 'Ran Java'],
+    ["sqlite3 stats.db 'SELECT", 'sqlite', 'Ran SQLite'],
+    ["rg -n 'partial", 'search', 'Searched'],
+  ]) {
+    for (const command of [prefix, '/bin/zsh -lc "' + prefix, 'pwsh -Command "' + prefix]) {
+      const p = toolPresentation('bash', { command }, 'complete');
+      assert.equal(p.icon, icon, command);
+      assert.equal([p.label,p.hint].filter(Boolean).join(' '), headline, command);
+      assert.equal(p.target, command);
+    }
+  }
+  for (const command of ["echo 'python3 -c", `/bin/zsh -lc "echo 'sqlite3`, "rg foo | wc -l"]) {
+    assert.equal(toolPresentation('bash',{command},'complete').icon, 'terminal');
+  }
+});
+test('native SQLite client receives its mark and a safe database headline across shell wrappers', () => {
+  for (const [command, hint] of [
+    ['sqlite3 data.sqlite "SELECT * FROM records;"', 'SQLite on data.sqlite'],
+    ['sqlite3 -readonly -header "my db.sqlite3" "SELECT 1;"', 'SQLite on my db.sqlite3'],
+    ['sqlite3 :memory: "SELECT 1;"', 'SQLite on :memory:'],
+    [`/bin/zsh -lc 'sqlite3 stats.db "SELECT 1;"'`, 'SQLite on stats.db'],
+    ["sqlite3 -readonly data.db <<'SQL'\nSELECT 1;\nSQL", 'SQLite'],
+    ['sqlite3 --version', 'SQLite'],
+    ['sqlite3.exe -json data.db "SELECT 1;"', 'SQLite on data.db'],
+    ['sqlite3 data.db "SELECT 1;" | head', 'SQLite on data.db'],
+  ]) {
+    const p = toolPresentation('bash',{command},'complete');
+    assert.equal(p.icon,'sqlite',command);
+    assert.equal(p.label,'Ran');
+    assert.equal(p.hint,hint);
+    assert.equal(p.target,command);
+  }
+  for (const command of ['python -c "import sqlite3"', 'echo sqlite3', 'cat sqlite3.txt']) {
+    assert.notEqual(toolPresentation('bash',{command},'complete').icon,'sqlite',command);
   }
 });

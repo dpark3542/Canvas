@@ -1,3 +1,4 @@
+import { mixedQuotedSearch } from './shell-quoting-fixture.ts';
 import type { GoalStatus, ThreadGoal } from '../goals.ts';
 import { assumptionStatement, hardPermission } from '../contexts.ts';
 import { randomUUID } from 'node:crypto';
@@ -483,6 +484,21 @@ export class FakeCodex implements CodexRpc {
         { path: 'docs/old.md', kind: { type: 'delete' }, diff: '# Old document\n' },
       ] });
       this.answer(thread, turn, 'Fixture edits complete.');
+      return;
+    }
+    if (prompt === 'partial-shell-and-sqlite') {
+      for (const command of [
+        "/bin/zsh -lc \"python3 -c 'from itertools import product,combinations,permutations\nfor k in range(1,10):",
+        "/bin/zsh -lc \"node -e 'console.log(",
+        "sqlite3 -readonly stats.sqlite 'SELECT 1;'",
+        "/bin/zsh -lc \"sqlite3 stats.sqlite 'SELECT",
+      ]) this.fixtureTool(thread, turn, { type:'commandExecution', command, commandActions:[], aggregatedOutput:'1', exitCode: 0 });
+      this.answer(thread, turn, 'Fixture partial shell and SQLite complete.');
+      return;
+    }
+    if (prompt === 'mixed-quoted-rg') {
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: mixedQuotedSearch, commandActions: [], aggregatedOutput: 'src/demo.ts:12:strength\n', exitCode: 0 });
+      this.answer(thread, turn, 'Fixture mixed-quoted search complete.');
       return;
     }
     if (prompt === 'git-activity-views') {

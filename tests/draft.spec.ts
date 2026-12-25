@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import { join } from 'node:path';
 import { readFile, symlink } from 'node:fs/promises';
 import { createCanvasServer } from '../server/index.ts';
+import { CodexRpcError } from '../server/codex.ts';
 import { createFixture } from './fixture.ts';
 import { testPng } from './image.ts';
 
@@ -121,4 +122,107 @@ test('reopened chats render text before fetching large owned attachments, withou
   } finally {
     unblock();
   }
+});
+
+test('Enter clears a submitted draft before admission and preserves identical new typing', async ({ page }) => {
+  await connect(page);
+  await prompt(page).fill('Same text');
+  await attachExample(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const request = page.waitForRequest('**/api/command');
+  await page.route('**/api/command', async route => { await gate; await route.continue(); });
+  try {
+    await prompt(page).press('Enter');
+    await request;
+    await expect(prompt(page)).toHaveValue('');
+    await expect(page.getByAltText('example.png')).toHaveCount(0);
+    await prompt(page).fill('Same text');
+    await prompt(page).press('Enter');
+    await expect(prompt(page)).toHaveValue('Same text');
+    release();
+    await expect(conversation(page).getByText('Fixture reply: Same text', { exact: true })).toBeVisible();
+    await expect(prompt(page)).toHaveValue('Same text');
+    expect(fixture.requests.filter(entry => entry.method === 'turn/start')).toHaveLength(1);
+    const input = (fixture.requests.filter(entry => entry.method === 'turn/start')[0]?.params as { input: { type: string }[] }).input;
+    expect(input.filter(entry => entry.type === 'localImage')).toHaveLength(1);
+  } finally { release(); }
+});
+
+test('a definitive rejection restores text and attachment without overwriting a fresh draft', async ({ page }) => {
+  await connect(page);
+  await prompt(page).fill('Rejected original');
+  await attachExample(page);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const request = page.waitForRequest('**/api/command');
+  const nativeRequest = fixture.codex.request.bind(fixture.codex);
+  fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+    if (method === 'turn/start') {
+      await gate;
+      throw new CodexRpcError('Rejected test', -32602);
+    }
+    return nativeRequest<T>(method, params);
+  };
+  try {
+    await prompt(page).press('Enter');
+    await request;
+    await expect(prompt(page)).toHaveValue('');
+    await prompt(page).fill('New typing');
+    release();
+    await expect(page.getByText('Rejected test', { exact: true })).toBeVisible();
+    await expect(prompt(page)).toHaveValue('Rejected original\n\nNew typing');
+    await expect(page.getByAltText('example.png')).toBeVisible();
+    expect(fixture.requests.filter(entry => entry.method === 'turn/start')).toHaveLength(0);
+  } finally { release(); }
+});
+
+test('a lost response does not silently resend or overwrite a draft', async ({ page }) => {
+  await connect(page);
+  await prompt(page).fill('Accepted once');
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const request = page.waitForRequest('**/api/command');
+  await page.route('**/api/command', async route => { await gate; await route.fetch(); await route.abort(); });
+  try {
+    await prompt(page).press('Enter');
+    await request;
+    await expect(prompt(page)).toHaveValue('');
+    await prompt(page).fill('Next message');
+    release();
+    await expect(conversation(page).getByText('Fixture reply: Accepted once', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Restore draft', exact: true })).toBeVisible();
+    await expect(prompt(page)).toHaveValue('Next message');
+    await prompt(page).press('Enter');
+    expect(fixture.requests.filter(entry => entry.method === 'turn/start')).toHaveLength(1);
+    await page.reload();
+    await expect(page.getByRole('button', { name: 'Restore draft', exact: true })).toBeVisible();
+    await expect(prompt(page)).toHaveValue('Next message');
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+    await expect(prompt(page)).toHaveValue('Next message');
+    await expect(page.getByRole('button', { name: 'Restore draft', exact: true })).toHaveCount(0);
+    expect(fixture.requests.filter(entry => entry.method === 'turn/start')).toHaveLength(1);
+  } finally { release(); }
+});
+
+test('an unknown native admission outcome exposes recovery instead of retrying', async ({ page }) => {
+  await connect(page);
+  const nativeRequest = fixture.codex.request.bind(fixture.codex);
+  fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+    if (method === 'turn/start') {
+      await nativeRequest<T>(method, params);
+      throw new CodexRpcError('Lost native acknowledgement');
+    }
+    return nativeRequest<T>(method, params);
+  };
+  await prompt(page).fill('Native admission');
+  await prompt(page).press('Enter');
+  await expect(page.getByText('Lost native acknowledgement', { exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Restore draft', exact: true })).toBeVisible();
+  await expect(prompt(page)).toHaveValue('');
+  await prompt(page).fill('Another message');
+  await prompt(page).press('Enter');
+  expect(fixture.requests.filter(entry => entry.method === 'turn/start')).toHaveLength(1);
+  await page.getByRole('button', { name: 'Restore draft', exact: true }).click();
+  await expect(prompt(page)).toHaveValue('Native admission\n\nAnother message');
 });

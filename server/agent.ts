@@ -15,7 +15,7 @@ import { ExitNotifications, exitCallbackId, exitCallbackInput, exitSessionId, ex
 import { contextUpdate, inferContext, polishNote } from './context-worker.ts';
 import { historyPage } from './history.ts';
 import { expandPath, Sessions, validatePreferences, workingDirectory } from './sessions.ts';
-import { boundedCodexRequest, type CodexNotification, type CodexRpc } from './codex.ts';
+import { boundedCodexRequest, CodexRpcError, type CodexNotification, type CodexRpc } from './codex.ts';
 import { CodexUsageService } from './usage.ts';
 import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
 import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
@@ -202,6 +202,9 @@ function isInside(directory: string, file: string) {
 }
 
 export class Conflict extends Error {}
+// A transport loss after handing the prompt to Codex does not establish
+// whether Codex actually admitted it. Never suggest an automatic retry.
+export class PromptAdmissionUncertain extends Error {}
 
 export class Agent {
   view: Omit<Snapshot, 'history'>;
@@ -1363,6 +1366,17 @@ export class Agent {
 
   private async submit(run: Run, command: Extract<CanvasCommand, { type: 'prompt' }>, prepareFolder = true) {
     this.submitting.add(run);
+    let admissionStarted = false;
+    const admit = async <T>(method: string, params: unknown): Promise<T> => {
+      admissionStarted = true;
+      try { return await this.codex.request<T>(method, params); }
+      catch (error) {
+        // An explicit JSON-RPC rejection is a known failure; a disconnected
+        // or timed-out request may have already reached the native server.
+        if (error instanceof CodexRpcError && error.code !== undefined && error.code !== -32001) admissionStarted = false;
+        throw error;
+      }
+    };
     try {
       await this.resumeAfterDisconnect(run);
       const value = await this.userInput(run.cwd, command);
@@ -1392,7 +1406,7 @@ export class Agent {
       }
       if (busy && command.streamingBehavior === 'followUp') {
         run.localUsers.get(clientUserMessageId)!.queuedContext = true;
-        await this.codex.request('thread/queue/add', { threadId: run.thread.id, input: value.input, clientUserMessageId });
+        await admit('thread/queue/add', { threadId: run.thread.id, input: value.input, clientUserMessageId });
         // Codex owns advancement of this queue at the turn boundary. Retain
         // the run through its short idle handoff until turn/started arrives.
         run.awaitingQueuedTurn = true;
@@ -1407,7 +1421,7 @@ export class Agent {
       try {
         if (busy) {
           if (!run.activeTurnId) throw new Conflict('Codex has not reported the active turn yet. Try again in a moment.');
-          const response = await this.codex.request<{ turnId?: string }>('turn/steer', { threadId: run.thread.id, expectedTurnId: run.activeTurnId, input: value.input, clientUserMessageId });
+          const response = await admit<{ turnId?: string }>('turn/steer', { threadId: run.thread.id, expectedTurnId: run.activeTurnId, input: value.input, clientUserMessageId });
           run.activeTurnId = response.turnId ?? run.activeTurnId;
           // This starts a visible work segment, not a new Codex turn. Prefer
           // an exact native echo already buffered during admission.
@@ -1417,7 +1431,7 @@ export class Agent {
           return { disposition: 'steered' };
         }
         const next = run.queued.length ? undefined : this.nextTurnSettings.get(run.key);
-        const response = await this.codex.request<{ turn?: unknown }>('turn/start', {
+        const response = await admit<{ turn?: unknown }>('turn/start', {
           threadId: run.thread.id, input: value.input, clientUserMessageId, summary: 'auto',
           ...(next?.model ? { model: next.model.id } : {}), ...(next?.effort ? { effort: next.effort } : {}),
         });
@@ -1440,6 +1454,9 @@ export class Agent {
         for (const notification of deferred) this.handleNotification(run, notification);
         if (admittedTurn && isTerminalStatus(admittedTurn.status)) this.recoverTerminalTurn(run, admittedTurn);
       }
+    } catch (error) {
+      if (admissionStarted) throw new PromptAdmissionUncertain(error instanceof Error ? error.message : String(error));
+      throw error;
     } finally {
       this.submitting.delete(run);
       void this.reconcileLifecycle(run);
@@ -1561,14 +1578,24 @@ export class Agent {
       if (run.goalVersion === version && result.cleared) this.applyGoal(run, null);
       return;
     }
+    // Retry is a status-only request on a completed goal. Keep the objective,
+    // recorded counters and budget in Codex; never clear/recreate the goal or
+    // start a separate turn. Reject stale clicks rather than retrying another
+    // goal after the conversation or objective has changed.
+    const retry = change.action === 'retry';
+    if (retry && run.view.goal?.status !== 'complete') throw new Conflict('Only a completed goal can be retried.');
     // A resumed native Goal can start the next turn itself.
     if (change.action === 'resume' || (change.action === 'set' && !run.view.goal)) run.preventQueueStart = false;
     const params = change.action === 'set'
       ? { ...common, objective: change.objective }
       : { ...common, status: change.action === 'pause' ? 'paused' : 'active' };
-    if (change.action === 'set' || change.action === 'resume') {
+    if (change.action === 'set' || change.action === 'resume' || retry) {
       await this.requireSessionPrompts(run);
       if (run.disposed || this.active !== run) throw new Conflict('The active conversation changed. Try again.');
+      if (retry) {
+        if (run.goalVersion !== version || run.view.goal?.status !== 'complete') throw new Conflict('The goal changed. Try again.');
+        run.preventQueueStart = false;
+      }
     }
     const result = await this.codex.request<{ goal: ThreadGoal }>('thread/goal/set', params);
     if (run.goalVersion === version && result.goal) this.applyGoal(run, result.goal);

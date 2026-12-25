@@ -1,7 +1,7 @@
 export const TOOL_RENDERING_MATCHES = ['shell', 'native', 'mcp'] as const;
 export const TOOL_RENDERING_INPUTS = ['auto', 'text', 'json', 'python'] as const;
 export const TOOL_RENDERING_OUTPUTS = ['auto', 'text', 'json', 'code', 'numbered-lines', 'search-results', 'git-status', 'git-diff'] as const;
-export const TOOL_RENDERING_ICONS = ['terminal', 'git', 'python', 'node', 'npm', 'rust', 'cpp', 'java', 'sleep', 'file', 'search', 'folder', 'edit', 'tool', 'code', 'table', 'diagram', 'mcp', 'clock'] as const;
+export const TOOL_RENDERING_ICONS = ['terminal', 'git', 'python', 'node', 'npm', 'rust', 'cpp', 'java', 'sqlite', 'sleep', 'file', 'search', 'folder', 'edit', 'tool', 'code', 'table', 'diagram', 'mcp', 'clock'] as const;
 export const TOOL_RENDERING_LANGUAGES = ['bash', 'c', 'cpp', 'css', 'go', 'html', 'java', 'javascript', 'json', 'markdown', 'powershell', 'python', 'ruby', 'rust', 'sql', 'text', 'toml', 'tsx', 'typescript', 'xml', 'yaml'] as const;
 
 export type ToolRenderingMatch = typeof TOOL_RENDERING_MATCHES[number];
@@ -64,10 +64,13 @@ export const BUILT_IN_TOOL_RENDERING_RULES: readonly ToolRenderingRule[] = [
 // Their selectors are applied to one parsed invocation, never a command chain.
 type BuiltinShellHeadlineRule = ToolRenderingRule & { phases?: { working: string; complete: string; error: string; incomplete: string } };
 const compilerPhases = { working: 'Compiling', complete: 'Compiled', error: 'Compilation failed:', incomplete: 'Compilation not completed:' };
-export const BUILT_IN_SHELL_HEADLINES: Record<'python' | 'cargo' | 'npm' | 'node' | 'rustc' | 'cpp' | 'java' | 'javac' | 'jshell', BuiltinShellHeadlineRule> = {
+export const BUILT_IN_SHELL_HEADLINES: Record<'python' | 'cargo' | 'npm' | 'node' | 'rustc' | 'cpp' | 'java' | 'javac' | 'jshell' | 'sqlite', BuiltinShellHeadlineRule> = {
   python: { id: 'builtin-headline-python', match: 'shell', target: 'python', headline: '{phase} Python', headlines: [
     { when: { pythonModule: { exists: true } }, text: '{phase} Python module {args.pythonModule}' },
     { when: { pythonScript: { exists: true } }, text: '{phase} Python script {args.pythonScript}' },
+  ] },
+  sqlite: { id: 'builtin-headline-sqlite', match: 'shell', target: 'sqlite3', headline: '{phase} SQLite', headlines: [
+    { when: { sqliteDatabase: { exists: true } }, text: '{phase} SQLite on {args.sqliteDatabase}' },
   ] },
   cargo: { id: 'builtin-headline-cargo', match: 'shell', target: 'cargo', headlines: [
     { when: { 'argv.1': 'test' }, text: '{phase} Rust tests' },
