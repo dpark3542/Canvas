@@ -4,7 +4,7 @@
 .tool-headline { display: inline-flex; min-width: 0; gap: 0; }
 .tool-headline > .tool-label { flex: none; white-space: pre; }
 .tool-headline > .tool-hint { flex: 0 1 auto; }
-.live-action.live-tool > .tool-headline { flex-shrink: 1; }
+.live-action:is(.live-tool, .live-preview-copy) > .tool-headline { flex-shrink: 1; }
 .tool-error > summary > .tool-headline > .tool-label { color: var(--error); }
 [data-tool-duration] { white-space: nowrap; }
 .codex-tool-row .tool-hint.command-hint { font: inherit; }
@@ -80,6 +80,12 @@
 .tool-step-title { padding: 7px 12px; border-bottom: 1px solid var(--border); }
 .tool-file-path:has(.tool-copy) { display: flex; justify-content: space-between; gap: 6px; }
 .tool-group-duration { flex: none; }
+
+/* Two paint layers occupy exactly the same compact row. The outgoing layer
+   has no role, focus, hit test or flow footprint and is removed on completion. */
+.live-preview-slot { position: relative; overflow: clip; min-width: 0; }
+.live-preview-ghost { position: absolute; inset: 0; display: flex; align-items: center; pointer-events: none; user-select: none; }
+.live-preview-copy { font: inherit; line-height: inherit; text-align: start; }
 
 /* The compact preview stays in its reserved row; the separately mounted
    inspector is out of flow and is lifted into the shared top layer. */

@@ -18,10 +18,7 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
-    const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
-    await app.metadata.update(meta => ({ ...meta, contextEnabled: true, sessionContexts: {
-      ...meta.sessionContexts, [id]: [{ id: 'context-test', kind: 'assumption', text: 'Assume Boost. Use C++20.' }],
-    } }));
+    await app.agent.open({ cwd: fixture.cwd });
     await page.goto(`${app.url}/#${app.token}`);
     await createTopLevelFolder(page);
     await page.locator('.folder-toggle').getByText('New folder', { exact: true }).click({ button: 'right' });
@@ -47,7 +44,8 @@ test('period selection shortcuts work in dialog fields, Notes, and selectable De
     expect(await selected(note)).toBe('');
     expect(await note.evaluate(node => (node as HTMLTextAreaElement).selectionStart)).toBe(2);
 
-    await page.locator('.right-pane summary').filter({ hasText: /^Context/ }).click();
+    await note.fill('Assume Boost. Use C++20.');
+    await note.press('Enter');
     const row = page.getByText('Assume Boost. Use C++20.', { exact: true });
     await row.evaluate(element => {
       (document.activeElement as HTMLElement | null)?.blur();
@@ -93,10 +91,7 @@ test('plain clicks place a caret first, then expand and share the keyboard undo 
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
-    const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
-    await app.metadata.update(meta => ({ ...meta, contextEnabled: true, sessionContexts: {
-      ...meta.sessionContexts, [id]: [{ id: 'click-context', kind: 'assumption', text: 'Assume Boost. Use standard C++.' }],
-    } }));
+    await app.agent.open({ cwd: fixture.cwd });
     await page.goto(`${app.url}/#${app.token}`);
     await createTopLevelFolder(page);
     await page.locator('.folder-toggle').getByText('New folder', { exact: true }).click({ button: 'right' });
@@ -155,7 +150,8 @@ test('plain clicks place a caret first, then expand and share the keyboard undo 
     await page.mouse.click(privateText.x, privateText.y);
     expect(await selected(note)).toBe('Keep');
 
-    await page.locator('.right-pane summary').filter({ hasText: /^Context/ }).click();
+    await note.fill('Assume Boost. Use standard C++.');
+    await note.press('Enter');
     const row = page.getByText('Assume Boost. Use standard C++.', { exact: true });
     const spot = await textPoint(row, 8);
     const selection = () => page.evaluate(() => document.getSelection()?.toString());

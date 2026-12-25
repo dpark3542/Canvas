@@ -46,7 +46,6 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
       : [unsortedFolder(metadata.ungroupedCollapsed), ...metadata.groups];
   }, [metadata.groups, metadata.ungroupedCollapsed]);
   useSidebarMotion(tree, [...folders.map(folder => `folder:${folder.id}`), ...sessions.map(session => `chat:${session.path}`)], sessionDiscovery === 'ready');
-  const contextEnabled = metadata.contextEnabled === true;
   const notePolishEnabled = metadata.notePolishEnabled === true;
   const autoUpdateEnabled = metadata.autoUpdateEnabled !== false;
   const [dragged, setDragged] = useState<string>();
@@ -321,22 +320,18 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
         {usage && <UsagePanel usage={usage} />}
         <div className="sidebar-footer-controls"><Settings sessionId={sessionId} pending={pending} loadHooks={loadHooks} changeHook={changeHook}
           loadMcpServers={loadMcpServers} saveMcpIcon={saveMcpIcon} overrides={metadata.mcpIconOverrides} toolRendering={toolRendering}>
-          <button type="button" className="context-switch" role="switch" aria-checked={contextEnabled}
-            onClick={() => onSave({ ...metadata, contextEnabled: !contextEnabled })}>
-            <span>Context</span><span className="context-switch-track" aria-hidden="true" />
-          </button>
-          <button type="button" className="context-switch" role="switch" aria-checked={notePolishEnabled}
+          <button type="button" className="settings-switch" role="switch" aria-checked={notePolishEnabled}
             onClick={() => onSave({ ...metadata, notePolishEnabled: !notePolishEnabled })}>
-            <span>Auto polish notes</span><span className="context-switch-track" aria-hidden="true" />
+            <span>Auto polish notes</span><span className="settings-switch-track" aria-hidden="true" />
           </button>
           <InlinePreference label="VS Code SSH host" value={vscodeSSHHost} emptyLabel="Local" maxLength={253}
             validate={alias => !alias || validVSCodeSSHHost(alias) ? undefined : 'Enter an SSH host alias, not a URL.'}
             save={alias => {
               try { saveVSCodeSSHHost(alias); } catch { throw new Error('Couldn’t save in this browser.'); }
             }} />
-          {autoUpdateAvailable && <button type="button" className="context-switch" role="switch" aria-checked={autoUpdateEnabled}
+          {autoUpdateAvailable && <button type="button" className="settings-switch" role="switch" aria-checked={autoUpdateEnabled}
             onClick={() => onSave({ ...metadata, autoUpdateEnabled: !autoUpdateEnabled })}>
-            <span>Auto update</span><span className="context-switch-track" aria-hidden="true" />
+            <span>Auto update</span><span className="settings-switch-track" aria-hidden="true" />
           </button>}
         </Settings></div>
       </div>

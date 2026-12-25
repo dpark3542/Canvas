@@ -9,7 +9,7 @@
 .settings-tabs > button { padding: 6px 10px; white-space: nowrap; color: var(--muted); }
 .settings-tabs > button[aria-selected="true"] { color: var(--text); background: var(--hover); font-weight: 600; }
 .settings-panel { flex: 1; min-height: 0; padding: 14px 20px 20px; overflow-y: auto; }
-.settings-general .context-switch, .settings-general .inline-preference-row { min-height: 38px; padding: 6px 8px; }
+.settings-general .settings-switch, .settings-general .inline-preference-row { min-height: 38px; padding: 6px 8px; }
 .settings-general .inline-preference-label { font: inherit; color: var(--text); }
 .settings-general .inline-preference-edit input { margin: 0; padding: 2px 5px; font: inherit; }
 .settings-panel .hooks-rows, .settings-mcp-rows { display: grid; gap: 7px; }

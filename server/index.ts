@@ -1,4 +1,3 @@
-import { eligibleContext } from '../contexts.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -9,7 +8,7 @@ import { UNSORTED } from '../folders.ts';
 import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict, PromptAdmissionUncertain } from './agent.ts';
 import { boundedCodexRequest, CodexAppServer, type CodexRpc } from './codex.ts';
-import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, validateSessionBookmarks, validateSessionContexts, workingDirectory } from './sessions.ts';
+import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, validateSessionBookmarks, workingDirectory } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
 import { openLocalImage } from './images.ts';
 import { openCanvasAttachment } from './attachments.ts';
@@ -526,34 +525,6 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             const next = await agent.savePreferences(input);
             if (next.notePolishEnabled === false) for (const request of noteRequests) request.abort();
             publish('metadata', next);
-            return json(res, 200, next);
-          }
-          case '/api/context': {
-            const path = text(input.path, 'conversation id');
-            await sessions.requireKnown(path);
-            const operation = input.operation as Record<string, unknown> | undefined;
-            const next = await metadata.update(m => {
-              const current = m.sessionContexts[path] ?? [];
-              let contexts = current;
-              if (operation !== undefined) {
-                if (!operation || typeof operation !== 'object' || typeof operation.id !== 'string' ||
-                    !['remove', 'replace'].includes(String(operation.type))) throw new Error('Invalid Context edit.');
-                if (!current.some(item => item.id === operation.id)) throw new Conflict('This Context entry has changed.');
-                if (operation.type === 'remove') contexts = current.filter(item => item.id !== operation.id);
-                else {
-                  const value = text(operation.text, 'Context text').trim();
-                  contexts = current.map(item => {
-                    if (item.id !== operation.id) return item;
-                    const replacement = { ...item, text: value };
-                    if (!eligibleContext(replacement)) throw new Error('Context only keeps assumptions and explicit agent permission limits.');
-                    return replacement;
-                  });
-                }
-              } else contexts = validateSessionContexts({ [path]: input.contexts })[path];
-              return { ...m, sessionContexts: { ...m.sessionContexts, [path]: contexts } };
-            });
-            publish('metadata', next);
-            agent.contextChanged(path);
             return json(res, 200, next);
           }
           case '/api/notes/polish': {

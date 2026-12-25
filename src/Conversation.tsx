@@ -21,7 +21,7 @@ import { assistantStatus, conversationTurns, messageKey, checklistRowDuration, v
 import { Icon } from './Icon.tsx';
 import { StatusBadge } from './StatusBadge.tsx';
 import { McpIconScope, McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
-import { useLiveWorkMotion } from './live-work-motion.ts';
+import { useLiveToolTransition, useLiveWorkMotion } from './live-work-motion.ts';
 import { focusLiveTool } from './box-focus.ts';
 import { CopyButton } from './CopyButton.tsx';
 import { EmbeddedImage } from './EmbeddedImage.tsx';
@@ -512,6 +512,7 @@ function LiveActivityPreview({ step, messages, tools, offset }: Pick<ActivityPro
   const child = block?.type === 'toolCall' ? Object.entries(tools).findLast(([id, tool]) => id.startsWith(block.id + '/') && tool.running) : undefined;
   const id = child?.[0] ?? (block?.type === 'toolCall' ? block.id : undefined);
   const execution = id ? tools[id] : undefined;
+  const slot = useLiveToolTransition(id);
   const server = toolIntegration(execution);
   const name = execution?.toolName ?? (block?.type === 'toolCall' ? block.name : '');
   const title = useMcpToolTitle(server, name);
@@ -521,11 +522,11 @@ function LiveActivityPreview({ step, messages, tools, offset }: Pick<ActivityPro
   if (!block || block.type === 'text' || block.type === 'progress') return null;
   if (block.type === 'toolCall') {
     const hint = presentation.customHeadline ? presentation.hint : title ?? presentation.hint;
-    return <div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><button type="button" className="live-action live-tool" data-tool-id={id} data-tool-state={state} aria-haspopup="dialog"
+    return <div className="live-preview-slot" ref={slot}><div className="live-work-preview activity-row" data-activity-key={step.key} aria-live="polite"><button type="button" className="live-action live-tool" data-tool-id={id} data-tool-state={state} aria-haspopup="dialog"
       onClick={event => inspect({ id: id!, name, args: execution?.args ?? block.arguments, sourceKey: messageKey(message!, offset + step.message), trigger: event.currentTarget })}>
       <ToolIcon kind={presentation.icon} customIcon={presentation.customIcon} rule={presentation.rule} server={server} /><ToolHeadline label={presentation.label} hint={hint} working={presentation.working} command={presentation.kind === 'command'} />
       <ToolCallDuration execution={execution} state={state} />
-    </button></div>;
+    </button></div></div>;
   }
   const reasoning = block.source === 'reasoning';
   const latest = reasoning ? reasoningRows(block.thinking, true, block.summaryParts).at(-1) : undefined;

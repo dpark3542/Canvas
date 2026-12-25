@@ -112,7 +112,7 @@ test('the open chat fetches all older pages without mounting them before scrolli
     const transcript = page.getByLabel('Conversation', { exact: true });
     await expect(transcript.getByText('History reply 75', { exact: true })).toBeInViewport();
     await expect(page.getByRole('textbox', { name: 'Prompt', exact: true })).toBeEditable();
-    expect(requests('thread/resume').map(call => call.params)).toEqual([{ threadId: target.id, excludeTurns: true, config: { 'tools.update_plan.enabled': true } }]);
+    expect(requests('thread/resume').map(call => call.params)).toEqual([{ threadId: target.id, developerInstructions: expect.stringContaining('Session guidance.'), excludeTurns: true, config: { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto', 'features.concurrent_reasoning_summaries': false } }]);
     // All 76 native turns are fetched, but only the recent page is rendered
     // until the reader actually scrolls back.
     await expect.poll(() => app.agent.view.transcript.messages.length).toBe(152);

@@ -1,6 +1,5 @@
 import { mixedQuotedSearch } from './shell-quoting-fixture.ts';
 import type { GoalStatus, ThreadGoal } from '../goals.ts';
-import { assumptionStatement, hardPermission } from '../contexts.ts';
 import { randomUUID } from 'node:crypto';
 import type { CodexExitToolHandler, CodexDisconnectListener, CodexNotification, CodexNotificationListener, CodexNoticeListener, CodexRpc } from '../server/codex.ts';
 
@@ -44,10 +43,11 @@ export class FakeCodex implements CodexRpc {
   mcpServerStatuses: unknown[] = [];
   omitEmptyThreadsFromList = false;
   readonly backgroundRequests: Array<{ method: string; params: unknown }> = [];
+  readonly configuredInstructions = new Map<string, string>();
   readonly rootPromptInjections: Array<{ threadId: string; items: unknown[] }> = [];
   readonly progressInjections: string[] = [];
   readonly folderPromptInjections: Array<{ threadId: string; items: unknown[] }> = [];
-  readonly contextInjections: Array<{ threadId: string; items: unknown[] }> = [];
+  readonly otherInjections: Array<{ threadId: string; items: unknown[] }> = [];
   private ephemeralThreads = new Set<string>();
   backgroundTransform?: (input: Record<string, unknown>) => unknown | Promise<unknown>;
 
@@ -141,12 +141,7 @@ export class FakeCodex implements CodexRpc {
         const source = inputText(Array.isArray(params.input) ? params.input : []);
         const data = record(JSON.parse(source.split('\n\n').at(-1)!));
         const answer = this.backgroundTransform ? await this.backgroundTransform(data) :
-          typeof data.sourceMessage === 'string'
-            ? { changes: data.sourceMessage.split(/(?<=[.!?])\s+|\n+/).map(text => text.trim()).flatMap(text => {
-                const kind = assumptionStatement.test(text) ? 'assumption' : hardPermission(text) ? 'guardrail' : undefined;
-                return kind ? [{ op: 'add', id: '', quote: text, kind, text }] : [];
-              }) }
-            : { text: data.note };
+          { text: data.note };
         return { turn: { id: this.id('background-turn'), status: 'completed', items: [{ type: 'agentMessage', id: this.id('background-item'), text: JSON.stringify(answer) }] } } as T;
       }
       if (method === 'thread/unsubscribe') this.ephemeralThreads.delete(params.threadId);
@@ -167,7 +162,7 @@ export class FakeCodex implements CodexRpc {
         ] });
         return {} as T;
       }
-      (contents.includes('Session guidance.') ? this.rootPromptInjections : contents.includes('Canvas folder start prompts (user-level instructions).') ? this.folderPromptInjections : this.contextInjections).push({ threadId: thread.id, items });
+      (contents.includes('Session guidance.') ? this.rootPromptInjections : contents.includes('Canvas folder start prompts (user-level instructions).') ? this.folderPromptInjections : this.otherInjections).push({ threadId: thread.id, items });
       return {} as T;
     }
     this.requests.push({ method, params: copy(params) });
@@ -189,6 +184,7 @@ export class FakeCodex implements CodexRpc {
           modelProvider: typeof provider === 'string' ? provider : 'openai',
           reasoningEffort: typeof config.model_reasoning_effort === 'string' ? config.model_reasoning_effort : 'medium', createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' }, turns: [], queue: [], forkedFromId: null };
         this.threads.set(thread.id, thread);
+        if (typeof params.developerInstructions === 'string') this.configuredInstructions.set(thread.id, params.developerInstructions);
         if (config['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         if (config['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
         this.emit('thread/started', { thread: this.publicThread(thread) });
@@ -215,6 +211,7 @@ export class FakeCodex implements CodexRpc {
       case 'thread/resume': {
         const thread = this.requireThread(params);
         this.detached.delete(thread.id);
+        if (typeof params.developerInstructions === 'string') this.configuredInstructions.set(thread.id, params.developerInstructions);
         if (record(params.config)['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         if (record(params.config)['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
         if (this.updateTimestampOnResume) thread.recencyAt = thread.updatedAt = this.now();
@@ -294,6 +291,7 @@ export class FakeCodex implements CodexRpc {
           createdAt: now, updatedAt: now, recencyAt: now, status: { type: 'idle' },
         };
         this.threads.set(thread.id, thread);
+        if (typeof params.developerInstructions === 'string') this.configuredInstructions.set(thread.id, params.developerInstructions);
         if (config['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         if (config['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
         const goal = this.goals.get(source.id);

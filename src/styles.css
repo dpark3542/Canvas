@@ -126,11 +126,11 @@ button.inline-preference-row > :last-child { min-width: 0; padding: 2px 5px; tex
 .directory-suggestions li svg { flex: none; }
 .directory-suggestions li span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .inline-preference [role="alert"] { display: block; margin: 3px 8px; font-size: 12px; color: var(--error); }
-.context-switch { width: 100%; padding: 7px 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; color: var(--text); }
-.context-switch-track { position: relative; width: 25px; height: 15px; flex: none; border: 1px solid var(--muted); border-radius: 999px; }
-.context-switch-track::before { content: ''; position: absolute; inset: 2px auto auto 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
-.context-switch[aria-checked="true"] .context-switch-track { background: var(--button); border-color: var(--button); }
-.context-switch[aria-checked="true"] .context-switch-track::before { transform: translateX(10px); background: var(--button-text); }
+.settings-switch { width: 100%; padding: 7px 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; color: var(--text); }
+.settings-switch-track { position: relative; width: 25px; height: 15px; flex: none; border: 1px solid var(--muted); border-radius: 999px; }
+.settings-switch-track::before { content: ''; position: absolute; inset: 2px auto auto 2px; width: 9px; height: 9px; border-radius: 50%; background: var(--muted); }
+.settings-switch[aria-checked="true"] .settings-switch-track { background: var(--button); border-color: var(--button); }
+.settings-switch[aria-checked="true"] .settings-switch-track::before { transform: translateX(10px); background: var(--button-text); }
 .hook-count { position: absolute; inset-block-start: -3px; inset-inline-end: -3px; padding: 0 3px; border-radius: 9px; background: color-mix(in srgb, var(--sidebar-running) 14%, var(--surface)); color: var(--sidebar-running); font-size: 10px; line-height: 13px; }
 .hook-row { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .hook-row[data-review] { border-color: color-mix(in srgb, var(--sidebar-running) 30%, var(--border)); }
@@ -157,21 +157,14 @@ main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; m
 .right-pane-body { padding: 3px 1px 12px; }
 .right-pane-status { color: var(--muted); font-size: 12px; line-height: 1.55; margin: 4px 0; }
 .private-notes { display: block; width: 100%; min-height: 72px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--surface); font-size: 13px; line-height: 1.5; }
-.right-pane-copy { color: var(--muted); font-size: 12px; padding: 5px 6px; margin: 0 0 5px; }
-.context-list, .bookmark-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
-.context-list li, .bookmark-list li { display: flex; align-items: flex-start; gap: 7px; min-width: 0; padding: 7px; border-radius: 7px; color: var(--activity-text); font-size: 13px; line-height: 1.45; }
-.context-list li:hover, .bookmark-list li:hover { background: var(--hover); }
-.context-list li > span, .bookmark-target { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.bookmark-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
+.bookmark-list li { display: flex; align-items: flex-start; gap: 7px; min-width: 0; padding: 7px; border-radius: 7px; color: var(--activity-text); font-size: 13px; line-height: 1.45; }
+.bookmark-list li:hover { background: var(--hover); }
+.bookmark-target { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .bookmark-target { display: flex; align-items: flex-start; gap: 6px; padding: 0; text-align: left; color: inherit; }
 .bookmark-target:hover { color: var(--text); }
 .bookmark-list li svg { flex-shrink: 0; margin-top: 2px; }
-.context-list li > button, .bookmark-list li > button:not(.bookmark-target) { flex: 0 0 auto; display: grid; place-items: center; width: 24px; height: 24px; padding: 3px; color: var(--muted); }
-.context-list li > button + button { margin-left: -5px; }
-.context-editor { width: 100%; min-width: 0; }
-.context-editor input { width: 100%; min-width: 0; padding: 6px 8px; border: 1px solid var(--border); border-radius: 6px; color: var(--text); background: var(--surface); }
-.context-editor-actions { display: flex; justify-content: flex-end; gap: 3px; margin-top: 5px; }
-.context-editor-actions button { padding: 4px 8px; font-size: 12px; }
-.context-editor-actions button[type="submit"] { background: var(--button); color: var(--button-text); }
+.bookmark-list li > button:not(.bookmark-target) { flex: 0 0 auto; display: grid; place-items: center; width: 24px; height: 24px; padding: 3px; color: var(--muted); }
 .bookmark-list li > button:not(.bookmark-target) { color: var(--text); }
 .session-header { display: flex; align-items: center; padding: 10px 20px; gap: 8px; min-height: 52px; font-size: 14px; flex-shrink: 0; }
 .session-header > strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -76,7 +76,7 @@ test('Double Shift previews only messages and jumps to a match in an earlier pag
   } finally { await app.close(); await fixture.close(); }
 });
 
-test('Search All includes saved notes, Context, and bookmark labels without sending note contents', async ({ page }) => {
+test('Search All includes saved notes and bookmark labels without sending note contents', async ({ page }) => {
   const fixture = await createFixture();
   const first = fixture.codex.seedHistory(fixture.cwd, 1);
   const target = fixture.codex.seedHistory(fixture.otherCwd, 1);
@@ -84,12 +84,9 @@ test('Search All includes saved notes, Context, and bookmark labels without send
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     const privateText = 'Notebook needle: private payload';
-    const contextText = 'Do not edit files in the needle directory.';
     const bookmarkText = 'Needle diagram';
     await app.metadata.update(metadata => ({
       ...metadata, archivedSessions: [archived.path],
-      contextEnabled: true,
-      sessionContexts: { [target.path]: [{ id: 'guardrail', kind: 'guardrail', text: contextText }] },
       sessionBookmarks: { [target.path]: [{ id: 'diagram-key', kind: 'diagram', label: bookmarkText, updated: 1, source: 'opaque-marker' }] },
     }));
     await app.agent.rename(target.path, 'Research thread');
@@ -115,28 +112,27 @@ test('Search All includes saved notes, Context, and bookmark labels without send
     }
     await search('nEeDlE');
     const results = dialog.getByRole('option');
-    await expect(results).toHaveCount(3);
-    await expect(results.locator('mark')).toHaveText(['needle', 'needle', 'Needle']);
+    await expect(results).toHaveCount(2);
+    await expect(results.locator('mark')).toHaveText(['needle', 'Needle']);
     await expect(results.filter({ hasText: privateText })).toContainText('Note');
-    await expect(results.filter({ hasText: contextText })).toContainText('Context');
     await expect(results.filter({ hasText: bookmarkText })).toContainText('Bookmark');
-    await expect(results.filter({ hasText: 'Research thread' })).toHaveCount(3);
+    await expect(results.filter({ hasText: 'Research thread' })).toHaveCount(2);
     await expect.poll(() => searchRequests.length).toBeGreaterThan(0);
     expect(searchRequests.join('\n')).not.toContain('private');
     expect(app.agent.view.state?.sessionId).toBe(first.id);
 
     const preview = dialog.getByRole('region', { name: 'Result preview' });
     const go = preview.getByRole('button', { name: 'Go to source' });
-    // Arrow navigation previews Context. Go to source opens the collapsed section.
+    // Preview the bookmark without changing chats, then navigate to its source.
     await dialog.getByRole('combobox').press('ArrowDown');
     await dialog.getByRole('combobox').press('Enter');
-    await expect(preview.getByText(contextText, { exact: true })).toBeVisible();
+    await expect(preview.getByText(bookmarkText, { exact: true })).toBeVisible();
     expect(app.agent.view.state?.sessionId).toBe(first.id);
     await go.click();
     await expect(dialog).toHaveCount(0);
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
-    await expect(pane.locator('[data-detail-kind="context"]')).toHaveJSProperty('open', true);
-    await expect(pane.locator('[data-detail-id="guardrail"]')).toBeFocused();
+    await expect(pane.locator('[data-detail-kind="bookmark"]')).toHaveJSProperty('open', true);
+    await expect(pane.locator('[data-detail-id="diagram-key"]')).toBeFocused();
     expect(app.agent.view.state?.sessionId).toBe(target.id);
 
     await search('needle diagram');

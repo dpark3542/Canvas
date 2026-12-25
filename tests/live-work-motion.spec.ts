@@ -60,6 +60,7 @@ test('live tools keep their icon through completion while arrivals respect reduc
     await page.emulateMedia({ reducedMotion: 'reduce' });
     fixture.codex.startTerminal(thread, '8102', 'npm run build ' + 'x'.repeat(1500));
     await expect(live.locator('.live-work-preview')).toContainText('npm script: build');
+    await expect(live.locator('.live-preview-ghost')).toHaveCount(0);
     await expect(live.locator('.live-work-preview .tool-symbol svg')).toHaveCSS('animation-name', 'none');
     fixture.codex.finishTerminal('8102', false, 1);
     await expect(live.locator('.live-work-preview .live-tool')).toHaveAttribute('data-tool-state', 'error');
@@ -102,7 +103,7 @@ for (const planned of [false, true]) test(`replacing a completed live call after
     fixture.codex.finishTerminal('8201');
     await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'complete');
     // Let the initial arrival settle before observing the entire gap and replacement.
-    await expect.poll(() => preview.evaluate(el => el.getAnimations().length)).toBe(0);
+    await expect.poll(() => preview.evaluate(el => el.getAnimations({ subtree: true }).filter(animation => animation.id.startsWith('canvas-live-preview') || animation.id === 'canvas-tool-arrival').length)).toBe(0);
     const initial = await preview.evaluate(el => {
       const scroller = el.closest('.conversation')!;
       return { height: el.getBoundingClientRect().height, scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight };
@@ -110,13 +111,24 @@ for (const planned of [false, true]) test(`replacing a completed live call after
     expect(initial.height).toBeGreaterThanOrEqual(28);
     expect(initial.scrollTop).toBeGreaterThan(0);
     await page.evaluate(() => {
-      type Sample = { height: number; scrollTop: number; scrollHeight: number; text: string };
+      type Sample = { height: number; scrollTop: number; scrollHeight: number; text: string; ghost: string; incomingOpacity: number; outgoingOpacity: number; ghostCount: number; ghostsInert: boolean; liveButtons: number };
       const browser = window as Window & { workSamples?: Sample[]; sampleFrame?: number };
       browser.workSamples = [];
       const sample = () => {
         const row = document.querySelector('.work-log[data-work-state="working"] .live-work-preview');
         const scroller = document.querySelector('.conversation')!;
-        browser.workSamples!.push({ height: row?.getBoundingClientRect().height ?? 0, scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight, text: row?.textContent ?? '' });
+        const slot = row?.parentElement;
+        const ghosts = slot?.querySelectorAll<HTMLElement>('.live-preview-ghost') ?? [];
+        const ghost = ghosts[0];
+        const button = row?.querySelector('button.live-tool');
+        browser.workSamples!.push({
+          height: row?.getBoundingClientRect().height ?? 0, scrollTop: scroller.scrollTop, scrollHeight: scroller.scrollHeight,
+          text: row?.textContent ?? '', ghost: ghost?.textContent ?? '',
+          incomingOpacity: button ? Number(getComputedStyle(button).opacity) : 1,
+          outgoingOpacity: ghost ? Number(getComputedStyle(ghost).opacity) : 0,
+          ghostCount: ghosts.length, ghostsInert: !ghost || (ghost.inert && ghost.getAttribute('aria-hidden') === 'true' && !ghost.querySelector('[data-tool-id], button')),
+          liveButtons: slot?.querySelectorAll('button.live-tool').length ?? 0,
+        });
         browser.sampleFrame = requestAnimationFrame(sample);
       };
       sample();
@@ -127,14 +139,19 @@ for (const planned of [false, true]) test(`replacing a completed live call after
     fixture.codex.startTerminal(thread, '8202', 'echo second-call');
     await expect(preview).toContainText('echo second-call');
     await expect(preview.locator('.live-tool')).toHaveAttribute('data-tool-state', 'running');
-    await page.waitForTimeout(220);
+    await expect(live.locator(".live-preview-ghost")).toHaveCount(0);
     const samples = await page.evaluate(() => {
-      const browser = window as Window & { workSamples?: { height: number; scrollTop: number; scrollHeight: number; text: string }[]; sampleFrame?: number };
+      const browser = window as Window & { workSamples?: { height: number; scrollTop: number; scrollHeight: number; text: string; ghost: string; incomingOpacity: number; outgoingOpacity: number; ghostCount: number; ghostsInert: boolean; liveButtons: number }[]; sampleFrame?: number };
       cancelAnimationFrame(browser.sampleFrame!);
       return browser.workSamples!;
     });
     expect(samples.some(sample => sample.text.includes('echo first-call'))).toBe(true);
     expect(samples.some(sample => sample.text.includes('echo second-call'))).toBe(true);
+    // The previous call remains visible in a noninteractive paint layer
+    // while the new call fades in. A one-sided fade or hard swap cannot pass.
+    expect(samples.some(sample => sample.text.includes('echo second-call') && sample.ghost.includes('echo first-call') &&
+      sample.incomingOpacity > 0 && sample.incomingOpacity < 1 && sample.outgoingOpacity > 0 && sample.outgoingOpacity < 1)).toBe(true);
+    expect(samples.every(sample => sample.ghostCount <= 1 && sample.ghostsInert && sample.liveButtons === 1)).toBe(true);
     expect(Math.min(...samples.map(sample => sample.height))).toBeGreaterThanOrEqual(initial.height - 1);
     expect(Math.max(...samples.map(sample => Math.abs(sample.scrollHeight - initial.scrollHeight)))).toBeLessThanOrEqual(1);
     expect(Math.max(...samples.map(sample => Math.abs(sample.scrollTop - initial.scrollTop)))).toBeLessThanOrEqual(1);

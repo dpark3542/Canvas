@@ -40,7 +40,7 @@ export function listenForDoubleShift(open: () => void) {
 type Response = { results: SearchResult<SearchMessage>[]; incomplete: boolean };
 type Hit = Response['results'][number] | ReturnType<typeof searchDetails>[number] | CustomSearchResult;
 
-const labels = { note: 'Note', context: 'Context', bookmark: 'Bookmark', custom: 'JSON' } as const;
+const labels = { note: 'Note', bookmark: 'Bookmark', custom: 'JSON' } as const;
 
 function resultLabel({ target }: Hit) {
   return target.kind === 'message' ? (target.role === 'user' ? 'You' : 'Agent') : labels[target.kind];

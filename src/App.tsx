@@ -732,7 +732,6 @@ export function App() {
   const previewSession = sessionPreview && sessions.find(session => session.path === sessionPreview.path);
   const title = previewSession ? sessionTitle(previewSession) : view.state?.sessionName || (selected ? sessionTitle(selected) : 'New chat');
   const hasMessages = visibleMessages(view.transcript.messages).length > 0;
-  const sessionContexts = active ? metadata?.sessionContexts[active] ?? [] : [];
   const sessionReview = sessionId ? metadata?.sessionReviews?.[sessionId] : undefined;
   const sessionBookmarks = active ? metadata?.sessionBookmarks[active] ?? [] : [];
   const toggleBookmark = useCallback((bookmark: Bookmark) => {
@@ -754,16 +753,6 @@ export function App() {
       report(error);
     });
   }, [active, metadata]);
-  async function changeContext(operation: { id: string; type: 'remove' } | { id: string; type: 'replace'; text: string }) {
-    if (!active || !metadata) return false;
-    try {
-      setMetadata(await api<Metadata>('/api/context', { path: active, operation }));
-      return true;
-    } catch (error) {
-      report(error);
-      return false;
-    }
-  }
   function openSearchResult(result: SearchResult) {
     setSearchOpen(false);
     const { target, path } = result;
@@ -772,7 +761,7 @@ export function App() {
       setDetailSearchFocus(undefined);
     } else {
       setSearchFocus(undefined);
-      setDetailSearchFocus(target.kind === 'context' && metadata?.contextEnabled !== true ? undefined : { path, target });
+      setDetailSearchFocus({ path, target });
     }
     if (narrow) { setMobileSidebarOpen(false); setRightPaneOpen(false); }
     if (result.path !== active) perform(async () => {
@@ -841,7 +830,7 @@ export function App() {
     </div>}
     {metadata && rightPaneOpen && !narrow && <SidebarResize side="right" width={rightWidth} max={rightMax} onResize={previewDetailsWidth} onCommit={saveDetailsWidth} />}
     {drawer === 'details' && <button className="details-backdrop" aria-label="Dismiss conversation details" tabIndex={-1} onClick={() => setRightPaneOpen(false)} />}
-    {metadata && rightPaneOpen && !sessionPreview && <RightPane searchFocus={detailSearchFocus?.path === active ? detailSearchFocus?.target : undefined} onSearchFocusDone={finishDetailSearch} sessionId={sessionId} contextEnabled={metadata.contextEnabled === true} notePolishEnabled={metadata.notePolishEnabled === true} contexts={sessionContexts} bookmarks={sessionBookmarks} onRemoveContext={id => { void changeContext({ id, type: 'remove' }); }} onEditContext={(id, text) => changeContext({ id, type: 'replace', text })} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={toggleDetailsPane} />}
+    {metadata && rightPaneOpen && !sessionPreview && <RightPane searchFocus={detailSearchFocus?.path === active ? detailSearchFocus?.target : undefined} onSearchFocusDone={finishDetailSearch} sessionId={sessionId} notePolishEnabled={metadata.notePolishEnabled === true} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={toggleDetailsPane} />}
     {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
     {modal?.kind === 'folder' && metadata && <FolderDialog folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async name => {

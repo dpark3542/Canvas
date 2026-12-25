@@ -1,7 +1,7 @@
 export const searchQueryLimit = 200;
 export const searchResultLimit = 50;
 
-export type SearchDetail = { kind: 'note' | 'context' | 'bookmark'; id: string };
+export type SearchDetail = { kind: 'note' | 'bookmark'; id: string };
 export type SearchMessage = { kind: 'message'; role: 'user' | 'assistant'; entryId: string };
 export type SearchTarget = SearchMessage | SearchDetail;
 export type SearchResult<T extends SearchTarget = SearchTarget> = {

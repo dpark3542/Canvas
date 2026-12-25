@@ -3,14 +3,12 @@ import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
-import { MetadataStore, SESSION_PAGE_SIZE, Sessions, expandPath, validatePreferences, validateSessionBookmarks, validateSessionContexts } from '../server/sessions.ts';
+import { MetadataStore, SESSION_PAGE_SIZE, Sessions, expandPath, validatePreferences, validateSessionBookmarks } from '../server/sessions.ts';
 import { FakeCodex } from './fake-codex.ts';
 
 test('path expansion and Canvas metadata validation remain local and strict', () => {
   assert.equal(expandPath('relative', 'C:/workspace').toLowerCase().endsWith(`workspace${sep}relative`), true);
   assert.throws(() => validatePreferences({}), /Invalid/);
-  assert.deepEqual(validateSessionContexts(undefined), {});
-  assert.throws(() => validateSessionContexts({ x: [{ id: '', kind: 'focus', text: 'x' }] }), /Invalid/);
   assert.deepEqual(validateSessionBookmarks(undefined), {});
   assert.throws(() => validateSessionBookmarks({ x: [{ id: 'x', source: 's', kind: 'bad', label: 'l', updated: 1 }] }), /Invalid/);
 });

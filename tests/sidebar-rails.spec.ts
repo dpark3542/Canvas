@@ -75,7 +75,7 @@ test('resizes the Details sidebar by pointer and keyboard independently from the
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
-    await app.metadata.update(value => ({ ...value, sidebarWidth: 318, notePolishEnabled: true, contextEnabled: false }));
+    await app.metadata.update(value => ({ ...value, sidebarWidth: 318, notePolishEnabled: true }));
     await app.agent.open({ cwd: fixture.cwd });
     await page.goto(`${app.url}/#${app.token}`);
     const openDetails = page.getByRole('button', { name: 'Open conversation details' });
@@ -97,7 +97,7 @@ test('resizes the Details sidebar by pointer and keyboard independently from the
     expect(app.metadata.get().rightPaneWidth).toBeUndefined();
     await page.mouse.up();
     await expect.poll(() => app.metadata.get().rightPaneWidth).toBe(372);
-    expect(app.metadata.get()).toMatchObject({ sidebarWidth: 318, notePolishEnabled: true, contextEnabled: false });
+    expect(app.metadata.get()).toMatchObject({ sidebarWidth: 318, notePolishEnabled: true });
 
     // The arrow keys move the divider in their direction, so Left widens Details.
     await resize.press('ArrowLeft');

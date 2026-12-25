@@ -44,7 +44,7 @@ test('all agent APIs require launch authentication and same-origin mutation head
   assert.equal(rebinding, 403);
   assert.equal((await fetch(app.url + '/api/bootstrap', { headers: { Cookie: 'canvas_bad=wrong' } })).status, 401);
   assert.equal((await post('/api/command', { ...trusted, Cookie }, { sessionId: 'x', command: { type: 'bash', command: 'echo must-not-run' } })).status, 400);
-  assert.equal((await post('/api/context', { ...trusted, Cookie }, { path: '/not-a-known-session', contexts: [] })).status, 400);
+  assert.equal((await post('/api/context', { ...trusted, Cookie }, { path: '/not-a-known-session', contexts: [] })).status, 404);
   assert.equal((await post('/api/bookmarks', { ...trusted, Cookie }, { path: '/not-a-known-session', bookmarks: [] })).status, 400);
   assert.equal((await post('/api/approval', { ...trusted, Cookie }, { threadId: 'x', id: 'request', decision: 'allow' })).status, 404);
   assert.equal((await fetch(app.url + '/.canvas/ui.json', { headers: { Cookie } })).status, 404);

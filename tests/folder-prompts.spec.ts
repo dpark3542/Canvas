@@ -35,7 +35,8 @@ test('folder menu edits, cancels, and clears a multiline session start prompt', 
     await page.getByRole('button', { name: 'Send prompt' }).click();
     await expect(page.getByText('Fixture reply: Actual question.')).toBeVisible();
     await expect(page.locator('.conversation')).not.toContainText('Show the assumptions.');
-    expect(JSON.stringify(fixture.codex.folderPromptInjections)).toContain('Show the assumptions.');
+    expect(fixture.codex.configuredInstructions.get(app.agent.view.state!.sessionId)).toContain('Show the assumptions.');
+    expect(fixture.codex.folderPromptInjections).toEqual([]);
 
     await openEditor();
     await field.fill('');

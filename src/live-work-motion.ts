@@ -13,6 +13,71 @@ function animateActivityArrival(target: HTMLElement) {
   motion.id = 'canvas-tool-arrival';
 }
 
+// A compact tool row is a stable layout slot. Keep one visual-only snapshot
+// of its last committed contents; the real button always represents the
+// latest native call. Crossfade/translate the two paint layers without
+// inserting a second row or another inspectable tool.
+export function useLiveToolTransition(id: string | undefined) {
+  const slot = useRef<HTMLDivElement>(null);
+  const previous = useRef<{ id: string; visual: HTMLElement } | undefined>(undefined);
+  const cleanup = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => () => cleanup.current?.(), []);
+  useLayoutEffect(() => {
+    const container = slot.current;
+    const button = container?.querySelector<HTMLButtonElement>(':scope > .live-work-preview > button.live-tool');
+    const before = previous.current;
+    if (!id || !container || !button) {
+      cleanup.current?.();
+      previous.current = undefined;
+      return;
+    }
+    // A detached, noninteractive visual snapshot, not another tool instance.
+    const visual = document.createElement('div');
+    visual.className = 'live-action live-preview-copy';
+    for (const child of button.childNodes) visual.append(child.cloneNode(true));
+    for (const element of visual.querySelectorAll('[id], [data-tool-id], [data-activity-key]')) {
+      element.removeAttribute('id');
+      element.removeAttribute('data-tool-id');
+      element.removeAttribute('data-activity-key');
+    }
+    previous.current = { id, visual };
+    if (reducedMotion()) { cleanup.current?.(); return; }
+    if (!before || before.id === id) return;
+
+    cleanup.current?.();
+    const ghost = document.createElement('div');
+    ghost.className = 'live-preview-ghost';
+    ghost.setAttribute('aria-hidden', 'true');
+    ghost.inert = true;
+    ghost.append(before.visual);
+    container.append(ghost);
+    container.dataset.liveTransitioning = 'true';
+    // Only the contents move: the row's geometry never changes.
+    const options = { duration: 220, easing, fill: 'both' as const };
+    const outgoing = ghost.animate([
+      { opacity: 1, transform: 'translateY(0)' },
+      { opacity: 0, transform: 'translateY(-5px)' },
+    ], options);
+    const incoming = button.animate([
+      { opacity: 0, transform: 'translateY(5px)' },
+      { opacity: 1, transform: 'translateY(0)' },
+    ], options);
+    outgoing.id = 'canvas-live-preview-out';
+    incoming.id = 'canvas-live-preview-in';
+    const finish = () => {
+      if (cleanup.current !== finish) return;
+      cleanup.current = undefined;
+      outgoing.cancel();
+      incoming.cancel();
+      ghost.remove();
+      delete container.dataset.liveTransitioning;
+    };
+    cleanup.current = finish;
+    incoming.onfinish = finish;
+  });
+  return slot;
+}
+
 // Use tool identity, not the rendered label or elapsed time. Opening a
 // disclosure, streaming output or revisiting a turn isn't a new call.
 export function useLiveWorkMotion(live: boolean, toolIds: string[], disclosed: boolean) {
@@ -66,7 +131,7 @@ export function useLiveWorkMotion(live: boolean, toolIds: string[], disclosed: b
     }
     for (const target of targets) {
       if ([...targets].some(other => other !== target && other.contains(target))) continue;
-      animateActivityArrival(target);
+      if (!target.closest('[data-live-transitioning]')) animateActivityArrival(target);
     }
   }, [live, toolsKey]);
 

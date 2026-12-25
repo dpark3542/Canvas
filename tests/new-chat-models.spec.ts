@@ -27,7 +27,7 @@ test('new chats display actual Codex defaults before creating a thread and use p
     await prompt.press('Enter');
     await expect(page.locator('.message.user')).toHaveText(/Use the choice on my first turn/);
     const start = fixture.requests.find(r => r.method === 'thread/start');
-    expect(start?.params).toEqual({ cwd: fixture.cwd, dynamicTools: [exitTool], model: 'fixture', modelProvider: 'openai', config: { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto', 'features.concurrent_reasoning_summaries': false, model_reasoning_effort: 'high' } });
+    expect(start?.params).toEqual({ cwd: fixture.cwd, developerInstructions: expect.stringContaining('Session guidance.'), dynamicTools: [exitTool], model: 'fixture', modelProvider: 'openai', config: { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto', 'features.concurrent_reasoning_summaries': false, model_reasoning_effort: 'high' } });
     await expect(model).toHaveValue(value('fixture'));
     await expect(thinking).toHaveValue('high');
   } finally { await app.close(); await fixture.close(); }
@@ -44,7 +44,7 @@ test('an untouched first draft leaves model and thinking defaults to Codex', asy
     await prompt.fill('Use defaults');
     await prompt.press('Enter');
     await expect(page.locator('.message.user')).toHaveText(/Use defaults/);
-    expect(fixture.requests.find(r => r.method === 'thread/start')?.params).toEqual({ cwd: fixture.cwd, dynamicTools: [exitTool], config: { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto', 'features.concurrent_reasoning_summaries': false } });
+    expect(fixture.requests.find(r => r.method === 'thread/start')?.params).toEqual({ cwd: fixture.cwd, developerInstructions: expect.stringContaining('Session guidance.'), dynamicTools: [exitTool], config: { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto', 'features.concurrent_reasoning_summaries': false } });
   } finally { await app.close(); await fixture.close(); }
 });
 

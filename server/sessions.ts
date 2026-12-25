@@ -1,9 +1,8 @@
-import { eligibleContext } from '../contexts.ts';
 import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { isThinkingLevel, sidebarSizes, type Bookmark, type ContextItem, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
+import { isThinkingLevel, sidebarSizes, type Bookmark, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
 import { folderPromptLimit, inheritFolderDirectories, UNSORTED, unsortedFolder } from '../folders.ts';
 import { isToolIconPath, validateToolRenderingRules } from '../tool-rendering.ts';
 import { readToolRenderingFiles } from './tool-rendering-files.ts';
@@ -48,7 +47,6 @@ export function validatePreferences(input: unknown): Preferences {
   if (!Array.isArray(p.groups) || typeof p.sidebarCollapsed !== 'boolean' || typeof p.ungroupedCollapsed !== 'boolean' ||
       !p.sessionGroups || typeof p.sessionGroups !== 'object' || Array.isArray(p.sessionGroups)) throw new Error('Invalid sidebar preferences.');
   if (p.sidebarWidth !== undefined && (!Number.isFinite(p.sidebarWidth) || p.sidebarWidth < sidebarSizes.min || p.sidebarWidth > sidebarSizes.max)) throw new Error('Invalid sidebar width.');
-  if (p.contextEnabled !== undefined && typeof p.contextEnabled !== 'boolean') throw new Error('Invalid Context setting.');
   if (p.notePolishEnabled !== undefined && typeof p.notePolishEnabled !== 'boolean') throw new Error('Invalid Notes setting.');
   if (p.autoUpdateEnabled !== undefined && typeof p.autoUpdateEnabled !== 'boolean') throw new Error('Invalid auto-update setting.');
   const ids = new Set<string>();
@@ -78,34 +76,13 @@ export function validatePreferences(input: unknown): Preferences {
   }));
   if (p.sessionOrder !== undefined && (!Array.isArray(p.sessionOrder) || p.sessionOrder.length > 5_000 ||
       p.sessionOrder.some(path => typeof path !== 'string' || !path || path.length > 256))) throw new Error('Invalid chat order.');
-  return { groups: inheritFolderDirectories(groups), sessionGroups, ...(p.sessionOrder !== undefined ? { sessionOrder: [...new Set(p.sessionOrder)] } : {}), ...(p.contextEnabled !== undefined ? { contextEnabled: p.contextEnabled } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
+  return { groups: inheritFolderDirectories(groups), sessionGroups, ...(p.sessionOrder !== undefined ? { sessionOrder: [...new Set(p.sessionOrder)] } : {}), ...(p.notePolishEnabled !== undefined ? { notePolishEnabled: p.notePolishEnabled } : {}), ...(p.autoUpdateEnabled !== undefined ? { autoUpdateEnabled: p.autoUpdateEnabled } : {}), sidebarCollapsed: p.sidebarCollapsed, ...(p.sidebarWidth !== undefined ? { sidebarWidth: p.sidebarWidth } : {}), ungroupedCollapsed: byId.get(UNSORTED)!.collapsed };
 }
 
 // This width is persisted independently from the full sidebar preference form.
 export function validateRightPaneWidth(value: unknown): number {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < sidebarSizes.min || value > sidebarSizes.max) throw new Error('Invalid Details sidebar width.');
   return value;
-}
-
-export function validateSessionContexts(value: unknown): Record<string, ContextItem[]> {
-  if (value === undefined) return {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid session contexts.');
-  const result: Record<string, ContextItem[]> = {};
-  let count = 0;
-  for (const [path, entries] of Object.entries(value)) {
-    if (!path || !Array.isArray(entries) || entries.length > 100) throw new Error('Invalid session contexts.');
-    result[path] = entries.map(entry => {
-      if (!entry || typeof entry !== 'object') throw new Error('Invalid session context.');
-      const item = entry as ContextItem;
-      if (typeof item.id !== 'string' || !item.id || item.id.length > 600 || !['focus', 'guardrail', 'assumption'].includes(item.kind) ||
-          typeof item.text !== 'string' || !item.text.trim() || item.text.length > 320) throw new Error('Invalid session context.');
-      return { id: item.id, kind: item.kind, text: item.text.trim() };
-    });
-    result[path] = result[path].filter(eligibleContext);
-    count += entries.length;
-    if (count > 5_000) throw new Error('Too many session contexts.');
-  }
-  return result;
 }
 
 export function validateSessionBookmarks(value: unknown): Record<string, Bookmark[]> {
@@ -189,7 +166,7 @@ function validateSessionReviews(value: unknown): Record<string, SessionReview> {
 
 export class MetadataStore {
   private value: Metadata = {
-    version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionContexts: {}, sessionBookmarks: {},
+    version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionBookmarks: {},
   };
   private fileToolRenderingRules: NonNullable<Metadata['toolRenderingRules']> = [];
   private toolRenderingFingerprint?: string;
@@ -207,7 +184,7 @@ export class MetadataStore {
       if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(value => !value || !Number.isSafeInteger(value.completed) || !Number.isSafeInteger(value.read) || value.read < 0 || value.completed < 0)) throw new Error('Invalid session activity.');
       const preferences = validatePreferences(stored);
       this.value = { ...preferences, version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
-        sessionReviews: validateSessionReviews(stored.sessionReviews), sessionContexts: validateSessionContexts(stored.sessionContexts), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
+        sessionReviews: validateSessionReviews(stored.sessionReviews), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
         namedEmptySessions: validateSessionIds(stored.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(stored.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(stored.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(stored.folderPromptSessions, 'folder prompt delivery records'),
@@ -251,7 +228,7 @@ export class MetadataStore {
       const changed = change(structuredClone(this.value));
       const preferences = validatePreferences(changed);
       const next = { ...changed, ...preferences,
-        sessionReviews: validateSessionReviews(changed.sessionReviews), sessionContexts: validateSessionContexts(changed.sessionContexts), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
+        sessionReviews: validateSessionReviews(changed.sessionReviews), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
         namedEmptySessions: validateSessionIds(changed.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(changed.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(changed.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(changed.folderPromptSessions, 'folder prompt delivery records'),

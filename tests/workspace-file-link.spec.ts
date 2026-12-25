@@ -147,7 +147,7 @@ test('the SSH alias is opt-in, updates existing links, and persists only in the 
     } finally { await other.close(); }
     await row.click();
     await field.fill('discard-on-blur');
-    await panel.getByRole('switch', { name: 'Context', exact: true }).focus();
+    await panel.getByRole('switch', { name: 'Auto polish notes', exact: true }).focus();
     await expect(row).toHaveText('VS Code SSH hostdevbox');
     await row.click();
     await field.fill('');

@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { normalizePolishedNote } from '../note-format.ts';
-import { polishNote } from '../server/context-worker.ts';
+import { polishNote } from '../server/note-worker.ts';
 
 test('extracts just the note from nested envelopes and fenced JSON', async () => {
   const original = '- my first thought\n- my second thought';

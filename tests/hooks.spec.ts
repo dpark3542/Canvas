@@ -43,7 +43,8 @@ test('Hooks lists review state and offers Trust and Remove, without Create or ma
     await expect(general).toBeFocused();
     await expect(general).toHaveAttribute('aria-selected', 'true');
     await expect(dialog.getByRole('tab')).toHaveText(['General', 'Hooks', 'MCP', 'Tool rendering']);
-    await expect(dialog.getByRole('switch', { name: 'Context', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('switch', { name: 'Auto polish notes', exact: true })).toBeVisible();
+    await expect(dialog.getByRole('switch', { name: 'Context', exact: true })).toHaveCount(0);
     await expect(dialog.getByRole('switch', { name: 'Auto shutdown', exact: true })).toHaveCount(0);
     await general.press('ArrowRight');
     await expect(dialog.getByRole('tab', { name: 'Hooks' })).toBeFocused();

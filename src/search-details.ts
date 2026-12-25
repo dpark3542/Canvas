@@ -22,7 +22,6 @@ export function searchDetails(sessions: SessionItem[], metadata: Metadata, query
     }
     // Notes are browser-only and follow the stable Canvas path through native rewrites.
     for (const note of readStoredNotes(path) ?? []) add('note', note.id, note.text);
-    for (const entry of metadata.sessionContexts[path] ?? []) add('context', entry.id, entry.text);
     for (const bookmark of metadata.sessionBookmarks[path] ?? []) add('bookmark', bookmark.id, bookmark.label);
     if (results.length >= searchResultLimit) break;
   }

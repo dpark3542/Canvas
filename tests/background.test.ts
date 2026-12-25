@@ -66,7 +66,7 @@ test('background text tasks are separate ephemeral calls and correlate early nat
   const rpc = new Backend();
   const worker = new CanvasBackground(rpc);
   try {
-    assert.deepEqual(await worker.run('current Context and user quote', schema), { text: 'current Context and user quote' });
+    assert.deepEqual(await worker.run('first private note', schema), { text: 'first private note' });
     assert.deepEqual(await worker.run('private note only', schema), { text: 'private note only' });
     const starts = rpc.calls.filter(call => call.method === 'thread/start').map(call => call.params as Record<string, unknown>);
     assert.equal(starts.length, 2);
@@ -83,7 +83,7 @@ test('background text tasks are separate ephemeral calls and correlate early nat
     const turns = rpc.calls.filter(call => call.method === 'turn/start').map(call => call.params as Record<string, unknown>);
     assert.deepEqual(turns.map(turn => turn.threadId), ['background-1', 'background-2']);
     assert(turns.every(turn => turn.model === 'fast-mini' && turn.effort === 'none' && turn.outputSchema === schema));
-    assert.doesNotMatch(JSON.stringify(turns[1]), /Context and user quote/);
+    assert.doesNotMatch(JSON.stringify(turns[1]), /first private note/);
   } finally { worker.close(); }
 });
 
