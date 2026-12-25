@@ -135,3 +135,76 @@ test('fullscreen code removes the inline 400px viewport cap and restores its inl
     await expect.poll(() => body.evaluate(el => el.scrollTop)).toBe(100);
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
+
+test('table column labels stay pinned during vertical scrolling and aligned during horizontal scrolling', async ({ page }) => {
+  await page.setViewportSize({ width: 1366, height: 880 });
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('Measurements.\n\n' + table(
+      Array.from({ length: 8 }, (_, i) => 'Measurement ' + (i + 1)),
+      Array.from({ length: 50 }, (_, row) =>
+        Array.from({ length: 8 }, (_, col) => 'Value ' + (row + 1) + ':' + (col + 1)))
+    ));
+    await prompt.press('Enter');
+    await expect(page.getByRole('article', { name: 'Codex message', exact: true }).last().locator('tbody tr')).toHaveCount(50);
+    await expect(page.getByRole('button', { name: 'Send prompt', exact: true })).toBeVisible();
+    async function assertPinned(stage: Locator, horizontal = false) {
+      await stage.scrollIntoViewIfNeeded();
+      await stage.evaluate(el => el.scrollTo(0, 0));
+      const measure = () => stage.evaluate(el => {
+        const viewport = el.getBoundingClientRect();
+        const top = viewport.top + el.clientTop;
+        const header = el.querySelector('thead')!;
+        const head = header.getBoundingClientRect();
+        const first = el.querySelector('tbody tr:first-child td:last-child')!.getBoundingClientRect();
+        const last = el.querySelector('tbody tr:last-child td:last-child')!.getBoundingClientRect();
+        const label = header.querySelector('th:last-child')!.getBoundingClientRect();
+        return {
+          headerY: head.top - top, headerBottom: head.bottom - top,
+          rowY: first.top - top, lastBottom: last.bottom - top,
+          viewHeight: el.clientHeight, scrollTop: el.scrollTop, scrollLeft: el.scrollLeft,
+          maxScroll: el.scrollHeight - el.clientHeight, maxHorizontal: el.scrollWidth - el.clientWidth,
+          alignment: label.left - first.left, labelX: label.left,
+          background: getComputedStyle(header).backgroundColor
+        };
+      });
+      const initial = await measure();
+      expect(initial.maxScroll).toBeGreaterThan(100);
+      expect(initial.background).not.toBe('rgba(0, 0, 0, 0)');
+      await stage.evaluate((el, horizontal) => {
+        el.scrollTop = el.scrollHeight;
+        if (horizontal) el.scrollLeft = el.scrollWidth;
+      }, horizontal);
+      const end = await measure();
+      expect(end.scrollTop).toBeGreaterThan(100);
+      expect(Math.abs(end.headerY)).toBeLessThan(2);
+      expect(end.rowY).toBeLessThan(initial.rowY - 100);
+      expect(end.lastBottom).toBeLessThanOrEqual(end.viewHeight + 1);
+      expect(end.lastBottom).toBeGreaterThan(end.headerBottom);
+      expect(Math.abs(end.alignment)).toBeLessThan(1);
+      if (horizontal) {
+        expect(end.maxHorizontal).toBeGreaterThan(0);
+        expect(end.scrollLeft).toBeGreaterThan(0);
+        expect(end.labelX).toBeLessThan(initial.labelX);
+      }
+      await stage.evaluate(el => el.scrollTo(0, 0));
+    }
+    for (const name of ['You message', 'Codex message']) {
+      const message = page.getByRole('article', { name, exact: true }).last();
+      await assertPinned(message.locator('.table-stage'));
+      await message.getByRole('button', { name: 'Expand table', exact: true }).click();
+      const dialog = page.getByRole('dialog', { name: 'Expanded table' });
+      const stage = dialog.locator('.table-stage');
+      await assertPinned(stage);
+      await page.setViewportSize({ width: 390, height: 740 });
+      await assertPinned(stage, true);
+      await page.setViewportSize({ width: 1366, height: 880 });
+      await dialog.getByRole('button', { name: 'Close expanded view' }).click();
+      await expect(dialog).toHaveCount(0);
+    }
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
