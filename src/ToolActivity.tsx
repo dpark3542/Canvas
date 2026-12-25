@@ -7,6 +7,7 @@ import { formatDuration } from './duration.ts';
 import { Icon } from './Icon.tsx';
 import { McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
 import { CopyButton } from './CopyButton.tsx';
+import { EmbeddedImage } from './EmbeddedImage.tsx';
 import { inlinePython } from './python-command.ts';
 import { prettyToolJson } from './tool-json.ts';
 import { isToolIconPath, TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
@@ -43,7 +44,7 @@ export function ToolOutput({ content, mcp, rule, command, raw, steps }: { conten
         : <pre className="tool-output" key={index}>{block.text}</pre>;
     }
     if (raw) return <pre className="tool-output" key={index}>{JSON.stringify(block, null, 2)}</pre>;
-    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <span key={index} className="embedded-image-block"><img className="message-image" src={typeof block.attachment === 'string' ? '/api/chat-attachment?name=' + encodeURIComponent(block.attachment) : `data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" loading="lazy" decoding="async" /></span>;
+    if (block?.type === 'image' && /^image\/(png|jpeg|gif|webp|bmp)$/.test(block.mimeType)) return <EmbeddedImage key={index} className="message-image" src={typeof block.attachment === 'string' ? '/api/chat-attachment?name=' + encodeURIComponent(block.attachment) : `data:${block.mimeType};base64,${block.data}`} alt="Codex attachment" eager />;
     return mcp ? <ToolCode className="tool-output" key={index} source={JSON.stringify(block, null, 2)} language="json" /> : null;
   });
 }

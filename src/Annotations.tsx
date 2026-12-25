@@ -312,10 +312,21 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
       button.style.visibility = best ? 'visible' : 'hidden';
       if (best) { button.style.left = `${best.x}px`; button.style.top = `${best.y}px`; }
     };
+    let frame = 0;
+    // Child layout can shift after the selection event, for example when a
+    // highlighted block or an image finishes loading. Refresh on resize and
+    // after newly mounted copy/bookmark/expand controls change their geometry.
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; position(); }); };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(pane); resize.observe(button);
+    const content = pane.querySelector('.conversation-inner');
+    if (content) resize.observe(content);
+    const observer = new MutationObserver(schedule);
+    observer.observe(pane, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-focus-box', 'data-bookmark-id', 'open'] });
     position();
-    pane.addEventListener('scroll', position, { passive: true });
+    pane.addEventListener('scroll', position, { passive: true, capture: true });
     window.addEventListener('resize', position);
-    return () => { pane.removeEventListener('scroll', position); window.removeEventListener('resize', position); };
+    return () => { cancelAnimationFrame(frame); resize.disconnect(); observer.disconnect(); pane.removeEventListener('scroll', position, true); window.removeEventListener('resize', position); };
   }, [selected, draft, box, root]);
   const controls = <>
     {selected && !draft && annotations.length < 32 && <button ref={commentButton} type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); setSaveError(''); }}><Icon name="comment" size={15} />Comment</button>}

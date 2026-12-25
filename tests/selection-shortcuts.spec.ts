@@ -297,7 +297,9 @@ test('fenced code expands word, line, block, then message, and copies only its s
     await expect(source).toContainText('total');
     await expect(source.locator('span[style]').first()).toBeVisible();
     await expect(reply.getByRole('button', { name: 'Copy message' })).toBeVisible();
+    await expect.poll(() => app.agent.view.transcript.busy).toBe(false);
     await expect(block.getByRole('button', { name: 'Copy code' })).toBeEnabled();
+    await source.evaluate(async element => { await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))); });
     await source.evaluate(element => {
       (document.activeElement as HTMLElement | null)?.blur();
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -371,6 +373,10 @@ test('a wrapped sentence selects the visible line before the whole paragraph', a
     const selection = () => page.evaluate(() => getSelection()?.toString());
     await page.keyboard.press('Control+Period');
     await expect.poll(selection).toBe('Alpha');
+    if (line.includes('Alpha follows beta')) {
+      await page.keyboard.press('Control+Period');
+      await expect.poll(selection).toBe('Alpha follows ');
+    }
     await page.keyboard.press('Control+Period');
     await expect.poll(selection).toBe(line);
     await page.keyboard.press('Control+Period');
@@ -466,6 +472,57 @@ test('successive clicks and shortcuts expand lexical compounds without skipping 
     });
     for (const expected of ['property','.property.','member.property.value','group-member.property.value','namespace::group-member.property.value.','The name is namespace::group-member.property.value.']) {
       await page.keyboard.press('Control+Period');
+      await expect.poll(selection).toBe(expected);
+    }
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('word-start affinity and neighbors work with the actual composer and rendered message', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root,'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    for (const [text, offset, chain] of [
+      ['this is a test', 5, ['is', 'this is a ', 'this is a test']],
+      ['this considerably longer word', 5, ['considerably', 'this considerably longer ', 'this considerably longer word']],
+    ] as const) {
+      await prompt.fill(text);
+      await caret(prompt, offset);
+      for (const expected of chain) {
+        await page.keyboard.press('Control+Period');
+        expect(await selected(prompt)).toBe(expected);
+      }
+      for (const expected of [...chain.slice(0, -1).reverse(), '']) {
+        await page.keyboard.press('Control+Shift+Period');
+        expect(await selected(prompt)).toBe(expected);
+      }
+      expect(await prompt.evaluate(el => (el as HTMLTextAreaElement).selectionStart)).toBe(offset);
+    }
+    await prompt.fill('this **is** a test');
+    await prompt.press('Enter');
+    const paragraph = page.locator('article.user p').filter({ hasText: 'this is a test' });
+    await expect(paragraph).toBeVisible();
+    await paragraph.evaluate(element => {
+      (document.activeElement as HTMLElement | null)?.blur();
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      let remaining = 5, node: Node | null;
+      while ((node = walker.nextNode())) {
+        if (remaining < node.textContent!.length) {
+          getSelection()!.setBaseAndExtent(node, remaining, node, remaining);
+          return;
+        }
+        remaining -= node.textContent!.length;
+      }
+      throw new Error('Missing word-start caret');
+    });
+    const selection = () => page.evaluate(() => getSelection()?.toString());
+    for (const expected of ['is', 'this is a ', 'this is a test']) {
+      await page.keyboard.press('Control+Period');
+      await expect.poll(selection).toBe(expected);
+    }
+    for (const expected of ['this is a ', 'is', '']) {
+      await page.keyboard.press('Control+Shift+Period');
       await expect.poll(selection).toBe(expected);
     }
   } finally { await page.close(); await app.close(); await fixture.close(); }

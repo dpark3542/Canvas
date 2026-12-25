@@ -25,6 +25,7 @@ import { McpIconScope, McpServerIcon, useMcpToolTitle } from './McpServerIcon.ts
 import { useLiveWorkMotion } from './live-work-motion.ts';
 import { focusLiveTool } from './box-focus.ts';
 import { CopyButton } from './CopyButton.tsx';
+import { EmbeddedImage } from './EmbeddedImage.tsx';
 import { EmbeddedVideo, isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
 import { Tikz } from './Tikz.tsx';
 import { JsxGraph } from './JsxGraph.tsx';
@@ -209,16 +210,6 @@ function remoteMedia(src?: string) {
   const url = transcriptLink(src);
   return url?.protocol === 'https:' ? url : undefined;
 }
-function EmbeddedImage({ src, alt, title }: { src: string; alt: string; title?: string }) {
-  const [failedSrc, setFailedSrc] = useState<string>();
-  return <span className="embedded-image-block" data-image-label={alt || title}>
-    {failedSrc === src
-      ? <span className="image-unavailable" title={alt || title}>{src.startsWith(chatImageEndpoint)
-        ? 'Image file could not be loaded. Check that the file exists, is readable, and is an image.'
-        : 'HTTPS image could not be loaded. Check that the link opens the image itself.'}</span>
-      : <img className="embedded-image" src={src} alt={alt} title={title} referrerPolicy="no-referrer" decoding="async" loading="lazy" onError={() => setFailedSrc(src)} />}
-  </span>;
-}
 function imagePath(src: string | undefined) {
   try {
     if (!src) return;
@@ -234,6 +225,7 @@ function imagePath(src: string | undefined) {
 const LocalFileLinkScope = createContext<{ cwd: string; sshHost?: string } | undefined>(undefined);
 const workspaceFileMarker = '#canvas-workspace-file-';
 const chatImageEndpoint = '/api/chat-image?';
+const pendingImageMarker = '/#canvas-image-pending';
 const chatVideoEndpoint = '/api/chat-video?';
 // Carry only a fixed reason through Markdown sanitization. Never carry the
 // blocked destination (which may be megabytes of base64) into the rendered UI.
@@ -261,6 +253,7 @@ function embedWorkspaceReferences(session?: string, cwd?: string) {
       }
       if (node.type === 'element' && node.tagName === 'img' && session) {
         const src = node.properties.src;
+        if (src === 'streamdown:incomplete-image') { node.properties.src = pendingImageMarker; return; }
         const path = typeof src === 'string' ? imagePath(src) : undefined;
         let video: string | undefined;
         try {
@@ -277,6 +270,35 @@ function embedWorkspaceReferences(session?: string, cwd?: string) {
     }
     visit(tree);
   };
+}
+const ImageScope = createContext<{ imageSession?: string; mediaSession?: string; eagerImages: boolean; streaming: boolean } | undefined>(undefined);
+function MarkdownImage({ src, alt, title }: ComponentProps<typeof defaultComponents.img>) {
+  const { imageSession, mediaSession, eagerImages, streaming } = useContext(ImageScope) ?? { eagerImages: false, streaming: false };
+  if (mediaSession && src?.startsWith(chatVideoEndpoint)) {
+    const query = new URLSearchParams(src.slice(chatVideoEndpoint.length));
+    const path = query.get('path');
+    if (query.get('session') === mediaSession && path && isWorkspaceVideoPath(path)) {
+      return <WorkspaceVideo key={src} thread={mediaSession} path={path} title={alt || title} />;
+    }
+  }
+  if (imageSession && (!mediaSession || src === pendingImageMarker || src === 'streamdown:incomplete-image')) {
+    return streaming ? <EmbeddedImage alt={alt ?? ''} title={title} />
+      : <span className="image-unavailable image-embed-error" title={alt || title}>Incomplete image link.</span>;
+  }
+  if (mediaSession) {
+    const remote = remoteMedia(src);
+    if (remote && /\.(?:mp4|webm)$/i.test(remote.pathname)) {
+      return <EmbeddedVideo key={remote.href} src={remote.href} title={alt || title} />;
+    }
+    const imageSrc = remote?.href ?? (src?.startsWith(chatImageEndpoint) ? src : undefined);
+    if (imageSrc) return <EmbeddedImage src={imageSrc} alt={alt ?? ''} title={title} eager={eagerImages} failure={imageSrc.startsWith(chatImageEndpoint)
+      ? 'Image file could not be loaded. Check that the file exists, is readable, and is an image.'
+      : 'HTTPS image could not be loaded. Check that the link opens the image itself.'} />;
+    const reason = src?.startsWith(imageErrorMarker) ? src.slice(imageErrorMarker.length) : '';
+    const message = Object.hasOwn(imageErrors, reason) ? imageErrors[reason as keyof typeof imageErrors] : imageErrors.source;
+    return <span className="image-unavailable image-embed-error" title={alt || title}>{message}</span>;
+  }
+  return <>{alt}</>;
 }
 const StreamdownPre = defaultComponents.pre;
 // Keep Streamdown's normal highlighting and diagram renderer. Supply the
@@ -314,7 +336,7 @@ function MarkdownTable(props: ComponentProps<typeof StreamdownTable>) {
     text={() => tableDataToMarkdown(extractTableDataFromElement(table))} />, wrapper);
   return <><StreamdownTable {...props} ref={setTable} />{copy}</>;
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; diagrams?: boolean; userAuthored?: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, streamImages = false, eagerImages = false, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; streamImages?: boolean; eagerImages?: boolean; diagrams?: boolean; userAuthored?: boolean }) {
   const { cwd: fileCwd, sshHost: vscodeSSHHost } = useContext(LocalFileLinkScope) ?? {};
   const source = useMemo(() => {
     let value = text;
@@ -324,32 +346,14 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     }
     return normalizeMarkdownSource(value, userAuthored);
   }, [capabilities, text, userAuthored]);
-  const rehypePlugins = useMemo(() => ((imageSession || fileCwd) && !streaming)
-    ? [embedWorkspaceReferences(imageSession, fileCwd), ...standardRehype] : standardRehype, [imageSession, fileCwd, streaming]);
+  const mediaSession = !streaming || streamImages ? imageSession : undefined;
+  const linkCwd = streaming ? undefined : fileCwd;
+  const rehypePlugins = useMemo(() => (mediaSession || linkCwd)
+    ? [embedWorkspaceReferences(mediaSession, linkCwd), ...standardRehype] : standardRehype, [mediaSession, linkCwd]);
   const components = useMemo<Components>(() => ({
     pre: MarkdownPre,
     table: MarkdownTable,
-    img: ({ src, alt, title }) => {
-      if (imageSession && !streaming && src?.startsWith(chatVideoEndpoint)) {
-        const query = new URLSearchParams(src.slice(chatVideoEndpoint.length));
-        const path = query.get('path');
-        if (query.get('session') === imageSession && path && isWorkspaceVideoPath(path)) {
-          return <WorkspaceVideo key={src} thread={imageSession} path={path} title={alt || title} />;
-        }
-      }
-      if (imageSession && !streaming) {
-        const remote = remoteMedia(src);
-        if (remote && /\.(?:mp4|webm)$/i.test(remote.pathname)) {
-          return <EmbeddedVideo key={remote.href} src={remote.href} title={alt || title} />;
-        }
-        const imageSrc = remote?.href ?? (src?.startsWith(chatImageEndpoint) ? src : undefined);
-        if (imageSrc) return <EmbeddedImage key={imageSrc} src={imageSrc} alt={alt ?? ''} title={title} />;
-        const reason = src?.startsWith(imageErrorMarker) ? src.slice(imageErrorMarker.length) : '';
-        const message = Object.hasOwn(imageErrors, reason) ? imageErrors[reason as keyof typeof imageErrors] : imageErrors.source;
-        return <span className="image-unavailable image-embed-error" title={alt || title}>{message}</span>;
-      }
-      return <>{alt}</>;
-    },
+    img: MarkdownImage,
     a: ({ href, title, children }) => {
       const match = href?.match(/^#canvas-capability-(\d+)$/);
       const tag = match ? capabilities?.[Number(match[1])] : undefined;
@@ -367,7 +371,8 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
       if (!url) return <>{children}</>;
       return <a href={url.href} title={title ?? url.href} target={url.protocol === 'mailto:' ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>;
     },
-  }), [capabilities, imageSession, fileCwd, vscodeSSHHost, streaming, text]);
+  }), [capabilities, imageSession, mediaSession, eagerImages, fileCwd, vscodeSSHHost, streaming, text]);
+  const imageScope = useMemo(() => ({ imageSession, mediaSession, eagerImages: eagerImages || streaming, streaming }), [imageSession, mediaSession, eagerImages, streaming]);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!bookmark || !root.current) return;
@@ -418,7 +423,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mermaid={diagrams ? mermaidOptions : undefined} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mermaid={diagrams ? mermaidOptions : undefined} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 export type AnnotationEdit = { position: number; index: number };
@@ -629,9 +634,9 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, now, canRewrite, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
+const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, eagerImages, now, canRewrite, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
   sessionId?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
-  busy: boolean; now: number; canRewrite: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void; bookmark?: BookmarkControl;
+  busy: boolean; eagerImages: boolean; now: number; canRewrite: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void; bookmark?: BookmarkControl;
   onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit, rect: DOMRect) => void;
 }) {
   const key = messageKey(message, position);
@@ -676,7 +681,8 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
             return start >= 0 && entry.text.indexOf(note.quote, start + 1) < 0;
           }) : noReviewAnnotations;
           return <Fragment key={entry.block}>
-            <div className="answer-block" data-annotation-source={sourceKey}><Markdown text={entry.text} streaming={streaming} imageSession={sessionId} bookmark={bookmarkFor(`assistant:${entry.block}`, itemId)} />
+            <div className="answer-block" data-annotation-source={sourceKey}><Markdown text={entry.text} streaming={streaming} imageSession={block?.type === 'text' && block.phase === 'commentary' ? undefined : sessionId}
+              streamImages={block?.type === 'text' && ['final_answer', 'finalAnswer'].includes(block.phase ?? '')} eagerImages={eagerImages} bookmark={bookmarkFor(`assistant:${entry.block}`, itemId)} />
               {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
             </div>
             {!!notes.length && <ul className="sent-annotations reviewer-annotations" aria-label="Reviewer annotations" data-selection-ignore>{notes.map(note => {
@@ -1144,7 +1150,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         const preceding = plan.beforeUser.get(index);
         return <Fragment key={messageKey(message, offset + index)}>
           {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
-          <MessageView sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
+          <MessageView sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} eagerImages={isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}

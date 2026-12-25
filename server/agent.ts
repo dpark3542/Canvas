@@ -929,7 +929,7 @@ export class Agent {
         if (item.type === 'agentMessage') {
           const assistant = this.assistant(run, turnId, timestamp, item.id, messages);
           assistant.textBlocks.set(item.id, assistant.message.content.length);
-          assistant.message.content.push({ type: 'text', text: text(item.text) ?? '', itemId: item.id, startedAtMs: start ?? end ?? undefined });
+          assistant.message.content.push({ type: 'text', text: text(item.text) ?? '', itemId: item.id, startedAtMs: start ?? end ?? undefined, ...(text(item.phase) ? { phase: text(item.phase) } : {}) });
           continue;
         }
         const tool = this.toolShape(item);
@@ -2489,8 +2489,8 @@ export class Agent {
       const index = assistant.message.content.length;
       assistant.textBlocks.set(item.id, index);
       const startedAtMs = run.itemTimes.get(item.id);
-      assistant.message.content.push({ type: 'text', text: '', startedAtMs, itemId: item.id });
-      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index, startedAtMs, itemId: item.id });
+      assistant.message.content.push({ type: 'text', text: '', startedAtMs, itemId: item.id, ...(phase ? { phase } : {}) });
+      this.updateAssistant(run, assistant, { type: 'text_start', contentIndex: index, startedAtMs, itemId: item.id, ...(phase ? { phase } : {}) });
       return;
     }
     const tool = this.toolShape(item);
@@ -2534,13 +2534,13 @@ export class Agent {
       return;
     }
     if (item.type === 'agentMessage') {
-      const phase = text(item.phase);
+      const phase = text(item.phase) ?? run.replyPhases?.get(item.id);
       if (phase) (run.replyPhases ??= new Map()).set(item.id, phase);
       const assistant = this.assistant(run, turnId, run.itemTimes.get(item.id), item.id);
       const index = assistant.textBlocks.get(item.id) ?? 0;
       const content = text(item.text) ?? '';
-      assistant.message.content[index] = { type: 'text', text: content, itemId: item.id, startedAtMs: run.itemTimes.get(item.id) };
-      this.updateAssistant(run, assistant, { type: 'text_end', contentIndex: index, content, itemId: item.id });
+      assistant.message.content[index] = { type: 'text', text: content, itemId: item.id, startedAtMs: run.itemTimes.get(item.id), ...(phase ? { phase } : {}) };
+      this.updateAssistant(run, assistant, { type: 'text_end', contentIndex: index, content, itemId: item.id, ...(phase ? { phase } : {}) });
       return;
     }
     const tool = this.toolShape(item);

@@ -454,7 +454,7 @@ dialog textarea { resize: vertical; line-height: 1.6; }
 ::highlight(canvas-sent-annotation) { background-color: rgb(255 213 106 / var(--sent-annotation-alpha, 1)); }
 .message.user::highlight(canvas-sent-annotation), .message.user *::highlight(canvas-sent-annotation) { background-color: rgb(255 213 106 / calc(var(--sent-annotation-alpha, 1) * .5)); }
 ::highlight(canvas-annotation-focus), ::highlight(canvas-annotation-selection) { background: #ffd56a; color: #292512; }
-.annotation-add { position: fixed; z-index: 65; display: flex; align-items: center; gap: 6px; padding: 7px 10px; font-size: 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: 0 3px 16px #0002; }
+.annotation-add { position: fixed; width: max-content; white-space: nowrap; z-index: 65; display: flex; align-items: center; gap: 6px; padding: 7px 10px; font-size: 13px; border: 1px solid var(--border); border-radius: 9px; background: var(--surface); box-shadow: 0 3px 16px #0002; }
 .annotation-tooltip { position: fixed; z-index: 66; width: 320px; max-width: calc(100vw - 16px); max-height: 300px; overflow: auto; overscroll-behavior: contain; padding: 11px 13px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); color: var(--text); font-size: 13px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 6px 24px #0002; }
 .annotation-editor { position: fixed; z-index: 66; width: min(320px, calc(100vw - 16px)); padding: 9px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); color: var(--text); box-shadow: 0 6px 24px #0002; overflow: auto; }
 .annotation-quote { margin: 0 0 7px; padding: 0 0 0 7px; border-left: 2px solid #e6c55a; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--activity-text); font-size: 12px; }
@@ -560,6 +560,10 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 }
 
 :is(.embedded-image-block, .embedded-video-block) { display: inline-block; max-width: 100%; vertical-align: top; margin: 0; padding: 8px; }
+.embedded-image-block[data-image-state="loading"], .markdown .embedded-image-block[data-bookmark-id][data-image-state="loading"] { min-width: min(240px, 100%); min-height: 112px; }
+.embedded-image-block[data-image-state="loading"] > img { visibility: hidden; }
+.image-loading { position: absolute; inset: 8px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-size: 13px; }
+.image-loading > .update-spinner { flex: none; }
 .embedded-image-block > .message-image { margin: 0; }
 .markdown .embedded-image-block[data-bookmark-id] { min-width: 34px; min-height: 34px; }
 .markdown .embedded-image-block[data-bookmark-id] > .image-unavailable { padding-right: 38px; }

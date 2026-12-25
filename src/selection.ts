@@ -63,10 +63,19 @@ function lexicalTokens(source: string, base: number): LexicalToken[] {
   return tokens;
 }
 
-function lexicalRanges(text: string, scope: TextRange, current: TextRange): TextRange[] {
-  const tokens = lexicalTokens(text.slice(scope.start, scope.end), scope.start);
+// A collapsed caret belongs first to a word beginning there, then to the
+// word containing it, then to a word ending there. A whitespace range merely
+// touching a word must not compete with that word by length.
+function wordAtCaret(tokens: LexicalToken[], current: TextRange): LexicalToken | undefined {
+  if (current.start !== current.end) return;
+  const at = current.start;
+  return tokens.find(token => token.kind === 'word' && token.start <= at && at < token.end)
+    ?? tokens.find(token => token.kind === 'word' && token.end === at);
+}
+
+function lexicalRanges(text: string, tokens: LexicalToken[], current: TextRange): TextRange[] {
   const ranges: TextRange[] = [];
-  const atWord = current.start === current.end && tokens.some(token => token.kind === 'word' && contains(token, current));
+  const atWord = !!wordAtCaret(tokens, current);
   const adjacent = (a: LexicalToken | undefined, b: LexicalToken | undefined) => !!a && !!b && a.end === b.start;
   const word = (token: LexicalToken | undefined) => token?.kind === 'word';
   const connector = (token: LexicalToken | undefined, maxLevel = Infinity) => token?.kind === 'connector' && token.level! <= maxLevel;
@@ -79,7 +88,7 @@ function lexicalRanges(text: string, scope: TextRange, current: TextRange): Text
     // separator. Inside or after trailing whitespace there may be no word.
     if (token.kind === 'word' || !atWord) ranges.push({ start: token.start, end: token.end });
     const before = tokens[index - 1], after = tokens[index + 1];
-    if (token.kind === 'space' && contains(token, current)) {
+    if (!atWord && token.kind === 'space' && contains(token, current)) {
       // Horizontal/vertical whitespace is a real unit. Starting there,
       // incorporate the preceding lexical atom, including its attached
       // punctuation, or the following atom at the beginning of the text.
@@ -98,6 +107,28 @@ function lexicalRanges(text: string, scope: TextRange, current: TextRange): Text
     if (!atWord && token.kind !== 'space' && token.kind !== 'word' && contains(token, current)) {
       if (word(before) && adjacent(before, token) && extendablePunctuation(token)) ranges.push({ start: before!.start, end: token.end });
       else if (word(after) && adjacent(token, after) && extendablePunctuation(token)) ranges.push({ start: token.start, end: after!.end });
+    }
+  }
+  // For an already-selected standalone word, offer one neighborhood layer
+  // in a run of prose words. Join horizontal whitespace only, not punctuation,
+  // a line break, or the middle of a qualified identifier. A run of two words
+  // already has its ordinary sentence/line boundary; don't add a near-duplicate.
+  const horizontalSpace = (index: number) => tokens[index]?.kind === 'space' &&
+    /^[\p{Zs}\t]+$/u.test(text.slice(tokens[index].start, tokens[index].end));
+  const standalone = (index: number) => word(tokens[index]) && !linked(index - 2) && !linked(index);
+  const neighbor = (index: number, direction: -1 | 1) =>
+    horizontalSpace(index + direction) && standalone(index + 2 * direction);
+  const selected = tokens.findIndex(token => token.kind === 'word' && equal(token, current));
+  if (selected >= 0 && standalone(selected)) {
+    const left = neighbor(selected, -1), right = neighbor(selected, 1);
+    const first = left ? selected - 2 : selected, last = right ? selected + 2 : selected;
+    if ((left && right) || left && neighbor(first, -1) || right && neighbor(last, 1)) {
+      // Retain the separator after the rightmost selected word when another
+      // word follows: "is" -> "this is a " -> "this is a test".
+      let end = tokens[last].end;
+      if (neighbor(last, 1)) end = tokens[last + 1].end;
+      else if (extendablePunctuation(tokens[last + 1]) && adjacent(tokens[last], tokens[last + 1])) end = tokens[last + 1].end;
+      ranges.push({ start: tokens[first].start, end });
     }
   }
   for (const level of [0, 1, 2]) {
@@ -164,14 +195,17 @@ export function expandOffsets(text: string, current: TextRange, context: Semanti
   const paragraphs = context.paragraphs ?? paragraphRanges(text);
   const paragraph = [...rawParagraphs].filter(r => contains(r, current)).sort((a, b) => (a.end - a.start) - (b.end - b.start))[0] ?? { start: 0, end: text.length };
   const source = text.slice(paragraph.start, paragraph.end);
-  const candidates = lexicalRanges(text, paragraph, current);
+  const tokens = lexicalTokens(source, paragraph.start);
+  const line = context.line ?? logicalLine(text, current, paragraph);
+  const firstWord = wordAtCaret(tokens, current);
+  if (firstWord && (!line || contains(line, firstWord))) return { start: firstWord.start, end: firstWord.end };
+  const candidates = lexicalRanges(text, tokens, current);
   for (const part of new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(source)) {
     candidates.push(semanticRange(text, { start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length }, current));
   }
   candidates.push(...expressionRanges(source, paragraph.start), ...context.structures ?? [], ...paragraphs,
     ...rawParagraphs.filter(range => contains(range, current)).map(range => semanticRange(text, range, current)),
     ...context.blocks ?? [], { start: 0, end: text.length });
-  const line = context.line ?? logicalLine(text, current, paragraph);
   // Don't take an expression or sentence that straddles the current line
   // before offering the line itself. Don't require a duplicate step when
   // the line has exactly the same extent as a word, sentence, or block.

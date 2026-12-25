@@ -74,6 +74,7 @@ test('image embed failures explain the reason without rendering blocked sources'
       '![Unsupported source](ftp://example.test/diagram.svg)',
       '![Missing file](./missing.png)',
       '![Not a direct link](https://example.test/not-an-image)',
+      '![Incomplete](./unfinished',
     ].join('\n\n'));
     await page.getByRole('button', { name: 'Send prompt' }).click();
     const assistant = page.getByRole('article', { name: 'Codex message' }).last();
@@ -83,6 +84,7 @@ test('image embed failures explain the reason without rendering blocked sources'
       'Image source isn’t supported.',
       'Image file could not be loaded.',
       'HTTPS image could not be loaded.',
+      'Incomplete image link.',
     ]) await expect(assistant.getByText(reason, { exact: false })).toBeVisible();
     await expect(assistant.locator('img[src^="data:"], img[src^="http:"], img[src*="diagram.svg"]')).toHaveCount(0);
     expect(await assistant.innerHTML()).not.toContain(data);
@@ -91,5 +93,51 @@ test('image embed failures explain the reason without rendering blocked sources'
     await page.close();
     await app.close();
     await fixture.close();
+  }
+});
+
+test('final reply starts complete image loads during streaming and displays the normal box until loaded', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'image-loading'), dev: true, codex: fixture.codex });
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const requested: string[] = [];
+  try {
+    await writeFile(join(fixture.cwd, 'slow.png'), testPng);
+    await writeFile(join(fixture.cwd, 'second.png'), testPng);
+    await page.route('**/api/chat-image?*', async route => {
+      const name = new URL(route.request().url()).searchParams.get('path')!;
+      requested.push(name);
+      if (name === './slow.png') await gate;
+      await route.continue();
+    });
+    await page.goto(`${app.url}/#${app.token}`);
+    await newUnsortedChat(page);
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('stream-image-fixture');
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const answer = page.locator('article.assistant').last();
+    const slow = answer.locator('.embedded-image-block[data-image-label="Delayed image"]');
+    await expect(slow).toBeVisible();
+    await expect(slow.getByRole('status')).toHaveText('Loading image…');
+    expect((await slow.boundingBox())!.height).toBeGreaterThanOrEqual(100);
+    await expect.poll(() => requested).toEqual(['./slow.png']);
+    expect(app.agent.view.transcript.busy).toBe(true);
+    // The incomplete second reference is not fetched, nor is commentary.
+    expect(requested).not.toContain('./second');
+    expect(requested).not.toContain('./commentary.png');
+    release();
+    await expect(slow).toHaveAttribute('data-image-state', 'loaded');
+    await expect(slow.getByRole('status')).toHaveCount(0);
+    await expect.poll(() => slow.locator('img').evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    expect(app.agent.view.transcript.busy).toBe(true);
+    fixture.codex.extendHeldMessage('.png)');
+    await expect(answer.getByRole('img', { name: 'Second image' })).toBeVisible();
+    await expect.poll(() => requested).toEqual(['./slow.png', './second.png']);
+    fixture.releaseThoughts();
+    await expect.poll(() => app.agent.view.transcript.busy).toBe(false);
+    await expect(answer.getByRole('img', { name: 'Delayed image' })).toBeVisible();
+    expect(requested).toEqual(['./slow.png', './second.png']);
+  } finally {
+    release(); fixture.releaseThoughts(); await page.close(); await app.close(); await fixture.close();
   }
 });

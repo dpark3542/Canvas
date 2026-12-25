@@ -59,6 +59,19 @@ test('end-of-word caret and already-selected word expand predictably', () => {
   const text = 'hello world. Another sentence.';
   assert.deepEqual(expandOffsets(text, { start: 0, end: 5 }), { start: 0, end: 12 });
 });
+test('a caret at a word start selects that word, not the preceding word plus whitespace', () => {
+  assert.deepEqual(expansions('this is a test', 5), ['is', 'this is a ', 'this is a test']);
+  assert.deepEqual(expansions('this longer word', 5), ['longer', 'this longer word']);
+  assert.equal(expansions('a  significantly longer test', 3)[0], 'significantly');
+  assert.equal(expansions('this is a test', 4)[0], 'this');
+  assert.equal(expansions('this is a test', 13)[0], 'test');
+  assert.deepEqual(expansions('one two three four five six', 8),
+    ['three', 'two three four ', 'one two three four five six']);
+  assert.deepEqual(expansions('this is a test. Another sentence.', 5),
+    ['is', 'this is a ', 'this is a test.', 'this is a test. Another sentence.']);
+  assert.deepEqual(expansions('this is a test', 0), ['this', 'this is ', 'this is a test']);
+  assert.deepEqual(expansions('this is a test', 10), ['test', 'a test', 'this is a test']);
+});
 test('centralized shortcuts reject extra modifiers and composing input', () => {
   const event = { key: 'ArrowUp', altKey: true, shiftKey: true, ctrlKey: false, metaKey: false, isComposing: false };
   assert(matches(event, 'expand'));
@@ -80,7 +93,7 @@ test('centralized shortcuts reject extra modifiers and composing input', () => {
 test('a line comes before a longer sentence, with no indentation-only expansion', () => {
   const text = '  First line of the only sentence\nfollowed by a second line.';
   const line = { start: 0, end: text.indexOf('\n') };
-  assert.deepEqual(expansions(text, text.indexOf('only') + 1, { line }), ['only', text.slice(0, line.end), text]);
+  assert.deepEqual(expansions(text, text.indexOf('only') + 1, { line }), ['only', 'the only sentence', text.slice(0, line.end), text]);
 });
 
 test('trailing and interior whitespace expands from the actual separator without losing it', () => {

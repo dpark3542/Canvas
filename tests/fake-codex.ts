@@ -653,6 +653,19 @@ export class FakeCodex implements CodexRpc {
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
+    if (prompt === 'stream-image-fixture') {
+      const commentary: Item = { type: 'agentMessage', id: this.id('message'), text: '![Commentary](./commentary.png)', phase: 'commentary' };
+      turn.items.push(commentary);
+      this.emit('item/started', { threadId: thread.id, turnId: turn.id, item: copy(commentary) });
+      this.emit('item/completed', { threadId: thread.id, turnId: turn.id, item: copy(commentary) });
+      const agent: Item = { type: 'agentMessage', id: this.id('message'), text: '', phase: 'final_answer' };
+      turn.items.push(agent);
+      this.emit('item/started', { threadId: thread.id, turnId: turn.id, item: copy(agent) });
+      agent.text = '![Delayed image](./slow.png)\n\n![Second image](./second';
+      this.emit('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: agent.id, delta: agent.text });
+      this.held.set(thread.id, { thread, turn, agent });
+      return;
+    }
     if (prompt === 'long-shell-output') this.fixtureTool(thread, turn, {
       type: 'commandExecution', command: 'print long log', commandActions: [],
       aggregatedOutput: 'first line\n    indented: TOKEN' + 'x'.repeat(1400) + '\nlast line\n', exitCode: 0,
@@ -806,6 +819,13 @@ export class FakeCodex implements CodexRpc {
   }
   addProgressProse(message: string) {
     for (const { thread, turn } of this.held.values()) this.emitAgent(thread, turn, message);
+  }
+  extendHeldMessage(delta: string) {
+    for (const { thread, turn, agent } of this.held.values()) {
+      if (!agent || turn.status !== 'inProgress') continue;
+      agent.text = (typeof agent.text === 'string' ? agent.text : '') + delta;
+      this.emit('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: agent.id, delta });
+    }
   }
   release() {
     for (const thread of this.threads.values()) if (thread.status.type === 'active' && !this.held.has(thread.id)) this.releaseRequested.add(thread.id);
