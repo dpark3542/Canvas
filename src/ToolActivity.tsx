@@ -6,7 +6,7 @@ import { executionDuration, integrationLabel, shellCommandLabel, toolArguments, 
 import { formatDuration } from './duration.ts';
 import { Icon } from './Icon.tsx';
 import { McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
-import { copyText } from './CopyButton.tsx';
+import { CopyButton } from './CopyButton.tsx';
 import { inlinePython } from './python-command.ts';
 import { prettyToolJson } from './tool-json.ts';
 import { isToolIconPath, TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
@@ -98,15 +98,7 @@ export function ToolIcon({ kind, server, customIcon, rule }: { kind: Parameters<
 }
 
 function ToolCopy({ text, label }: { text: string; label: string }) {
-  const [status, setStatus] = useState('');
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  return <button type="button" className="tool-copy" data-selection-ignore aria-label={status || label} title={status || label} onClick={() => {
-    clearTimeout(timer.current);
-    void copyText(text).then(() => setStatus('Copied'), () => setStatus('Copy failed')).finally(() => {
-      timer.current = setTimeout(() => setStatus(''), 2000);
-    });
-  }}><Icon name={status === 'Copied' ? 'check' : 'copy'} size={14} /></button>;
+  return <CopyButton text={text} label={label} className="tool-copy" size={14} />;
 }
 
 type FilePatch = { path: string; diff?: string; kind?: string };

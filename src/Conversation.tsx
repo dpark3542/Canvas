@@ -3,7 +3,7 @@ import { reasoningSummaryRows } from './reasoning.ts';
 import { workspaceFileLink } from './workspaceFileLink';
 import { createContext, useContext, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
-import { Streamdown, defaultComponents, defaultRehypePlugins, extractTableDataFromElement, tableDataToMarkdown, type Components } from 'streamdown';
+import { Streamdown, defaultComponents, defaultRehypePlugins, extractTableDataFromElement, tableDataToMarkdown, useIsCodeFenceIncomplete, StreamdownContext, type Components } from 'streamdown';
 import type { Root, RootContent } from 'hast';
 import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
@@ -42,7 +42,7 @@ const mermaidConfig = {
 const textPlugins = { code, math: createMathPlugin({ singleDollarTextMath: true }) };
 const plugins = { ...textPlugins, mermaid: createMermaidPlugin({ config: mermaidConfig }), renderers: [{ language: 'tikz', component: Tikz }, { language: 'jsxgraph', component: JsxGraph }] };
 const mermaidOptions = { config: mermaidConfig };
-const markdownControls = { code: { copy: true, download: false }, table: false, image: false, mermaid: { copy: true, download: false, fullscreen: false, panZoom: true } } as const;
+const markdownControls = { code: { copy: false, download: false }, table: false, image: false, mermaid: { copy: false, download: false, fullscreen: false, panZoom: true } } as const;
 export type BookmarkControl = { source: string; legacySource?: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
 
 function escaped(value: string, index: number) {
@@ -278,6 +278,34 @@ function embedWorkspaceReferences(session?: string, cwd?: string) {
     visit(tree);
   };
 }
+const StreamdownPre = defaultComponents.pre;
+// Keep Streamdown's normal highlighting and diagram renderer. Supply the
+// original parsed fence source to the same copy control as every other box,
+// rather than scraping highlighted spans or a rendered diagram.
+function MarkdownPre(props: ComponentProps<typeof StreamdownPre>) {
+  const host = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState<HTMLElement | null>(null);
+  const incomplete = useIsCodeFenceIncomplete();
+  const { isAnimating } = useContext(StreamdownContext);
+  const codeNode = props.node?.children.find(node => node.type === 'element' && node.tagName === 'code');
+  const source = codeNode?.type === 'element' ? codeNode.children.map(node => node.type === 'text' ? node.value : '').join('') : undefined;
+  useLayoutEffect(() => {
+    const element = host.current;
+    if (!element) return;
+    const find = () => setBox(element.querySelector<HTMLElement>(':scope > [data-streamdown="code-block"], :scope > [data-streamdown="mermaid-block"]'));
+    find();
+    // Mermaid may initially mount a Suspense placeholder.
+    const observer = new MutationObserver(find);
+    observer.observe(element, { childList: true });
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={host} style={{ display: 'contents' }}>
+    <StreamdownPre {...props} />
+    {box && source !== undefined && createPortal(<CopyButton
+      label={box.dataset.streamdown === 'mermaid-block' ? 'Copy Mermaid source' : 'Copy code'}
+      className="block-copy" disabled={incomplete || isAnimating} text={source} />, box)}
+  </div>;
+}
 const StreamdownTable = defaultComponents.table;
 function MarkdownTable(props: ComponentProps<typeof StreamdownTable>) {
   const [table, setTable] = useState<HTMLTableElement | null>(null);
@@ -299,6 +327,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
   const rehypePlugins = useMemo(() => ((imageSession || fileCwd) && !streaming)
     ? [embedWorkspaceReferences(imageSession, fileCwd), ...standardRehype] : standardRehype, [imageSession, fileCwd, streaming]);
   const components = useMemo<Components>(() => ({
+    pre: MarkdownPre,
     table: MarkdownTable,
     img: ({ src, alt, title }) => {
       if (imageSession && !streaming && src?.startsWith(chatVideoEndpoint)) {

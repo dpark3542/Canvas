@@ -24,6 +24,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
   const saving = useRef(false);
   const [busy, setBusy] = useState(false);
   const editor = useRef<HTMLFormElement>(null);
+  const commentButton = useRef<HTMLButtonElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [comment, setComment] = useState('');
   const [hover, setHover] = useState<{ note: Annotation; x: number; y: number; box?: HTMLElement | null }>();
@@ -275,9 +276,49 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
   }
   const box = expandedBox((draft ?? selected)?.range) ?? (hover?.box?.matches(':popover-open') ? hover.box : undefined);
   const bounds = (box ?? root.current)?.getBoundingClientRect();
-  const selectionTop = selected && bounds ? (selected.rect.top - 40 >= bounds.top ? selected.rect.top - 40 : selected.rect.bottom + 6) : 8;
+  // The transient Comment action must not intercept permanent controls (for
+  // example Copy/Bookmark above a selected code block). Find the closest free
+  // position using their actual viewport rectangles, not assumed header sizes.
+  useLayoutEffect(() => {
+    const button = commentButton.current;
+    const pane = box ?? root.current;
+    if (!selected || draft || !button || !pane) return;
+    const position = () => {
+      const area = pane.getBoundingClientRect(), quote = selected.range.getBoundingClientRect();
+      const { width, height } = button.getBoundingClientRect(), gap = 4;
+      const left = Math.max(gap, area.left + gap), right = Math.min(innerWidth - gap, area.right - gap) - width;
+      const top = Math.max(gap, area.top + gap), bottom = Math.min(innerHeight - gap, area.bottom - gap) - height;
+      if (right < left || bottom < top) { button.style.visibility = 'hidden'; return; }
+      const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+      const x = clamp(quote.right - width, left, right);
+      const above = quote.top - height - 6, below = quote.bottom + 6;
+      const y = clamp(above >= top ? above : below, top, bottom);
+      const obstacles = [...pane.querySelectorAll<HTMLElement>('button, [role="button"], summary, a[href]')]
+        .filter(element => element !== button && !element.closest('.annotation-add, .annotation-editor'))
+        .map(element => element.getBoundingClientRect())
+        .filter(rect => rect.width && rect.height && rect.right > left && rect.left < right + width && rect.bottom > top && rect.top < bottom + height);
+      const xs = new Set([x, left, right]), ys = new Set([y, clamp(below, top, bottom), top, bottom]);
+      for (const rect of obstacles) {
+        xs.add(clamp(rect.left - width - gap, left, right)); xs.add(clamp(rect.right + gap, left, right));
+        ys.add(clamp(rect.top - height - gap, top, bottom)); ys.add(clamp(rect.bottom + gap, top, bottom));
+      }
+      let best: { x: number; y: number; score: number } | undefined;
+      for (const px of xs) for (const py of ys) {
+        const score = Math.abs(px - x) + Math.abs(py - y);
+        if (best && score >= best.score) continue;
+        if (obstacles.some(rect => px < rect.right && px + width > rect.left && py < rect.bottom && py + height > rect.top)) continue;
+        best = { x: px, y: py, score };
+      }
+      button.style.visibility = best ? 'visible' : 'hidden';
+      if (best) { button.style.left = `${best.x}px`; button.style.top = `${best.y}px`; }
+    };
+    position();
+    pane.addEventListener('scroll', position, { passive: true });
+    window.addEventListener('resize', position);
+    return () => { pane.removeEventListener('scroll', position); window.removeEventListener('resize', position); };
+  }, [selected, draft, box, root]);
   const controls = <>
-    {selected && !draft && annotations.length < 32 && <button type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" style={{ left: Math.max((bounds?.left ?? 0) + 4, Math.min(selected.rect.right - 105, (bounds?.right ?? innerWidth) - 115, innerWidth - 150)), top: Math.max(8, Math.min(selectionTop, (bounds?.bottom ?? innerHeight) - 36)) }} onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); setSaveError(''); }}><Icon name="comment" size={15} />Comment</button>}
+    {selected && !draft && annotations.length < 32 && <button ref={commentButton} type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); setSaveError(''); }}><Icon name="comment" size={15} />Comment</button>}
     {hover && !draft && <div className="annotation-tooltip" role="tooltip" style={{ left: hover.x, top: hover.y, maxHeight: Math.min(300, innerHeight * .45, Math.max(60, (bounds?.height ?? innerHeight) - 16)) }}><AnnotationMath text={hover.note.comment} /></div>}
     {draft && <form ref={editor} className="annotation-editor" role="dialog" aria-label={draft.edit ? "Edit annotation" : "Add annotation"} onSubmit={event => { event.preventDefault(); void submitAnnotation(); }} onKeyDown={event => {
       if (event.key !== 'Escape') return;

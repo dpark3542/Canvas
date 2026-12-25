@@ -296,6 +296,8 @@ test('fenced code expands word, line, block, then message, and copies only its s
     const source = block.locator('[data-streamdown="code-block-body"] code');
     await expect(source).toContainText('total');
     await expect(source.locator('span[style]').first()).toBeVisible();
+    await expect(reply.getByRole('button', { name: 'Copy message' })).toBeVisible();
+    await expect(block.getByRole('button', { name: 'Copy code' })).toBeEnabled();
     await source.evaluate(element => {
       (document.activeElement as HTMLElement | null)?.blur();
       const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
@@ -324,6 +326,12 @@ test('fenced code expands word, line, block, then message, and copies only its s
 
     const copy = block.getByRole('button', { name: /copy/i });
     await expect(copy).toBeVisible();
+    const comment = page.getByRole('button', { name: 'Annotate selected text' });
+    await expect(comment).toBeVisible();
+    await expect.poll(async () => {
+      const a = await comment.boundingBox(), b = await copy.boundingBox();
+      return !!a && !!b && (a.x + a.width <= b.x || b.x + b.width <= a.x || a.y + a.height <= b.y || b.y + b.height <= a.y);
+    }).toBe(true);
     await copy.click();
     await expect(page.locator('body')).toHaveAttribute('data-copied-block', code + '\n');
     await expect(reply.getByRole('button', { name: 'Copy message' })).toBeVisible();

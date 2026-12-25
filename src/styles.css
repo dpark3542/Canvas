@@ -327,7 +327,7 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .block-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
 .block-bookmark:hover { background: var(--surface); color: var(--text); }
 /* Keep copy separate from message actions and give it its own slot beside
-   expand/bookmark. Streamdown still supplies the original code to copy. */
+   expand/bookmark. All boxes share the same Canvas clipboard control. */
 .markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram, [data-streamdown="table-wrapper"]) {
   --block-copy-end: 7px;
 }

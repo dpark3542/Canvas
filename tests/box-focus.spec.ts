@@ -273,9 +273,9 @@ test('expanded Python matches regular code blocks and copies the original shell 
     await prompt.press('Enter');
     await page.getByTitle('Show activity').click();
     const rows = page.locator('.tool-block > summary');
-    await expect(rows.filter({ hasText: 'python3 -' }).locator('[data-tool-icon="python"]')).toHaveCount(1);
-    await expect(rows.filter({ hasText: 'python demo.py' }).locator('[data-tool-icon="python"]')).toHaveCount(1);
-    await rows.filter({ hasText: 'python3 -' }).click();
+    await expect(rows.filter({ has: page.locator('.tool-headline', { hasText: /^Ran Python$/ }) }).locator('[data-tool-icon="python"]')).toHaveCount(1);
+    await expect(rows.filter({ hasText: 'Ran Python script demo.py' }).locator('[data-tool-icon="python"]')).toHaveCount(1);
+    await rows.filter({ has: page.locator('.tool-headline', { hasText: /^Ran Python$/ }) }).click();
     const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
     await expect(overlay.locator('[data-tool-icon="python"]')).toHaveCount(1);
     const python = overlay.locator('pre[data-language="python"]');
@@ -296,12 +296,12 @@ test('expanded Python matches regular code blocks and copies the original shell 
     await expectSameStyle(python, regularCode, typography);
     await expectSameStyle(output.locator('pre'), regularCode, typography);
     await expectSameStyle(overlay.locator('.tool-detail-card'), regular, ['background-color', 'border-top-color', 'border-top-left-radius']);
-    await expectSameStyle(overlay.getByText('Python', { exact: true }), regular.locator('[data-streamdown="code-block-header"]'), ['color', 'font-size', 'min-height', 'padding-inline-start', 'border-bottom-width']);
+    await expectSameStyle(overlay.locator('.tool-section-label').filter({ hasText: /^Python$/ }), regular.locator('[data-streamdown="code-block-header"]'), ['color', 'font-size', 'min-height', 'padding-inline-start', 'border-bottom-width']);
     await expect(output.locator('pre')).toHaveCSS('white-space', 'pre-wrap');
     await overlay.getByRole('button', { name: 'Copy command', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-clipboard', "python3 - <<PY\n" + source + '\nPY');
     await page.keyboard.press('Escape');
-    await page.locator('.tool-block > summary').filter({ hasText: 'python demo.py' }).click();
+    await page.locator('.tool-block > summary').filter({ hasText: 'Ran Python script demo.py' }).click();
     await expect(overlay.locator('pre.tool-arguments')).toHaveText('python demo.py');
     await expect(python).toHaveCount(0);
   } finally { await page.close(); await app.close(); await fixture.close(); }
