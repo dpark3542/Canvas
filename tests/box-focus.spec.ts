@@ -71,6 +71,8 @@ test('content boxes open in a translucent focus view and close by Escape, button
 
     const tikzOverlay = await open(page, reply.getByRole('button', { name: 'Expand TikZ diagram' }), 'TikZ diagram');
     await expect(tikzOverlay.getByRole('img', { name: 'TikZ diagram' })).toBeVisible({ timeout: 15_000 });
+    await expect(tikzOverlay.getByRole('img', { name: 'TikZ diagram' })).toHaveCSS('object-fit', 'contain');
+    expect((await tikzOverlay.getByRole('img', { name: 'TikZ diagram' }).boundingBox())!.height).toBeGreaterThan(660);
     if (process.env.CANVAS_BOX_SCREENSHOTS) {
       await page.mouse.move(5, 5);
       await page.screenshot({ path: join(process.env.CANVAS_BOX_SCREENSHOTS, 'canvas-expanded-tikz.png') });
@@ -85,6 +87,12 @@ test('content boxes open in a translucent focus view and close by Escape, button
     await graph.getByRole('slider', { name: 'a' }).press('Home');
     const graphOverlay = await open(page, graph.getByRole('button', { name: 'Expand JSXGraph diagram' }), 'JSXGraph diagram');
     await expect(graphOverlay.locator('output')).toHaveText('-2');
+    const board = graphOverlay.locator('.jsxgraph-board');
+    expect((await board.boundingBox())!.height).toBeGreaterThan(620);
+    await expect.poll(async () => {
+      const svg = await board.locator('svg').first().boundingBox(), area = await board.boundingBox();
+      return !!svg && !!area && Math.abs(svg.width - area.width) <= 1 && Math.abs(svg.height - area.height) <= 1;
+    }).toBe(true);
     await graphOverlay.getByRole('slider', { name: 'a' }).press('End');
     await graphOverlay.getByRole('button', { name: 'Close expanded view' }).click();
     await expect(graphOverlay).toHaveCount(0);
@@ -100,7 +108,17 @@ test('content boxes open in a translucent focus view and close by Escape, button
       }
       const item = await open(page, button, kind);
       if (kind === 'table') await expect(item.getByRole('table').getByText('Passed')).toBeVisible();
-      if (kind === 'video') await expect(item.locator('video')).toBeVisible();
+      if (kind === 'image' || kind === 'video') {
+        const media = item.locator(kind === 'image' ? 'img' : 'video');
+        await expect(media).toBeVisible();
+        await expect(media).toHaveCSS('object-fit', 'contain');
+        const rect = (await media.boundingBox())!, shell = (await item.boundingBox())!;
+        expect(rect.height).toBeGreaterThan(shell.height * .85);
+        expect(rect.x).toBeGreaterThan(shell.x);
+        expect(rect.x + rect.width).toBeLessThan(shell.x + shell.width);
+        expect(rect.y).toBeGreaterThan(shell.y + 30);
+        expect(rect.y + rect.height).toBeLessThan(shell.y + shell.height);
+      }
       await item.getByRole('button', { name: 'Close expanded view' }).click();
       await expect(item).toHaveCount(0);
     }

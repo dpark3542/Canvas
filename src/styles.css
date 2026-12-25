@@ -355,14 +355,19 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown [data-streamdown="code-block-body"] span[style] { color: var(--sdm-c, inherit); }
 .markdown [data-streamdown="code-block-body"] code { display: block; font-size: inherit; }
 .markdown [data-streamdown="code-block-body"] code > span { display: block; }
-.markdown [data-streamdown="mermaid-block"] > div:has(> [data-streamdown="mermaid"]) { padding: 12px; }
-.markdown [data-streamdown="mermaid"] { width: 100%; max-height: min(65vh, 560px); }
-.markdown [data-streamdown="mermaid"] > div { position: relative; display: flex; min-height: 100px; padding-bottom: 34px; box-sizing: content-box; overflow: hidden; }
-.markdown [data-streamdown="mermaid"] [role="application"] { display: flex; flex: 1; min-width: 0; align-items: center; justify-content: center; }
-.markdown [data-streamdown="mermaid"] [role="img"] { display: flex; justify-content: center; }
-.markdown [data-streamdown="mermaid"] [role="img"] svg { display: block; height: auto; }
-.markdown [data-streamdown="mermaid"] > div > div:has(> button) { position: absolute; z-index: 1; right: 1px; bottom: 1px; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
-.markdown [data-streamdown="mermaid"] button { display: grid; place-items: center; width: 25px; height: 25px; padding: 0; color: var(--text); }
+/* The stage is the sole owner of fitted diagram geometry. An SVG viewBox
+   handles aspect ratio/centering; explicit user zoom and pan are relative
+   to that fitted view, not the size of the inline thumbnail. */
+.markdown .mermaid-content { display: flex; flex-direction: column; min-width: 0; padding: 12px; gap: 6px; }
+.markdown .mermaid-stage { position: relative; width: 100%; min-height: 100px; max-height: min(65vh, 560px, var(--diagram-height)); overflow: hidden; }
+.markdown .mermaid-transform { position: absolute; inset: 0; min-width: 0; min-height: 0; cursor: grab; transform-origin: center; touch-action: none; user-select: none; }
+.markdown .mermaid-transform:active { cursor: grabbing; }
+.markdown .mermaid-drawing { position: absolute; inset: 0; margin: auto; width: 100%; height: 100%; min-width: 0; min-height: 0; max-width: var(--diagram-width); max-height: var(--diagram-height); }
+.markdown .mermaid-drawing > svg { display: block; width: 100% !important; height: 100% !important; max-width: none !important; max-height: none !important; }
+.markdown .mermaid-controls { align-self: flex-end; display: flex; gap: 2px; padding: 2px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); }
+.markdown .mermaid-controls button { display: grid; place-items: center; width: 25px; height: 25px; padding: 0; color: var(--text); }
+.markdown .mermaid-controls button:disabled { opacity: .45; }
+.mermaid-loading { min-height: 100px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
 .markdown [data-streamdown="table-wrapper"] > div { overflow: auto; }
 .markdown [data-streamdown="table-wrapper"]:has(> .block-copy):not([data-box-expanded]) { padding-top: 39px; }
 .markdown [data-streamdown="table-wrapper"]:is([data-bookmark-id], [data-focus-box]):not([data-box-expanded]) > div { border-top: 1px solid var(--border); }

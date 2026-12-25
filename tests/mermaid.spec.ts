@@ -58,3 +58,68 @@ test('Mermaid shares the code-block frame and supports wheel zoom, drag and rese
     await fixture.close();
   }
 });
+
+test('fullscreen always fits and centers complete wide and tall drawings, including after zoom and resize', async ({ page }) => {
+  await page.setViewportSize({ width: 1631, height: 938 });
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, dev: true, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    await page.goto(`${app.url}/#${app.token}`);
+    const labels = ['Electron debug service', 'Python recorder', 'Compile with flags', 'Instrument executable', 'Native execution', 'LLDB capture', 'Mutation log', 'C++ history indexer', 'TypeScript replay', 'Variable inspector'];
+    const wide = [
+      'flowchart LR',
+      'A["Electron debug service"] -->|"debugRecord request / config + launch"| B["Today: Python recorder"]',
+      'B -->|"source + flags"| C["Today: Python transforms"]',
+      'C -->|"executable + stdin"| D["Today: LLDB capture"]',
+      'D -->|"trace + mutation log"| E["C++ history indexer"]',
+      'A -. "native recorder launch" .-> F["Eventually: C++ recorder"]',
+      'F -->|"instrumented source + runtime"| G["Eventually: native execution"]',
+      'G -->|"executed writes + records"| E',
+      'E -->|"mutation log + event timeline"| H["TypeScript replay"]',
+    ].join('\n');
+    const tall = 'flowchart TD\n' + labels.map((label, i) => `M${i}["${label}"]`).join(' --> ');
+    const fence = (chart: string) => ['```mermaid', chart, '```'].join('\n');
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Wide and tall diagrams.\n\n' + fence(wide) + '\n\n' + fence(tall));
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const frames = page.getByRole('article', { name: 'Codex message' }).last().locator('[data-streamdown="mermaid-block"]');
+    for (let i = 0; i < 2; i++) {
+      const frame = frames.nth(i);
+      await expect(frame.getByRole('img', { name: 'Mermaid chart' }).locator('svg')).toBeVisible();
+      // Opening after an intentional inline zoom must reset to a fitted view.
+      await frame.getByRole('button', { name: 'Zoom in' }).click();
+      await frame.getByRole('button', { name: 'Zoom in' }).click();
+      await frame.getByRole('button', { name: 'Expand Mermaid diagram' }).click();
+      const overlay = page.getByRole('dialog', { name: 'Expanded Mermaid diagram' });
+      await expect(overlay).toHaveCSS('opacity', '1');
+      const stage = overlay.locator('[data-visual-stage]');
+      const measures = () => stage.evaluate(el => {
+        const svg = el.querySelector('svg')!, stage = el.getBoundingClientRect(), box = svg.viewBox.baseVal;
+        const matrix = svg.getScreenCTM()!;
+        const corners = [new DOMPoint(box.x, box.y), new DOMPoint(box.x + box.width, box.y + box.height)].map(p => p.matrixTransform(matrix));
+        const [a, b] = corners;
+        const width = b.x - a.x, height = b.y - a.y;
+        const expected = Math.min(stage.width / box.width, stage.height / box.height);
+        return {
+          fitted: Math.abs(width / box.width - expected) < .005 && Math.abs(height / box.height - expected) < .005,
+          contained: a.x >= stage.x - 1 && a.y >= stage.y - 1 && b.x <= stage.right + 1 && b.y <= stage.bottom + 1,
+          centered: Math.abs((a.x + b.x) / 2 - (stage.x + stage.right) / 2) < 2 && Math.abs((a.y + b.y) / 2 - (stage.y + stage.bottom) / 2) < 2,
+        };
+      });
+      await expect.poll(measures).toEqual({ fitted: true, contained: true, centered: true });
+      expect((await stage.boundingBox())!.height).toBeGreaterThan(page.viewportSize()!.height * .75);
+      if (process.env.CANVAS_BOX_SCREENSHOTS) {
+        await page.mouse.move(5, 5);
+        await page.screenshot({ path: join(process.env.CANVAS_BOX_SCREENSHOTS, i === 0 ? 'fullscreen-wide-diagram.png' : 'fullscreen-tall-diagram.png') });
+      }
+      await overlay.getByRole('button', { name: 'Zoom in' }).click();
+      await overlay.getByRole('button', { name: 'Reset zoom and pan' }).click();
+      await expect.poll(measures).toEqual({ fitted: true, contained: true, centered: true });
+      for (const size of [{ width: 390, height: 740 }, { width: 1100, height: 650 }, { width: 1631, height: 938 }]) {
+        await page.setViewportSize(size);
+        await expect.poll(measures).toEqual({ fitted: true, contained: true, centered: true });
+      }
+      await page.keyboard.press('Escape');
+      await expect(overlay).toHaveCount(0);
+    }
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});

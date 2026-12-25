@@ -7,7 +7,6 @@ import { Streamdown, defaultComponents, defaultRehypePlugins, extractTableDataFr
 import type { Root, RootContent } from 'hast';
 import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
-import { createMermaidPlugin } from '@streamdown/mermaid';
 import 'katex/dist/katex.min.css';
 import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type ReviewAnnotation, type TextBlock, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, ToolHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon, useLiveToolPresentation } from './ToolActivity.tsx';
@@ -29,20 +28,10 @@ import { EmbeddedImage } from './EmbeddedImage.tsx';
 import { EmbeddedVideo, isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
 import { Tikz } from './Tikz.tsx';
 import { JsxGraph } from './JsxGraph.tsx';
+import { MermaidDiagram } from './Mermaid.tsx';
 
-const mermaidConfig = {
-  securityLevel: 'strict' as const, startOnLoad: false, theme: 'base' as const,
-  fontFamily: '-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif',
-  themeVariables: {
-    fontSize: '14px', primaryColor: '#eeedfa', primaryBorderColor: '#9390b6', primaryTextColor: '#25233a',
-    secondaryColor: '#e1f1ee', secondaryBorderColor: '#80a8a0', secondaryTextColor: '#193832',
-    tertiaryColor: '#fff1d9', tertiaryBorderColor: '#bba06f', tertiaryTextColor: '#392b17',
-    lineColor: '#77739d', edgeLabelBackground: '#f0eff7',
-  },
-};
 const textPlugins = { code, math: createMathPlugin({ singleDollarTextMath: true }) };
-const plugins = { ...textPlugins, mermaid: createMermaidPlugin({ config: mermaidConfig }), renderers: [{ language: 'tikz', component: Tikz }, { language: 'jsxgraph', component: JsxGraph }] };
-const mermaidOptions = { config: mermaidConfig };
+const plugins = { ...textPlugins, renderers: [{ language: 'mermaid', component: MermaidDiagram }, { language: 'tikz', component: Tikz }, { language: 'jsxgraph', component: JsxGraph }] };
 const markdownControls = { code: { copy: false, download: false }, table: false, image: false, mermaid: { copy: false, download: false, fullscreen: false, panZoom: true } } as const;
 export type BookmarkControl = { source: string; legacySource?: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
 
@@ -314,9 +303,9 @@ function MarkdownPre(props: ComponentProps<typeof StreamdownPre>) {
   useLayoutEffect(() => {
     const element = host.current;
     if (!element) return;
-    const find = () => setBox(element.querySelector<HTMLElement>(':scope > [data-streamdown="code-block"], :scope > [data-streamdown="mermaid-block"]'));
+    const find = () => setBox(element.querySelector<HTMLElement>(':scope > [data-streamdown="code-block"]'));
     find();
-    // Mermaid may initially mount a Suspense placeholder.
+    // Highlighting may initially mount a Suspense placeholder.
     const observer = new MutationObserver(find);
     observer.observe(element, { childList: true });
     return () => observer.disconnect();
@@ -324,7 +313,7 @@ function MarkdownPre(props: ComponentProps<typeof StreamdownPre>) {
   return <div ref={host} style={{ display: 'contents' }}>
     <StreamdownPre {...props} />
     {box && source !== undefined && createPortal(<CopyButton
-      label={box.dataset.streamdown === 'mermaid-block' ? 'Copy Mermaid source' : 'Copy code'}
+      label="Copy code"
       className="block-copy" disabled={incomplete || isAnimating} text={source} />, box)}
   </div>;
 }
@@ -423,7 +412,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mermaid={diagrams ? mermaidOptions : undefined} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 export type AnnotationEdit = { position: number; index: number };

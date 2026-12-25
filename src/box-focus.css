@@ -48,14 +48,33 @@
 [data-focus-box][data-box-expanded] > .motion-expand > .motion-expand-inner > .tool-body { margin-inline-start: 0; }
 .tool-block[data-box-expanded][popover] pre { max-height: none; overflow: visible; }
 .tool-block[data-box-expanded] > .motion-expand { animation: none; }
-[data-focus-box][data-box-expanded] .jsxgraph-board { height: clamp(230px, 59dvh, 700px); }
-[data-focus-box][data-box-expanded] :is(.embedded-image, .message-image, video, .tikz-diagram img),
-.tikz-diagram[data-box-expanded] img {
-  width: 100%; max-height: 71dvh !important; object-fit: contain; margin-inline: auto;
+/* Fullscreen is a frame, not a scaled version of the inline box. Every
+   visual gets the remaining content area, independent of its inline height. */
+[data-focus-box][data-box-expanded][data-visual-focus][popover] {
+  display: flex; flex-direction: column; overflow: auto;
 }
-[data-focus-box][data-box-expanded] [data-streamdown="mermaid"] { max-height: 72dvh; }
-[data-focus-box][data-box-expanded] [data-streamdown="mermaid"] [role="img"] { width: 100%; }
-[data-focus-box][data-box-expanded] [data-streamdown="mermaid"] [role="img"] svg { width: 100%; max-width: 100% !important; max-height: 68dvh; }
+[data-focus-box][data-box-expanded][data-visual-focus] > .canvas-box-close {
+  position: absolute; inset: 14px 14px auto auto; float: none; margin: 0;
+}
+[data-focus-box][data-box-expanded][data-visual-focus]:not([data-streamdown="mermaid-block"]) { padding-top: 48px; }
+[data-visual-focus][data-box-expanded] > :is(img, video) {
+  flex: 1 1 0; display: block; width: 100%; height: 100%; min-height: 0;
+  max-width: 100%; max-height: none !important; object-fit: contain; object-position: center; margin: 0;
+}
+[data-visual-focus][data-box-expanded] > .jsxgraph-board {
+  flex: 1 1 0; width: 100%; height: auto; min-height: 96px;
+}
+[data-visual-focus][data-box-expanded] > :is(.jsxgraph-sliders, .jsxgraph-steps) { flex: none; }
+[data-visual-focus][data-box-expanded] > .mermaid-header { flex: none; }
+[data-visual-focus][data-box-expanded] > .mermaid-content {
+  flex: 1 1 0; min-height: 0; max-height: none;
+}
+[data-visual-focus][data-box-expanded] .mermaid-stage {
+  flex: 1 1 0; min-height: 0; height: auto; aspect-ratio: auto !important; max-height: none;
+}
+[data-visual-focus][data-box-expanded] .mermaid-drawing { max-width: none; max-height: none; }
+[data-visual-focus][data-box-expanded] .mermaid-controls { flex: none; }
+[data-visual-focus][data-box-expanded] > .image-loading { inset-block-start: 48px; }
 @media (prefers-reduced-motion: reduce) {
   [data-focus-box][data-box-expanded][popover], [data-focus-box][data-box-expanded][popover]::backdrop { transition: none; }
 }

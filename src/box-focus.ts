@@ -10,6 +10,9 @@ const boxes = [
   ['.embedded-video-block:has(video)', 'video'],
   ['details.tool-block', 'tool call'],
 ] as const;
+// A visual stage is sized by the fullscreen frame; text/data stay in the
+// scrollable document layout. The same contract applies to every visual type.
+const visualSelector = '[data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram, .embedded-image-block, .embedded-video-block';
 const selector = boxes.map(([selector]) => selector).join(', ');
 const svgNS = 'http://www.w3.org/2000/svg';
 const exitTime = 180;
@@ -77,6 +80,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       box.setAttribute('role', 'dialog');
       box.setAttribute('aria-label', `Expanded ${label}`);
       box.dataset.boxExpanded = '';
+      if (box.matches(visualSelector)) box.dataset.visualFocus = '';
       box.setAttribute('popover', 'auto');
       trigger.setAttribute('aria-expanded', 'true');
       const summary = box instanceof HTMLDetailsElement ? box.querySelector(':scope > summary') : null;
@@ -94,6 +98,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         if (box.matches(':popover-open')) box.hidePopover();
         box.removeAttribute('popover');
         delete box.dataset.boxExpanded;
+        delete box.dataset.visualFocus;
         if (role === null) box.removeAttribute('role'); else box.setAttribute('role', role);
         if (ariaLabel === null) box.removeAttribute('aria-label'); else box.setAttribute('aria-label', ariaLabel);
         close.remove();
@@ -126,8 +131,9 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       active = { box, finish };
       try {
         box.showPopover();
+        if (box.hasAttribute('data-visual-focus')) box.dispatchEvent(new Event('canvas:fit-visual'));
         close.focus({ preventScroll: true });
-        if (label === 'tool call') box.scrollTop = 0;
+        box.scrollTop = 0; box.scrollLeft = 0;
       } catch { finish(); }
     }
 

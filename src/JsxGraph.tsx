@@ -28,9 +28,20 @@ function InteractiveBoard({ spec, onError }: { spec: GraphSpec; onError: () => v
       if (disposed) return;
       const board = JXG.JSXGraph.initBoard(node, {
         boundingBox: spec.bounds, axis: spec.axes, keepAspectRatio: true,
-        showNavigation: false, showCopyright: false, pan: { enabled: false }, zoom: { wheel: false },
+        showNavigation: false, showCopyright: false, pan: { enabled: false }, zoom: { wheel: false }, resize: { enabled: false, throttle: 0 },
       });
+      // Refit the same native board from the declared bounds on every stage
+      // resize. Do not repeatedly derive bounds from an earlier aspect ratio.
+      const resize = () => {
+        const width = node.clientWidth, height = node.clientHeight;
+        if (!width || !height || (board.canvasWidth === width && board.canvasHeight === height)) return;
+        board.resizeContainer(width, height, true, true);
+        board.setBoundingBox(spec.bounds, true, 'keep');
+      };
+      const observer = new ResizeObserver(resize);
+      observer.observe(node);
       release = () => {
+        observer.disconnect();
         drawing.current = undefined;
         JXG.JSXGraph.freeBoard(board);
       };
