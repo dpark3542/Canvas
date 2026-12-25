@@ -73,6 +73,31 @@ function wordAtCaret(tokens: LexicalToken[], current: TextRange): LexicalToken |
     ?? tokens.find(token => token.kind === 'word' && token.end === at);
 }
 
+// Digit runs are lexical children of an identifier, not a separate token
+// stream. Starting between two digits selects the two adjacent graphemes;
+// their enclosing run and the complete word are subsequent levels.
+function digitRuns(text: string, token: TextRange): TextRange[] {
+  const source = text.slice(token.start, token.end);
+  if (!/\p{Nd}/u.test(source)) return [];
+  const runs: TextRange[] = [];
+  for (const glyph of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(source)) {
+    if (!/^\p{Nd}\p{M}*$/u.test(glyph.segment)) continue;
+    const start = token.start + glyph.index, end = start + glyph.segment.length;
+    const last = runs.at(-1);
+    if (last?.end === start) last.end = end;
+    else runs.push({ start, end });
+  }
+  return runs;
+}
+function firstWordRange(text: string, word: LexicalToken, at: number): TextRange {
+  const run = digitRuns(text, word).find(r => r.start <= at && at < r.end || at === r.end && at === word.end);
+  if (!run) return { start: word.start, end: word.end };
+  const glyphs = [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text.slice(run.start, run.end))];
+  const right = glyphs.findIndex(g => run.start + g.index === at);
+  if (right > 0) return { start: run.start + glyphs[right - 1].index, end: run.start + glyphs[right].index + glyphs[right].segment.length };
+  return run;
+}
+
 function lexicalRanges(text: string, tokens: LexicalToken[], current: TextRange): TextRange[] {
   const ranges: TextRange[] = [];
   const atWord = !!wordAtCaret(tokens, current);
@@ -87,6 +112,7 @@ function lexicalRanges(text: string, tokens: LexicalToken[], current: TextRange)
     // At an ordinary word boundary prefer a word over its neighboring
     // separator. Inside or after trailing whitespace there may be no word.
     if (token.kind === 'word' || !atWord) ranges.push({ start: token.start, end: token.end });
+    if (token.kind === 'word' && contains(token, current)) ranges.push(...digitRuns(text, token));
     const before = tokens[index - 1], after = tokens[index + 1];
     if (!atWord && token.kind === 'space' && contains(token, current)) {
       // Horizontal/vertical whitespace is a real unit. Starting there,
@@ -122,12 +148,16 @@ function lexicalRanges(text: string, tokens: LexicalToken[], current: TextRange)
   if (selected >= 0 && standalone(selected)) {
     const left = neighbor(selected, -1), right = neighbor(selected, 1);
     const first = left ? selected - 2 : selected, last = right ? selected + 2 : selected;
-    if ((left && right) || left && neighbor(first, -1) || right && neighbor(last, 1)) {
+    // A farther word may be a compound (for example a contraction).
+    // It still proves the neighboring pair is not the entire phrase.
+    const farther = (index: number, direction: -1 | 1) => horizontalSpace(index + direction) && word(tokens[index + 2 * direction]);
+    if ((left && right) || left && farther(first, -1) || right && farther(last, 1)) {
       // Retain the separator after the rightmost selected word when another
       // word follows: "is" -> "this is a " -> "this is a test".
       let end = tokens[last].end;
       if (neighbor(last, 1)) end = tokens[last + 1].end;
-      else if (extendablePunctuation(tokens[last + 1]) && adjacent(tokens[last], tokens[last + 1])) end = tokens[last + 1].end;
+      else if (extendablePunctuation(tokens[last + 1]) && adjacent(tokens[last], tokens[last + 1]) &&
+          !(/^[,;:]$/u.test(text.slice(tokens[last + 1].start, tokens[last + 1].end)) && horizontalSpace(last + 2))) end = tokens[last + 1].end;
       ranges.push({ start: tokens[first].start, end });
     }
   }
@@ -188,18 +218,15 @@ function expressionRanges(text: string, base: number): TextRange[] {
 }
 
 // Punctuation-delimited clauses are a lexical level within a sentence. Do
-// not split balanced expressions or quoted text, and never split a number,
-// URL, number or identifier at ordinary punctuation without a separator.
+// not split balanced expressions or quoted text. Commas join smaller
+// clauses within colon/semicolon/dash-delimited larger clauses; both tiers
+// are preserved rather than flattening all punctuation into one partition.
 function clauseRanges(text: string, sentence: TextRange, current: TextRange): TextRange[] {
   const source = text.slice(sentence.start, sentence.end);
   const pairs: Record<string, string> = { '(': ')', '[': ']', '{': '}', '⟨': '⟩', '“': '”', '‘': '’' };
   const stack: string[] = [];
-  const ranges: TextRange[] = [];
+  const separators: { at: number; end: number; strong: boolean }[] = [];
   let start = sentence.start;
-  const add = (end: number) => {
-    const range = semanticRange(text, { start, end }, current);
-    if (range.end > range.start) ranges.push(range);
-  };
   for (const match of source.matchAll(/"(?:[^"\\]|\\.)*"|(?<![\p{L}\p{N}])'(?:[^'\\]|\\.)*'|`[^`]*`|[()[\]{}⟨⟩“”‘’,;:—–，；：、]/gu)) {
     const token = match[0], at = sentence.start + match.index;
     if (pairs[token]) stack.push(pairs[token]);
@@ -207,12 +234,21 @@ function clauseRanges(text: string, sentence: TextRange, current: TextRange): Te
     else if (!stack.length && (/^[,;:]$/u.test(token) && /\s/u.test(text[at + 1] ?? '') || /^[—，；：、]$/u.test(token) || token === '–' && /\s/u.test(text[at - 1] ?? '') && /\s/u.test(text[at + 1] ?? '')) &&
         /[\p{L}\p{N}]/u.test(text.slice(start, at)) &&
         /[\p{L}\p{N}]/u.test(text.slice(at + 1, sentence.end))) {
-      add(at);
+      separators.push({ at, end: at + token.length, strong: !/^[,，、]$/u.test(token) });
       start = at + token.length;
     }
   }
-  if (!ranges.length) return [];
-  add(sentence.end);
+  const ranges: TextRange[] = [];
+  for (const cuts of [separators, separators.filter(separator => separator.strong)]) {
+    if (!cuts.length) continue;
+    let start = sentence.start;
+    const add = (end: number) => {
+      const range = semanticRange(text, { start, end }, current);
+      if (range.end > range.start) ranges.push(range);
+    };
+    for (const cut of cuts) { add(cut.at); start = cut.end; }
+    add(sentence.end);
+  }
   return ranges;
 }
 
@@ -227,21 +263,26 @@ export function expandOffsets(text: string, current: TextRange, context: Semanti
   const tokens = lexicalTokens(source, paragraph.start);
   let line = context.line ?? logicalLine(text, current, paragraph);
   const firstWord = wordAtCaret(tokens, current);
-  if (firstWord && (!line || contains(line, firstWord))) return { start: firstWord.start, end: firstWord.end };
+  if (firstWord) {
+    const first = firstWordRange(text, firstWord, current.start);
+    if (!line || contains(line, first)) return first;
+  }
   const candidates = lexicalRanges(text, tokens, current);
   let clause: TextRange | undefined;
   for (const part of new Intl.Segmenter(undefined, { granularity: 'sentence' }).segment(source)) {
     const sentence = semanticRange(text, { start: paragraph.start + part.index, end: paragraph.start + part.index + part.segment.length }, current);
     candidates.push(sentence);
     if (context.prose === false || !contains(sentence, current)) continue;
-    clause = clauseRanges(text, sentence, current).find(range => contains(range, current));
-    if (clause) {
-      candidates.push(clause);
+    const clauses = clauseRanges(text, sentence, current).filter(range => contains(range, current))
+      .sort((a, b) => (a.end - a.start) - (b.end - b.start));
+    clause = clauses.find(range => !equal(range, current));
+    candidates.push(...clauses);
+    if (clauses.length) {
       // Wrapping a sentence can produce a visual line that crosses a clause
       // boundary. Such a range would make the clause unreachable forever.
       // Keep the line only when it nests inside the clause or encloses the
       // whole sentence. Geometry must not override semantic containment.
-      if (line && !contains(clause, line) && !contains(line, sentence)) line = undefined;
+      if (line && clauses.some(range => !contains(range, line!)) && !contains(line, sentence)) line = undefined;
     }
   }
   candidates.push(...expressionRanges(source, paragraph.start), ...context.structures ?? [], ...paragraphs,
@@ -520,6 +561,86 @@ const caretAt = (document: Document, event: MouseEvent, context: SelectionContex
   if (node && offset !== undefined && context.root.contains(node)) return offsetAt(context.spans, node, offset);
 };
 
+// Native browser drag selections are document-wide. Keep their endpoints in
+// the pane where a gesture began without replacing ordinary selection, drag
+// scrolling, copy, or the semantic expansion engine. Only an outward drag is
+// frozen; returning to the original pane resumes the native selection.
+function listenForSelectionBoundary(document: Document) {
+  type Endpoints = { anchor: Node; anchorOffset: number; focus: Node; focusOffset: number };
+  type Drag = { pane: HTMLElement; x: number; y: number; moved: boolean; outside: boolean; last?: Endpoints };
+  let drag: Drag | undefined;
+  const read = (pane: HTMLElement): Endpoints | undefined => {
+    const selection = document.getSelection();
+    if (!selection?.anchorNode || !selection.focusNode || !pane.contains(selection.anchorNode) || !pane.contains(selection.focusNode)) return;
+    return { anchor: selection.anchorNode, anchorOffset: selection.anchorOffset, focus: selection.focusNode, focusOffset: selection.focusOffset };
+  };
+  const restore = (current: Drag) => {
+    const selection = document.getSelection(), last = current.last;
+    if (!selection || !last) return;
+    if (selection.anchorNode === last.anchor && selection.anchorOffset === last.anchorOffset &&
+        selection.focusNode === last.focus && selection.focusOffset === last.focusOffset) return;
+    // A streaming message can replace a DOM node in the middle of a drag.
+    // Never restore dead endpoints or allow them to reach another pane.
+    if (!current.pane.contains(last.anchor) || !current.pane.contains(last.focus)) { selection.removeAllRanges(); return; }
+    try { selection.setBaseAndExtent(last.anchor, last.anchorOffset, last.focus, last.focusOffset); }
+    catch { selection.removeAllRanges(); }
+  };
+  const start = (event: MouseEvent) => {
+    drag = undefined;
+    const element = event.target instanceof Element ? event.target : undefined;
+    if (event.defaultPrevented || !plain(event) || event.detail > 1 || !element || excludedClick(element) ||
+        element.closest('input, textarea, [contenteditable="true"], .annotation-editor, .annotation-tooltip')) return;
+    const pane = element.closest<HTMLElement>('[data-box-expanded]:popover-open, .conversation');
+    if (pane) drag = { pane, x: event.clientX, y: event.clientY, moved: false, outside: false };
+  };
+  const moved = (event: MouseEvent) => {
+    const current = drag;
+    if (!current || !(event.buttons & 1) || !current.pane.isConnected) { drag = undefined; return; }
+    current.moved ||= distance(event, current) > 4;
+    if (!current.moved) return;
+    if (!current.outside) current.last = read(current.pane) ?? current.last;
+    const bounds = current.pane.getBoundingClientRect();
+    // Vertical travel intentionally retains the browser's native autoscroll.
+    // A different pane (including an overlay within these bounds) never owns
+    // the focus endpoint, and horizontal travel out of the pane freezes it.
+    const inVerticalBounds = event.clientY >= bounds.top && event.clientY <= bounds.bottom;
+    current.outside = event.clientX < bounds.left || event.clientX >= bounds.right ||
+      (inVerticalBounds && event.target instanceof Node && !current.pane.contains(event.target));
+    if (current.outside) { event.preventDefault(); restore(current); }
+  };
+  const changed = () => {
+    const current = drag;
+    if (!current?.moved) return;
+    if (current.outside) { restore(current); return; }
+    const next = read(current.pane);
+    if (next) current.last = next;
+    else restore(current);
+  };
+  const end = (event: MouseEvent) => {
+    const current = drag;
+    drag = undefined;
+    if (current?.moved && (current.outside || !read(current.pane))) { event.preventDefault(); restore(current); }
+  };
+  const cancel = () => { drag = undefined; };
+  document.addEventListener('mousedown', start, true);
+  document.addEventListener('mousemove', moved, true);
+  document.addEventListener('mouseup', end, true);
+  document.addEventListener('selectionchange', changed);
+  document.addEventListener('dragstart', cancel, true);
+  document.addEventListener('pointercancel', cancel, true);
+  document.defaultView?.addEventListener('blur', cancel);
+  return () => {
+    document.removeEventListener('mousedown', start, true);
+    document.removeEventListener('mousemove', moved, true);
+    document.removeEventListener('mouseup', end, true);
+    document.removeEventListener('selectionchange', changed);
+    document.removeEventListener('dragstart', cancel, true);
+    document.removeEventListener('pointercancel', cancel, true);
+    document.defaultView?.removeEventListener('blur', cancel);
+    cancel();
+  };
+}
+
 export class SelectionExpansion {
   private history: DirectedRange[] = [];
   private last?: SelectionPosition;
@@ -678,6 +799,7 @@ export class SelectionExpansion {
     document.addEventListener('dragstart', cancel, true);
     document.addEventListener('mousedown', mouseDown, true);
     document.addEventListener('click', click);
+    const stopBoundary = listenForSelectionBoundary(document);
     document.addEventListener('selectionchange', paintCaret);
     document.addEventListener('focusin', paintCaret);
     document.defaultView?.addEventListener('resize', paintCaret);
@@ -690,6 +812,7 @@ export class SelectionExpansion {
       document.removeEventListener('dragstart', cancel, true);
       document.removeEventListener('mousedown', mouseDown, true);
       document.removeEventListener('click', click);
+      stopBoundary();
       document.removeEventListener('selectionchange', paintCaret);
       document.removeEventListener('focusin', paintCaret);
       document.defaultView?.removeEventListener('resize', paintCaret);

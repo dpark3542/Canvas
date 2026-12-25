@@ -1,3 +1,4 @@
+import { numericIdentifierExample } from './selection-examples.ts';
 import { mixedQuotedSearch } from './shell-quoting-fixture.ts';
 import type { GoalStatus, ThreadGoal } from '../goals.ts';
 import { randomUUID } from 'node:crypto';
@@ -696,6 +697,7 @@ export class FakeCodex implements CodexRpc {
       type: 'commandExecution', command: 'print long log', commandActions: [],
       aggregatedOutput: 'first line\n    indented: TOKEN' + 'x'.repeat(1400) + '\nlast line\n', exitCode: 0,
     });
+    if (prompt === 'numeric-selection-example') { this.answer(thread, turn, numericIdentifierExample.text); return; }
     if (/use-tool/i.test(prompt)) this.tool(thread, turn);
     this.answer(thread, turn, prompt.includes('OK') ? 'OK' : `Fixture reply: ${prompt || 'annotation'}`);
   }

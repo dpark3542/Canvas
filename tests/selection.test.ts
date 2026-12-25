@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expandOffsets, paragraphRanges, type TextRange } from '../src/selection.ts';
 import { matches } from '../src/shortcuts.ts';
+import { numericIdentifierExample } from './selection-examples.ts';
 
 function expansions(text: string, cursor: number, context = {}) {
   const output: string[] = [];
@@ -165,4 +166,23 @@ test('clauses precede the sentence and cannot be skipped by a crossing visual li
   }
   const code = 'int alpha, beta;';
   assert(!expansions(code, code.indexOf('alpha') + 1, { prose: false }).includes('int alpha'));
+});
+
+test('digit pairs, digit runs, identifiers and nested clauses each have their own level', () => {
+  const {text, cursor, chain} = numericIdentifierExample;
+  assert.deepEqual(expansions(text, cursor), chain);
+  const crossingLine = {start: text.indexOf('I’d'), end: text.indexOf('positive') + 8};
+  assert.deepEqual(expansions(text, cursor, {line: crossingLine}), chain);
+  const another = 'Before the build, please inspect A1234Z; then run the checks.';
+  assert.deepEqual(expansions(another, another.indexOf('1234') + 2), [
+    '23', '1234', 'A1234Z', 'inspect A1234Z', 'please inspect A1234Z', 'Before the build, please inspect A1234Z', another,
+  ]);
+  const number = 'The input is 56789.';
+  assert.deepEqual(expansions(number, number.indexOf('56789') + 2), ['67', '56789', 'is 56789.', number]);
+  const unicode = 'Read case ab१२३४z now.';
+  assert.deepEqual(expansions(unicode, unicode.indexOf('१२३४') + 2).slice(0, 3), ['२३', '१२३४', 'ab१२३४z']);
+  const astral = 'Inspect 𝟙𝟚𝟛𝟜 now.';
+  assert.deepEqual(expansions(astral, astral.indexOf('𝟙') + 4), ['𝟚𝟛', '𝟙𝟚𝟛𝟜', astral]);
+  // No duplicate step for a run of exactly two digits.
+  assert.deepEqual(expansions('42D', 1), ['42', '42D']);
 });

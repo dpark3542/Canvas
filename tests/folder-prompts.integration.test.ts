@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { UNSORTED } from '../folders.ts';
+import { readPrompt } from '../server/prompts.ts';
 import { createFixture } from './fixture.ts';
 
 test('folder instructions follow the root in native configuration, snapshot exact original chain, and do not leak across chats', async t => {
@@ -26,13 +27,8 @@ test('folder instructions follow the root in native configuration, snapshot exac
   }));
   const one = (await app.agent.open({ folderId: 'child' })).state!.sessionId;
   const original = fixture.codex.configuredInstructions.get(one)!;
-  assert.match(original, /user-level instructions/);
-  assert(original.indexOf('Session guidance.') < original.indexOf('Folder session prompts'));
-  assert.deepEqual(JSON.parse(original.slice(original.lastIndexOf('\n\n') + 2)), [
-    { folder: 'Root', prompt: 'Use the root defaults.' },
-    { folder: 'Parent', prompt: 'Use the parent defaults.\nKeep the tests.' },
-    { folder: 'Child', prompt: 'Use the child defaults.' },
-  ]);
+  assert.equal(original, [readPrompt('root-prompt').trimEnd(), 'Use the root defaults.',
+    'Use the parent defaults.\nKeep the tests.', 'Use the child defaults.'].join('\n\n'));
   assert(!original.includes('Never include the sibling.'));
   async function send(id: string, message: string) {
     await app.agent.command(id, { type: 'prompt', message });
@@ -54,7 +50,7 @@ test('folder instructions follow the root in native configuration, snapshot exac
   assert.equal(fixture.codex.configuredInstructions.get(one), original);
   await app.agent.open({ path: legacy.path });
   await send(legacy.path, 'An imported chat must not get retroactive folder instructions.');
-  assert(!fixture.codex.configuredInstructions.get(legacy.id)!.includes('Folder session prompts'));
+  assert.equal(fixture.codex.configuredInstructions.get(legacy.id), readPrompt('root-prompt'));
   await app.agent.open({ path: delivered.path });
   assert.match(fixture.codex.configuredInstructions.get(delivered.id)!, /New folder prompt/);
 

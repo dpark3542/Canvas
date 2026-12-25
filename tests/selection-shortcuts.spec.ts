@@ -3,6 +3,7 @@ import { createTopLevelFolder } from './browser-helpers.ts';
 import { join } from 'node:path';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
+import { numericIdentifierExample } from './selection-examples.ts';
 
 const selected = (field: Locator) => field.evaluate(node => {
   const input = node as HTMLInputElement | HTMLTextAreaElement;
@@ -584,4 +585,104 @@ test('slow word re-clicks restart at the word; rapid clicks and shortcuts expand
     await page.keyboard.press('Control+Shift+Period');
     await expect.poll(selection).toBe('');
   } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('numeric identifier and nested clause sequence works in composer and actual assistant prose', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await page.setViewportSize({ width: 1400, height: 900 });
+    await page.goto(`${app.url}/#${app.token}`);
+    const { text, cursor, chain } = numericIdentifierExample;
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill(text);
+    await caret(prompt, cursor);
+    for (const expected of chain) {
+      await page.keyboard.press('Control+Period');
+      expect(await selected(prompt)).toBe(expected);
+    }
+    for (const expected of [...chain.slice(0, -1).reverse(), '']) {
+      await page.keyboard.press('Control+Shift+Period');
+      expect(await selected(prompt)).toBe(expected);
+    }
+    await prompt.fill('numeric-selection-example');
+    await prompt.press('Enter');
+    const paragraph = page.locator('article.assistant p').filter({ hasText: text });
+    await expect(paragraph).toBeVisible();
+    const point = await paragraph.evaluate((element, at) => {
+      const range = document.createRange();
+      range.setStart(element.firstChild!, at);
+      range.collapse(true);
+      const rect = range.getBoundingClientRect();
+      return { x: rect.x, y: rect.y + rect.height / 2 };
+    }, cursor);
+    const selection = () => page.evaluate(() => document.getSelection()?.toString());
+    await page.mouse.click(point.x, point.y);
+    await expect.poll(selection).toBe('');
+    for (const [index, expected] of chain.entries()) {
+      await page.mouse.down({ clickCount: index + 2 });
+      await page.mouse.up({ clickCount: index + 2 });
+      await expect.poll(selection).toBe(expected);
+    }
+    for (const expected of [...chain.slice(0, -1).reverse(), '']) {
+      await page.keyboard.press('Control+Shift+Period');
+      await expect.poll(selection).toBe(expected);
+    }
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('native drag selection stays in its conversation when crossing a sidebar and resumes on reentry', async ({ page }) => {
+  const fixture=await createFixture();
+  const app=await createCanvasServer({port:0,cwd:fixture.cwd,dataDir:join(fixture.root,'ui'),dev:true,codex:fixture.codex});
+  try {
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.setViewportSize({width:1400,height:900});
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt=page.getByRole('textbox',{name:'Prompt',exact:true});
+    const first='For your next session, I’d revisit 2145D: rebuild it using positive run lengths.';
+    const last='Finally, keep postmortems specific.';
+    await prompt.fill('Earlier advice: use small exhaustive checks.\n\n'+first+'\n\n'+last);await prompt.press('Enter');
+    const reply=page.locator('article.assistant').last();await expect(reply).toContainText(last);
+    await page.getByRole('button',{name:'Open conversation details'}).click();
+    const pane=page.locator('.conversation');await expect(pane).toBeVisible();
+    const point=async (text:string,end:boolean)=>reply.getByText(text,{exact:true}).evaluate((element,end)=>{
+      const walker=document.createTreeWalker(element,NodeFilter.SHOW_TEXT), nodes:Text[]=[];
+      while(walker.nextNode()) nodes.push(walker.currentNode as Text);
+      const node=end?nodes.at(-1)!:nodes[0], range=document.createRange();range.setStart(node,end?node.length:0);range.collapse(true);
+      const r=range.getBoundingClientRect();return{x:r.x+(end ? 0.5 : -0.5),y:r.y+r.height/2};
+    },end);
+    const read=()=>page.evaluate(()=>{
+      const s=getSelection()!, pane=document.querySelector('.conversation')!;
+      return {text:s.toString(),inside:pane.contains(s.anchorNode)&&pane.contains(s.focusNode),anchorOffset:s.anchorOffset,focusOffset:s.focusOffset};
+    });
+    const [start,end,side,body]=await Promise.all([point(first,false),point(last,true),page.locator('.sidebar').boundingBox(),pane.boundingBox()]);
+    const expected=first+'\n\n'+last;
+    await page.mouse.move(end.x,end.y);await page.mouse.down();
+    await page.mouse.move(start.x,start.y,{steps:15});
+    await expect.poll(async()=>(await read()).text).toBe(expected);
+    const before=await read();
+    await page.mouse.move(side!.x+side!.width-30,start.y,{steps:12});
+    await expect.poll(read).toEqual(before);
+    const usage=await page.locator('.usage-panel').boundingBox();
+    await page.mouse.move(side!.x+side!.width-20,usage!.y+usage!.height/2,{steps:10});
+    await expect.poll(read).toEqual(before);
+    // Re-enter the conversation while holding the same mouse button. The
+    // native anchor must survive and the focus can move again normally.
+    const lastStart=await point(last,false);
+    await page.mouse.move(lastStart.x,lastStart.y,{steps:15});
+    await expect.poll(async()=>(await read()).text).toBe(last);
+    const resumed=await read();expect(resumed.inside).toBe(true);expect(resumed.anchorOffset).toBe(before.anchorOffset);
+    await page.mouse.move(side!.x+side!.width-40,lastStart.y,{steps:10});await page.mouse.up();
+    await expect.poll(read).toEqual(resumed);
+    // A fresh forward selection can leave through the opposite panel too.
+    await page.mouse.click(start.x,start.y);await page.mouse.down();await page.mouse.move(end.x,end.y,{steps:12});
+    await expect.poll(async()=>(await read()).text).toBe(expected);
+    const forward=await read();
+    await page.mouse.move(body!.x+body!.width+25,end.y,{steps:12});await page.mouse.up();
+    await expect.poll(read).toEqual(forward);
+    expect(forward.inside).toBe(true);
+    // The ordinary keyboard dismissal still works after releasing outside.
+    await page.keyboard.press('Escape');await expect.poll(async()=>(await read()).text).toBe('');
+  } finally {await page.close();await app.close();await fixture.close();}
 });

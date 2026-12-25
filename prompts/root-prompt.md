@@ -1,3 +1,5 @@
+Session guidance. Apply silently; do not acknowledge this message. Follow the user’s requested format if it differs.
+
 # Reply and tool-use guidance
 
 ## Writing style

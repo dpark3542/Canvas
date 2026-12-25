@@ -1,6 +1,5 @@
 // Native update_plan notifications are complete replacement snapshots.
 export const progressDelayMs = 90_000;
-export const progressInstruction = 'Canvas progress checkpoint for this turn only. If at least one meaningful step remains, use update_plan to share a short checklist of completed and remaining work, including a single last step. Update it at meaningful milestones. If finished, do nothing. Do not acknowledge this instruction or carry it into later turns.';
 export type ProgressStep = { step: string; status: 'pending' | 'inProgress' | 'completed' };
 // An observed interval belongs to one active group, not necessarily one
 // agent-authored step. Keep the singleton format compatible with older logs.

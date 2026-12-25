@@ -14,7 +14,7 @@ test('native developerInstructions contain the exact root prompt and survive reo
   t.after(async () => { await app.close(); await fixture.close(); });
   const first = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
   const instructions = fixture.codex.configuredInstructions.get(first)!;
-  const guide = await readFile(new URL('../root-prompt.md', import.meta.url), 'utf8');
+  const guide = await readFile(new URL('../prompts/root-prompt.md', import.meta.url), 'utf8');
   assert(instructions.startsWith('Existing developer guidance.\n\n'));
   assert(instructions.endsWith(guide));
   assert.doesNotMatch(instructions, /\bCanvas\b/i);

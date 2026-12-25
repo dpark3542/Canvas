@@ -1,5 +1,5 @@
 import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
-import { observeProgressCompletions, observeProgressStep, parseProgress, progressPlan, progressDelayMs, progressInstruction, type ProgressObservation, type ProgressStepInterval } from '../progress.ts';
+import { observeProgressCompletions, observeProgressStep, parseProgress, progressPlan, progressDelayMs, type ProgressObservation, type ProgressStepInterval } from '../progress.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, extname, relative, resolve, sep } from 'node:path';
@@ -14,6 +14,7 @@ import { CanvasBackground } from './background.ts';
 import { ExitNotifications, exitCallbackId, exitCallbackInput, exitSessionId, exitTool, exitToolResult, isExitCallback } from './exit-notifications.ts';
 import { polishNote } from './note-worker.ts';
 import { SessionPromptStore } from './session-prompts.ts';
+import { promptBody } from './prompts.ts';
 import { historyPage } from './history.ts';
 import { expandPath, Sessions, validatePreferences, workingDirectory } from './sessions.ts';
 import { boundedCodexRequest, CodexRpcError, type CodexNotification, type CodexRpc } from './codex.ts';
@@ -2700,9 +2701,11 @@ export class Agent {
     queueMicrotask(() => {
       if (run.disposed || run.preventQueueStart || run.progressTurn !== turn || turn.block ||
           run.activeTurnId !== turnId || !run.activeTurns.has(turnId)) return;
-      void this.codex.request('thread/inject_items', { threadId: run.thread.id, items: [{
-        type: 'message', role: 'developer', content: [{ type: 'input_text', text: progressInstruction }],
-      }] }).catch(() => {});
+      try {
+        void this.codex.request('thread/inject_items', { threadId: run.thread.id, items: [{
+          type: 'message', role: 'developer', content: [{ type: 'input_text', text: promptBody('progress-checkpoint') }],
+        }] }).catch(() => {});
+      } catch { /* Missing optional checkpoint guidance must not interrupt a turn. */ }
     });
   }
 

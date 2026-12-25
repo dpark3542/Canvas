@@ -27,7 +27,10 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
   const commentButton = useRef<HTMLButtonElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
   const [comment, setComment] = useState('');
-  const [hover, setHover] = useState<{ note: Annotation; x: number; y: number; box?: HTMLElement | null }>();
+  const [hover, setHover] = useState<{ note: Annotation; rect: DOMRect; box?: HTMLElement | null }>();
+  const tooltip = useRef<HTMLDivElement>(null);
+  const dismissal = useRef(draft);
+  dismissal.current = draft;
   const ranges = useRef(new Map<string, Range>());
   const resolved = useRef<number | undefined>(undefined);
   const callbacks = useRef({ onInspect, onPrepare, onPrepareSent, onUnavailable }); callbacks.current = { onInspect, onPrepare, onPrepareSent, onUnavailable };
@@ -180,10 +183,16 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
       if (current) callbacks.current.onInspect(current.anchor.sourceKey);
     }
     function key(event: KeyboardEvent) {
-      if ((event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && event.key.toLowerCase() === 'm') {
-        const current = selectedAnnotation(container);
-        if (current) { event.preventDefault(); setDraft(current); setComment(''); setSaveError(''); }
-      }
+      if (event.defaultPrevented || event.repeat || event.isComposing || dismissal.current || annotations.length >= 32) return;
+      const enter = matches(event, 'send');
+      const shortcut = (event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && event.key.toLowerCase() === 'm';
+      if (!enter && !shortcut) return;
+      // Enter on a focused control still activates that control. A native
+      // selection in read-only conversation text opens the same editor as
+      // the Comment button, never the composer send path.
+      if (enter && event.target instanceof Element && event.target.closest('button, a, input, textarea, select, summary, [role="button"], [contenteditable="true"]')) return;
+      const current = selectedAnnotation(container);
+      if (current) { event.preventDefault(); event.stopPropagation(); openComment(current); }
     }
     let hideTimer: ReturnType<typeof setTimeout> | undefined;
     const keep = () => { clearTimeout(hideTimer); hideTimer = undefined; };
@@ -193,13 +202,13 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     function pointer(event: PointerEvent) {
       if (event.target instanceof Element && event.target.closest('.annotation-tooltip')) { keep(); return; }
       for (const [id, range] of ranges.current) {
-        if ([...range.getClientRects()].some(rect => event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom)) {
+        const rect = [...range.getClientRects()].find(rect => event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom);
+        if (rect) {
           const note = annotations.find(note => note.id === id);
           if (note) {
             keep();
             const box = expandedBox(range);
-            const bounds = (box ?? container).getBoundingClientRect(), height = Math.min(300, innerHeight * .45, Math.max(60, bounds.height - 16));
-            setHover({ note, box, x: Math.max(bounds.left + 4, Math.min(event.clientX + 12, bounds.right - 328, innerWidth - 328)), y: Math.max(bounds.top + 4, event.clientY + height + 18 < bounds.bottom ? event.clientY + 18 : event.clientY - height - 8) });
+            setHover({ note, box, rect });
           }
           return;
         }
@@ -258,9 +267,79 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
       viewport?.removeEventListener('resize', position); viewport?.removeEventListener('scroll', position);
     };
   }, [draft, root]);
+  function openComment(note: SelectionNote) { setDraft(note); setComment(''); setSaveError(''); }
   function closeEditor() {
-    setDraft(undefined); setSelected(undefined); setSaveError(''); window.getSelection()?.removeAllRanges();
+    setDraft(undefined); setSelected(undefined); setHover(undefined); setComment(''); setSaveError(''); window.getSelection()?.removeAllRanges();
   }
+  // One dismissal owner for both the editor and its selection affordance.
+  // Register before fullscreen layers are opened, rather than on each render.
+  // An outside click still reaches its original target (e.g. the composer).
+  useEffect(() => {
+    function conversationSelection() {
+      const selection = window.getSelection(), active = document.activeElement;
+      if (!selection?.rangeCount || selection.isCollapsed || !root.current?.contains(selection.anchorNode) ||
+          active?.matches('input, textarea, [contenteditable="true"]')) return;
+      return selection.getRangeAt(0);
+    }
+    function outside(event: PointerEvent) {
+      if (saving.current) return;
+      const path = event.composedPath();
+      if (dismissal.current) {
+        if (editor.current && !path.includes(editor.current)) closeEditor();
+      } else if (root.current && !path.includes(root.current) && !path.includes(commentButton.current!) && conversationSelection()) {
+        // The browser may leave a selection intact when a sidebar control
+        // suppresses its native pointer action. A click away still clears it.
+        closeEditor();
+      }
+    }
+    function escape(event: KeyboardEvent) {
+      if (event.defaultPrevented || !matches(event, 'dismiss')) return;
+      const draft = dismissal.current, container = root.current;
+      const selection = conversationSelection();
+      if (!draft && !selection) return;
+      const box = expandedBox(draft?.range ?? selection);
+      // Unrelated higher-priority dialogs and popovers keep their own Escape.
+      if (document.querySelector('dialog[open], .capability-picker') ||
+          [...document.querySelectorAll(':popover-open')].some(open => open !== box)) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (saving.current || event.repeat) return;
+      closeEditor();
+      if (box) box.querySelector<HTMLElement>('.canvas-box-close')?.focus({ preventScroll: true });
+      else container?.focus({ preventScroll: true });
+    }
+    window.addEventListener('pointerdown', outside, true);
+    window.addEventListener('keydown', escape, true);
+    return () => { window.removeEventListener('pointerdown', outside, true); window.removeEventListener('keydown', escape, true); };
+  }, [root]);
+  // Choose the nearest side of the hovered line using the real tooltip size,
+  // not its maximum allowed height. Cap long comments to the available side.
+  useLayoutEffect(() => {
+    const panel = tooltip.current, pane = hover?.box ?? root.current;
+    if (!hover || draft || !panel || !pane) return;
+    function position() {
+      const area = pane!.getBoundingClientRect(), viewport = window.visualViewport, gap = 8;
+      const left = Math.max(area.left, viewport?.offsetLeft ?? 0) + gap;
+      const right = Math.min(area.right, (viewport?.offsetLeft ?? 0) + (viewport?.width ?? innerWidth)) - gap;
+      const top = Math.max(area.top, viewport?.offsetTop ?? 0) + gap;
+      const bottom = Math.min(area.bottom, (viewport?.offsetTop ?? 0) + (viewport?.height ?? innerHeight)) - gap;
+      const width = Math.max(1, Math.min(320, right - left));
+      panel!.style.width = `${width}px`;
+      const maxHeight = Math.max(1, Math.min(300, (viewport?.height ?? innerHeight) * .45, bottom - top));
+      panel!.style.maxHeight = `${maxHeight}px`;
+      const { rect } = hover!;
+      const below = Math.max(0, bottom - rect.bottom - gap), above = Math.max(0, rect.top - gap - top);
+      const height = Math.min(maxHeight, panel!.scrollHeight + (panel!.offsetHeight - panel!.clientHeight));
+      const placeBelow = height <= below || (height > above && below >= above);
+      panel!.style.maxHeight = `${Math.max(1, Math.min(maxHeight, placeBelow ? below : above))}px`;
+      const actual = panel!.getBoundingClientRect().height;
+      panel!.style.left = `${Math.max(left, Math.min(rect.left, right - width))}px`;
+      panel!.style.top = `${Math.max(top, Math.min(placeBelow ? rect.bottom + gap : rect.top - gap - actual, bottom - actual))}px`;
+    }
+    position();
+    const resize = new ResizeObserver(position); resize.observe(pane); resize.observe(panel);
+    window.addEventListener('resize', position);
+    return () => { resize.disconnect(); window.removeEventListener('resize', position); };
+  }, [hover, draft, root]);
   async function submitAnnotation() {
     if (!draft || !comment.trim() || saving.current) return;
     if (draft.edit) {
@@ -275,7 +354,6 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     closeEditor();
   }
   const box = expandedBox((draft ?? selected)?.range) ?? (hover?.box?.matches(':popover-open') ? hover.box : undefined);
-  const bounds = (box ?? root.current)?.getBoundingClientRect();
   // The transient Comment action must not intercept permanent controls (for
   // example Copy/Bookmark above a selected code block). Find the closest free
   // position using their actual viewport rectangles, not assumed header sizes.
@@ -329,15 +407,12 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     return () => { cancelAnimationFrame(frame); resize.disconnect(); observer.disconnect(); pane.removeEventListener('scroll', position, true); window.removeEventListener('resize', position); };
   }, [selected, draft, box, root]);
   const controls = <>
-    {selected && !draft && annotations.length < 32 && <button ref={commentButton} type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Ctrl/⌘ Alt M" onPointerDown={event => event.preventDefault()} onClick={() => { setDraft(selected); setComment(''); setSaveError(''); }}><Icon name="comment" size={15} />Comment</button>}
-    {hover && !draft && <div className="annotation-tooltip" role="tooltip" style={{ left: hover.x, top: hover.y, maxHeight: Math.min(300, innerHeight * .45, Math.max(60, (bounds?.height ?? innerHeight) - 16)) }}><AnnotationMath text={hover.note.comment} /></div>}
-    {draft && <form ref={editor} className="annotation-editor" role="dialog" aria-label={draft.edit ? "Edit annotation" : "Add annotation"} onSubmit={event => { event.preventDefault(); void submitAnnotation(); }} onKeyDown={event => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault(); event.stopPropagation(); if (!saving.current) { closeEditor(); root.current?.focus({ preventScroll: true }); }
-    }}>
+    {selected && !draft && annotations.length < 32 && <button ref={commentButton} type="button" className="annotation-add" aria-label="Annotate selected text" title="Add a comment · Enter / Ctrl/⌘ Alt M" onPointerDown={event => event.preventDefault()} onClick={() => openComment(selected)}><Icon name="comment" size={15} />Comment</button>}
+    {hover && !draft && <div ref={tooltip} className="annotation-tooltip" role="tooltip"><AnnotationMath text={hover.note.comment} /></div>}
+    {draft && <form ref={editor} className="annotation-editor" role="dialog" aria-label={draft.edit ? "Edit annotation" : "Add annotation"} onSubmit={event => { event.preventDefault(); void submitAnnotation(); }}>
       <blockquote className="annotation-quote" title={draft.anchor.quote}><AnnotationMath text={draft.anchor.quote} /></blockquote>
       <textarea ref={textarea} aria-label="Comment" aria-description={draft.edit ? "Enter resends this turn with the edited annotation and replaces later replies. Shift+Enter inserts a new line." : "Enter adds the annotation. Shift+Enter inserts a new line."} readOnly={busy} placeholder="Write a comment…" rows={2} maxLength={8000} value={comment} onChange={event => { setComment(event.target.value); setSaveError(''); }} onKeyDown={event => {
-        if (event.key === 'Escape') return; // Handled by the editor form.
+        if (event.key === 'Escape') return; // Handled by the shared dismissal owner.
         event.stopPropagation();
         if (matches(event.nativeEvent, 'send') && event.keyCode !== 229) {
           event.preventDefault(); if (!event.repeat) void submitAnnotation();

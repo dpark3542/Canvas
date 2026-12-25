@@ -271,3 +271,135 @@ test('edit and resend even when the saved quote can no longer be located', async
     });
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
+
+test('outside click and Escape dismiss annotation UI without sending or collapsing other work', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({port:0,cwd:fixture.cwd,dataDir:join(fixture.root,'ui'),dev:true,codex:fixture.codex});
+  try {
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox',{name:'Prompt',exact:true});
+    await prompt.fill('use-tool dismissal example'); await prompt.press('Enter');
+    const source = page.getByText('Fixture reply: use-tool dismissal example',{exact:true});
+    await expect(source).toBeVisible();
+    const log = page.locator('.work-log-toggle'); await log.click();
+    await expect(log).toHaveAttribute('aria-expanded','true');
+    const button = page.getByRole('button',{name:'Annotate selected text'});
+    const editor = page.getByRole('dialog',{name:'Add annotation'});
+    const field = editor.getByRole('textbox',{name:'Comment'});
+    const select = async () => {
+      await source.evaluate(element=>{
+        (document.activeElement as HTMLElement)?.blur();
+        const node=element.firstChild!, start=node.textContent!.indexOf('dismissal');
+        getSelection()!.setBaseAndExtent(node,start,node,start+'dismissal'.length);
+      });
+      await expect(button).toBeVisible();
+    };
+    const cleared = async () => {
+      await expect(editor).toHaveCount(0); await expect(button).toHaveCount(0);
+      await expect.poll(()=>page.evaluate(()=>getSelection()?.toString())).toBe('');
+      await expect.poll(()=>page.evaluate(()=>CSS.highlights.has('canvas-annotation-selection'))).toBe(false);
+      await expect(log).toHaveAttribute('aria-expanded','true');
+      expect(fixture.requests.filter(r=>r.method==='turn/start')).toHaveLength(1);
+      expect(fixture.requests.filter(r=>r.method==='turn/interrupt')).toHaveLength(0);
+    };
+    await select(); await page.keyboard.press('Escape'); await cleared();
+    await select(); await button.click(); await field.fill('Do not send me'); await field.click(); await expect(editor).toBeVisible();
+    await prompt.click(); await cleared(); await expect(prompt).toBeFocused();
+    await select(); await page.keyboard.press('Enter'); await expect(field).toBeFocused();
+    await expect(editor.locator('blockquote')).toHaveText('dismissal');
+    await field.fill('Cancel by Escape'); await page.keyboard.press('Escape'); await cleared();
+    // No draft annotation leaked into the composer.
+    await expect(page.locator('.annotation-card')).toHaveCount(0);
+    // A second Escape dismisses the log, not the conversation.
+    await page.keyboard.press('Escape'); await expect(log).toHaveAttribute('aria-expanded','false');
+  } finally {await page.close();await app.close();await fixture.close();}
+});
+
+test('annotation tooltip sits adjacent to the highlighted line using its measured height', async ({ page }) => {
+  const fixture=await createFixture();
+  const app=await createCanvasServer({port:0,cwd:fixture.cwd,dataDir:join(fixture.root,'ui'),dev:true,codex:fixture.codex});
+  try {
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.setViewportSize({width:1200,height:800});
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt=page.getByRole('textbox',{name:'Prompt',exact:true});
+    const text='Several words to annotate.\n\n'+Array.from({length:16},(_,i)=>`Paragraph ${i+1} contains more context.`).join('\n\n');
+    await prompt.fill(text);await prompt.press('Enter');
+    const phrase=page.locator('article.assistant p').filter({hasText:'Several words to annotate.'});
+    await phrase.scrollIntoViewIfNeeded();await expect(phrase).toBeVisible();
+    await phrase.evaluate(element=>{
+      (document.activeElement as HTMLElement)?.blur();
+      const node=element.firstChild!, start=node.textContent!.indexOf('Several words');
+      getSelection()!.setBaseAndExtent(node,start,node,start+'Several words'.length);
+    });
+    await page.getByRole('button',{name:'Annotate selected text'}).click();
+    await page.getByRole('textbox',{name:'Comment',exact:true}).fill('id rather not.');
+    await page.getByRole('button',{name:'Add annotation',exact:true}).click();
+    const region=page.locator('.conversation');
+    for (const offset of [0, -90]) {
+      // Place the highlighted line toward the bottom half of the pane, where
+      // the old nominal 300px estimate jumped hundreds of pixels upward.
+      await region.evaluate((el,offset)=>{
+        const line=[...(CSS.highlights.get('canvas-annotations')??[])][0] as Range;
+        const r=line.getBoundingClientRect(), pane=el.getBoundingClientRect();
+        el.scrollTop+=r.top-(pane.bottom-120-offset);
+      },offset);
+      // Scroll listeners deliberately hide the old hover. Wait until the
+      // browser has painted the new position before entering the highlight.
+      await page.evaluate(()=>new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      const hit=await page.evaluate(()=>{
+        const rect=([...CSS.highlights.get('canvas-annotations')!][0] as Range).getBoundingClientRect();
+        return {x:rect.left+rect.width/2,y:rect.top+rect.height/2};
+      });
+      await page.mouse.move(hit.x,hit.y);
+      const tip=page.getByRole('tooltip');await expect(tip).toHaveText('id rather not.');
+      const geometry=()=>page.evaluate(()=>{
+        const r=([...CSS.highlights.get('canvas-annotations')!][0] as Range).getBoundingClientRect();
+        const t=document.querySelector('.annotation-tooltip')!.getBoundingClientRect(), pane=document.querySelector('.conversation')!.getBoundingClientRect();
+        return {gap:Math.max(r.top-t.bottom,t.top-r.bottom),height:t.height,inside:t.top>=pane.top&&t.bottom<=pane.bottom};
+      });
+      await expect.poll(async()=>Math.abs((await geometry()).gap-8)).toBeLessThan(1.1);
+      const actual=await geometry();expect(actual.height).toBeLessThan(70);expect(actual.inside).toBe(true);
+      await page.mouse.move(10,10);await expect(tip).toHaveCount(0);
+    }
+  } finally {await page.close();await app.close();await fixture.close();}
+});
+
+test('Escape dismisses a fullscreen code annotation before the fullscreen itself', async ({ page }) => {
+  const fixture=await createFixture();
+  const app=await createCanvasServer({port:0,cwd:fixture.cwd,dataDir:join(fixture.root,'ui'),dev:true,codex:fixture.codex});
+  try {
+    await page.emulateMedia({reducedMotion:'reduce'});
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt=page.getByRole('textbox',{name:'Prompt',exact:true});
+    await prompt.fill('Before code.\n\n```cpp\nint value = 42;\n```\n\nAfter code.');await prompt.press('Enter');
+    const block=page.locator('article.assistant [data-streamdown="code-block"]');
+    await expect(block.locator('code')).toContainText('value');
+    await block.getByRole('button',{name:'Expand code block'}).click();
+    const fullscreen=page.locator('[data-box-expanded]:popover-open');await expect(fullscreen).toBeVisible();
+    const select=async()=>{
+      await expect(fullscreen.locator('code')).toContainText('value');
+      await expect(fullscreen.locator('code span[style]').first()).toBeVisible();
+      await fullscreen.locator('code').evaluate(element=>{
+        (document.activeElement as HTMLElement)?.blur();
+        const walker=document.createTreeWalker(element,NodeFilter.SHOW_TEXT);
+        while(walker.nextNode()){
+          const node=walker.currentNode,start=node.textContent!.indexOf('value');
+          if(start>=0){getSelection()!.setBaseAndExtent(node,start,node,start+5);return;}
+        }
+        throw new Error('Code selection missing');
+      });
+      await expect(page.getByRole('button',{name:'Annotate selected text'})).toBeVisible();
+    };
+    await select();await page.keyboard.press('Escape');await expect(fullscreen).toBeVisible();
+    await expect(page.getByRole('button',{name:'Annotate selected text'})).toHaveCount(0);
+    await select();await page.keyboard.press('Enter');
+    await expect(page.getByRole('textbox',{name:'Comment',exact:true})).toBeFocused();
+    await page.getByRole('textbox',{name:'Comment',exact:true}).fill('Cancel this');
+    await page.keyboard.press('Escape');await expect(page.getByRole('dialog',{name:'Add annotation'})).toHaveCount(0);
+    await expect(fullscreen).toBeVisible();
+    await page.keyboard.press('Escape');await expect(fullscreen).toHaveCount(0);
+    expect(fixture.requests.filter(r=>r.method==='turn/start')).toHaveLength(1);
+  } finally {await page.close();await app.close();await fixture.close();}
+});
