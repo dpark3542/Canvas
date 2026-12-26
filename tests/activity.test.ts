@@ -189,6 +189,13 @@ test('simple shell file reads look like the native read tool and retain their co
     ['cat src/main.ts', 'main.ts'],
     ['cat "two words.txt"', 'two words.txt'],
     ["sed -n '5,80p' ./src/main.py", 'main.py'],
+    ["sed -n '/### Access your submission source/,/### Run the website/p' README.md", 'README.md'],
+    ["/bin/zsh -lc \"sed -n '/### Access your submission source/,/### Run the website/p' README.md\"", 'README.md'],
+    ["sed -nE '/start/,/end/p' 'two words.md'", 'two words.md'],
+    [String.raw`sed -n '/a\/b/,/end/p' README.md`, 'README.md'],
+    ["sed --quiet -e '/first/p' -e '5,$p' README.md", 'README.md'],
+    ["nl -ba README.md | sed -n '/start/,/end/p'", 'README.md'],
+    ["nl -ba README.md | sed -n '/start/,/end/p' -", 'README.md'],
     ["nl -ba src/main.py | sed -n '1,80p'", 'main.py'],
     ["cat src/main.py | head -n 15", 'main.py'],
     ["Get-Content -LiteralPath 'C:/project/demo.ps1' -TotalCount 10", 'demo.ps1'],
@@ -206,6 +213,9 @@ test('simple shell file reads look like the native read tool and retain their co
   }
   for (const command of [
     "sed -i 's/a/b/' file", "sed 's/a/b/' file", "sed -n '1w out.txt' file",
+    'sed -n "/$START/,/END/p" file', 'sed -n "/`cmd`/p" file',
+    "sed -n '/start/,/end/w other' file", "sed -n '/start/p; e touch other' file",
+    'nl -ba file | sed -n "/$START/,/END/p"', "sed -n -e '/x/p' -e 'w out' file",
     'cat file > other', 'cat file | tee other', 'cat file && echo done',
     'cat file || cat other', 'cat file &&', 'cat file; ; cat other',
     'cat file\n# comment\ncat other', 'cat file; cat "$FILE"',

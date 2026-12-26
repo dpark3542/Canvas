@@ -141,6 +141,8 @@ test('literal output limits preserve the producer presentation, including custom
     ['git diff --stat', 'tail -n 5', 'git', 'git-diff'],
     ['ls src', 'head | tail -n 2', 'folder', undefined],
     ['nl -ba src/app.ts', "sed -n '2,4p'", 'file', 'numbered-lines'],
+    ['rg -n needle src', "sed -n '/start/,/end/p'", 'search', 'search-results'],
+    ['nl -ba src/app.ts', "sed -n '/start/,$p' -", 'file', 'numbered-lines'],
     ['jq . data.json', 'head -c 200', 'terminal', 'json'],
     ['python3 script.py', 'tail -n 5', 'python', undefined],
     ['cargo test', 'tail -n 5', 'rust', undefined],

@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 import { mixedQuotedSearch, decodedSearch, searchPattern } from './shell-quoting-fixture.ts';
-import { pythonHeredocCommand, pythonHeredocSource, partialPythonHeredocCommand } from './fake-codex.ts';
+import { pythonHeredocCommand, partialPythonHeredocCommand } from './fake-codex.ts';
 
 test('Rust, C++ and Java icons load at the native tool size in single and split calls', async ({ page }) => {
   const fixture = await createFixture();
@@ -68,8 +68,13 @@ test('inline Python is recognized in native escaped shell commands and within sp
     await expect(group.locator('.tool-group-row [data-tool-icon]')).toHaveCount(3);
     expect(await group.locator('.tool-group-row [data-tool-icon]').evaluateAll(nodes => nodes.map(node => node.getAttribute('data-tool-icon')))).toEqual(['file', 'python', 'search']);
     await group.locator('.tool-group-row').nth(1).click();
-    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'x = 2;\nprint(x)');
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'x = 2\nprint(x)');
     await expect(overlay.getByRole('region', { name: 'Command output' })).toHaveJSProperty('textContent', 'readme\n2\nsrc/app.ts:TODO\n');
+    await expect(overlay.locator('pre[data-language="python"] code span[style]')).not.toHaveCount(0);
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', "cat README.md; python -c 'x=2;print(x)'; rg TODO src | head -n 4");
+    await overlay.getByRole('button', { name: 'Formatted', exact: true }).click();
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'x = 2\nprint(x)');
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
 
@@ -87,7 +92,7 @@ test('native Python heredocs always show a Python headline, but format only avai
     await expect(rows.locator('.tool-headline')).toHaveText(['Ran Python', 'Ran Python']);
     await rows.first().click();
     const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
-    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', pythonHeredocSource);
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', "import json, urllib.request, sqlite3, datetime\n\nbase = 'https://codeforces.com/api/'\n\n\ndef get(q):\n    with urllib.request.urlopen(base + q) as response:\n        return json.load(response)");
     await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
     await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', pythonHeredocCommand);
     await page.keyboard.press('Escape');
@@ -96,6 +101,35 @@ test('native Python heredocs always show a Python headline, but format only avai
     await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', partialPythonHeredocCommand);
     await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
     await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', partialPythonHeredocCommand);
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
+test('an unavailable Python formatter preserves input and retries on the next formatted view', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'python-fallback'), dev: true, codex: fixture.codex });
+  try {
+    let wasmRequests = 0;
+    await page.route('**/ruff_wasm_bg.wasm*', async route => {
+      if (new URL(route.request().url()).searchParams.has('url')) return route.continue();
+      ++wasmRequests;
+      await route.abort();
+    });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('python-inline-tool-overlay');
+    await prompt.press('Enter');
+    await expect(page.getByText('Fixture inline Python complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    expect(wasmRequests).toBe(0);
+    await page.locator('.codex-tool-row.tool-block-grouped > summary').click();
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect.poll(() => wasmRequests).toBe(1);
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'x=2;print(x)');
+    await overlay.getByRole('button', { name: 'Raw', exact: true }).click();
+    await expect(overlay.locator('.tool-arguments')).toHaveJSProperty('textContent', "cat README.md; python -c 'x=2;print(x)'; rg TODO src | head -n 4");
+    await page.unroute('**/ruff_wasm_bg.wasm*');
+    await overlay.getByRole('button', { name: 'Formatted', exact: true }).click();
+    await expect(overlay.locator('pre[data-language="python"]')).toHaveJSProperty('textContent', 'x = 2\nprint(x)');
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
 

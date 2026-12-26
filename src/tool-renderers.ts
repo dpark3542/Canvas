@@ -1,6 +1,7 @@
 import { BUILT_IN_TOOL_RENDERING_RULES, BUILT_IN_SHELL_HEADLINES, compilerToolIcon, shellExecutableName, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { shellCommandIdentityLabel, shellCommandLabel } from './shell-command.ts';
 import { inlinePython, isPythonCommand } from './python-command.ts';
+import { sedPrintOperands } from './sed-command.ts';
 
 const limit = 32_000;
 const lineLimit = 800;
@@ -8,7 +9,7 @@ const lineLimit = 800;
 // One simple-argv scanner serves both complete argument parsing and partial
 // executable identity. The latter retains only *complete* words before an
 // unfinished quote; never promote a partial word to a known executable.
-function scanSimpleShellArgs(body: string): { args: string[]; partial: boolean } | undefined {
+function scanSimpleShellArgs(body: string, literalOnly = false): { args: string[]; partial: boolean } | undefined {
   if (body.length > limit) return;
   const args: string[] = [];
   const part = /"([^"]*)"|'([^']*)'|([^\s"'|&;<>()]+)/gy;
@@ -27,6 +28,11 @@ function scanSimpleShellArgs(body: string): { args: string[]; partial: boolean }
             !body.slice(cursor + 1).includes(body[cursor]) && args.length) return { args, partial: true };
         return;
       }
+      // Read classification needs literal argv, not just an executable label.
+      // Single quotes protect regex anchors and metacharacters; unquoted or
+      // double-quoted expansions are not known sed programs.
+      if (literalOnly && (match[1] !== undefined && /[$`\\]/.test(match[1]) ||
+          match[3] !== undefined && /[$`\\*?\[\]{}~#]/.test(match[3]))) return;
       word += match[1] ?? match[2] ?? match[3];
       cursor = part.lastIndex;
     } while (cursor < body.length && !/[ \t]/.test(body[cursor]));
@@ -34,8 +40,8 @@ function scanSimpleShellArgs(body: string): { args: string[]; partial: boolean }
   }
   return args.length ? { args, partial: false } : undefined;
 }
-export function simpleShellArgs(command: string) {
-  const parsed = scanSimpleShellArgs(shellCommandLabel(command).replace(/^&[ \t]+/, ''));
+export function simpleShellArgs(command: string, literalOnly = false) {
+  const parsed = scanSimpleShellArgs(shellCommandLabel(command).replace(/^&[ \t]+/, ''), literalOnly);
   return parsed && !parsed.partial ? parsed.args : undefined;
 }
 /** Only identity can use an incomplete launcher/quoted argument. All exact
@@ -49,6 +55,10 @@ export function partialShellExecutable(command: string): string | undefined {
   return shellExecutableName(parsed.args[0]);
 }
 const executable = shellExecutableName;
+function fileInspectionArgs(command: string) {
+  const args = simpleShellArgs(command);
+  return executable(args?.[0] ?? '') === 'sed' ? simpleShellArgs(command, true) : args;
+}
 /** Native SQLite CLI identity is independent of SQL source or redirection. */
 export function isSqliteCommand(command: string) {
   const prefix = shellCommandIdentityLabel(command).replace(/^&[ \t]+/, '');
@@ -105,7 +115,12 @@ function stdinOnlyPreviewFilter(args: string[] | undefined) {
     return !options.length || options.length === 1 && /^(-\d+|-[nc][+-]?\d+|--(?:lines|bytes)=[+-]?\d+)$/.test(options[0]) ||
       options.length === 2 && ['-n', '-c', '--lines', '--bytes'].includes(options[0]) && /^[+-]?\d+$/.test(options[1]);
   }
-  if (app === 'sed') return sedPrintOperands(options)?.length === 0;
+  if (app === 'sed') {
+    const operands = sedPrintOperands(options);
+    if (!operands) return false;
+    const files = operands[0] === '--' ? operands.slice(1) : operands;
+    return !files.length || files.length === 1 && files[0] === '-';
+  }
   if (app === 'select-object') return options.length === 2 && /^-(?:First|Last)$/i.test(options[0]) && /^\d+$/.test(options[1]);
   // These are literal stdin-only, line-preserving transforms. Do not
   // accept options that change output shape, read a second file, or write.
@@ -117,19 +132,13 @@ function stdinOnlyPreviewFilter(args: string[] | undefined) {
   }
   return false;
 }
-function sedPrintOperands(args: string[]) {
-  if (args[0] !== '-n' && args[0] !== '--quiet' && args[0] !== '--silent') return;
-  const offset = args[1] === '-e' ? 2 : 1;
-  if (!/^\d+(?:,\d+)?p$/.test(args[offset] ?? '')) return;
-  return args.slice(offset + 1);
-}
 function limitedCommand(command: string) {
   const pipeline = pipeStages(shellCommandLabel(command));
   if (!pipeline) return;
   const [producer, ...filters] = pipeline.stages;
   const headline = producer.replace(/[ \t]+2>&1$/, '');
   const args = simpleShellArgs(headline);
-  const filterArgs = filters.map(simpleShellArgs);
+  const filterArgs = filters.map(fileInspectionArgs);
   if (args && validProducer(args[0]) && filterArgs.every(stdinOnlyPreviewFilter)) return {
     args, headline,
     // Sorting/deduplication can invalidate the structure of a patch,
@@ -236,7 +245,7 @@ function singleShellFileRead(body: string): { executable: string; paths: string[
   if (quote) return;
   segments.push(body.slice(start).trim());
   if (segments.length > 3 || segments.some(segment => !segment)) return;
-  const commands = segments.map(segment => simpleShellArgs(segment));
+  const commands = segments.map(fileInspectionArgs);
   if (commands.some(args => !args?.length)) return;
   const headTail = (args: string[]) => {
     if (args[0] === '-n' || args[0] === '--lines') return /^\d+$/.test(args[1] ?? '') ? args.slice(2) : undefined;

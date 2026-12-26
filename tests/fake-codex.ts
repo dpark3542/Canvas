@@ -541,7 +541,7 @@ export class FakeCodex implements CodexRpc {
     }
     if (prompt === 'python-inline-tool-overlay') {
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: "/bin/zsh -lc 'python -c '\"'\"'print(\"hi\")'\"'\"''", commandActions: [], aggregatedOutput: 'hi\n', exitCode: 0 });
-      this.fixtureTool(thread, turn, { type: 'commandExecution', command: "cat README.md; python -c 'x = 2;\nprint(x)'; rg TODO src | head -n 4", commandActions: [], aggregatedOutput: 'readme\n2\nsrc/app.ts:TODO\n', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command: "cat README.md; python -c 'x=2;print(x)'; rg TODO src | head -n 4", commandActions: [], aggregatedOutput: 'readme\n2\nsrc/app.ts:TODO\n', exitCode: 0 });
       this.answer(thread, turn, 'Fixture inline Python complete.');
       return;
     }
@@ -802,9 +802,9 @@ export class FakeCodex implements CodexRpc {
       this.emit('turn/plan/updated', { threadId: thread.id, turnId: turn.id, plan });
     }
   }
-  addProgressCommand(command: string) {
+  addProgressCommand(command: string, aggregatedOutput = 'Checked.') {
     for (const { thread, turn } of this.held.values()) {
-      this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput: 'Checked.', exitCode: 0 });
+      this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput, exitCode: 0 });
     }
   }
   finishNativeSleep() {

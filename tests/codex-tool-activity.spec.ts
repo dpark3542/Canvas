@@ -230,8 +230,8 @@ test('literal file reads share the read icon in live and completed activity with
     await submit(page, 'no-tool-held');
     await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
     const preview = page.locator('.live-work-preview');
-    const commands = ['cat src/main.ts', "sed -n '5,20p' src/other.ts", "nl -ba src/example.py | sed -n '1,80p'", 'cat src/one.ts; cat src/two.py'];
-    for (const [command, file] of commands.map((command, index) => [command, ['main.ts', 'other.ts', 'example.py', '2 commands'][index]])) {
+    const commands = ['cat src/main.ts', "sed -n '5,20p' src/other.ts", "nl -ba src/example.py | sed -n '1,80p'", "sed -n '/### Access your submission source/,/### Run the website/p' README.md", 'cat src/one.ts; cat src/two.py'];
+    for (const [command, file] of commands.map((command, index) => [command, ['main.ts', 'other.ts', 'example.py', 'README.md', '2 commands'][index]])) {
       fixture.codex.addProgressCommand(command);
       await expect(preview).toContainText(file === '2 commands' ? /Ran\s*2 commands/ : new RegExp('Read\\s*' + file.replace('.', '\\.' )));
       await expect(preview.locator(`[data-tool-icon="${file === '2 commands' ? 'terminal' : 'file'}"]`)).toHaveCount(1);
@@ -242,14 +242,23 @@ test('literal file reads share the read icon in live and completed activity with
     fixture.releaseTools();
     await page.getByTitle('Show activity').click();
     const rows = page.locator('.work-log-details .tool-block > summary');
-    await expect(rows.locator('[data-tool-icon="file"]')).toHaveCount(5);
+    await expect(rows.locator('[data-tool-icon="file"]')).toHaveCount(6);
+    const sedRow = rows.filter({hasText: 'README.md'});
+    await expect(sedRow.locator('.tool-headline')).toHaveText('Read README.md');
+    await sedRow.click();
+    const sedDialog = page.getByRole('dialog', { name: 'Expanded tool call' });
+    // The prettier label never replaces the exact native invocation.
+    const raw = sedDialog.getByRole('button', { name: 'Raw', exact: true });
+    if (await raw.count()) await raw.click();
+    await expect(sedDialog.locator('.tool-arguments')).toHaveText(commands[3]);
+    await sedDialog.getByRole('button', { name: 'Close expanded view' }).click();
     const group = rows.filter({ has: page.locator('.tool-group-stack') });
     await expect(group.locator('.tool-group-row > .tool-headline')).toHaveText(['Read one.ts', 'Read two.py']);
     await group.click();
     const dialog = page.getByRole('dialog', { name: 'Expanded tool call' });
     await expect(dialog.locator('.tool-arguments')).toHaveText(['cat src/one.ts', 'cat src/two.py']);
     await dialog.getByRole('button', { name: 'Raw', exact: true }).click();
-    await expect(dialog.locator('.tool-arguments')).toHaveText(commands[3]);
+    await expect(dialog.locator('.tool-arguments')).toHaveText(commands[4]);
     await expect(dialog.getByRole('region', { name: 'Command output' })).toContainText('Checked.');
   });
 });
@@ -375,5 +384,25 @@ test('one typographic space separates every tool phase from its target', async (
     await check(details.locator('.tool-block > summary').filter({hasText:'Inspect file'}), 'Called', 'Inspect file');
     await check(details.locator('.tool-block > summary').filter({hasText:'npm test'}), 'Ran', 'npm test');
     await check(details.locator('.tool-block > summary').filter({hasText:'README.md'}).first(), 'Read', 'README.md');
+  });
+});
+
+test('completed empty tool output is blank in formatted and raw views', async ({ page }) => {
+  await withFixture(page, async fixture => {
+    await submit(page, 'no-tool-held');
+    await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
+    fixture.codex.addProgressCommand('true', '');
+    await expect(page.locator('.live-work-preview')).toContainText('Ran true');
+    fixture.releaseTools();
+    await page.getByTitle('Show activity').click();
+    await page.locator('.work-log-details .tool-block > summary').filter({hasText: 'Ran true'}).click();
+    const dialog = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(dialog.locator('.tool-empty-output')).toHaveText('');
+    await expect(dialog.getByText('No output', {exact:true})).toHaveCount(0);
+    const raw=dialog.getByRole('button',{name:'Raw',exact:true});
+    if(await raw.count()) {
+      await raw.click();
+      await expect(dialog.locator('.tool-empty-output')).toHaveText('');
+    }
   });
 });

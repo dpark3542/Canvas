@@ -298,7 +298,7 @@ test('expanded Python matches regular code blocks and copies the original shell 
     await expect(overlay.locator('[data-tool-icon="python"]')).toHaveCount(1);
     const python = overlay.locator('pre[data-language="python"]');
     const source = 'def f(x):\n    return x + 1\n\nprint(f(4))';
-    await expect(python).toHaveJSProperty('textContent', source);
+    await expect(python).toHaveJSProperty('textContent', 'def f(x):\n    return x + 1\n\n\nprint(f(4))');
     await expect(python.locator('span[style*="color"]').first()).toBeVisible();
     const output = overlay.getByRole('region', { name: 'Command output' });
     await expect(output).toHaveText('5');

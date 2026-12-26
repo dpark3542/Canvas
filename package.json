@@ -16,6 +16,7 @@
     "test:browser:install": "node scripts/playwright.mjs install chromium"
   },
   "dependencies": {
+    "@astral-sh/ruff-wasm-web": "0.17.8",
     "@streamdown/code": "2.0.1",
     "@streamdown/math": "1.0.4",
     "@streamdown/mermaid": "1.0.4",

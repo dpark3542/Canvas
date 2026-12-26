@@ -9,6 +9,7 @@ import { McpServerIcon, useMcpToolTitle } from './McpServerIcon.tsx';
 import { CopyButton } from './CopyButton.tsx';
 import { EmbeddedImage } from './EmbeddedImage.tsx';
 import { inlinePython } from './python-command.ts';
+import { prettyPython } from './python-format.ts';
 import { prettyToolJson } from './tool-json.ts';
 import { isToolIconPath, TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
@@ -163,6 +164,20 @@ function ToolCode({ source, language, numbers, ...props }: { source: string; lan
     : tokens ? tokens.map((_, row) => <span key={row}>{row > 0 && '\n'}{renderRow(row)}</span>) : source}</code></pre>;
 }
 
+// Only the formatted input presentation changes. Raw and Copy continue to
+// receive the exact native command, and incomplete scripts never reach here.
+function PythonToolCode({ source, ...props }: { source: string } & ComponentPropsWithoutRef<'pre'>) {
+  const [formatted, setFormatted] = useState<{ source: string; text: string }>();
+  useEffect(() => {
+    let active = true;
+    void prettyPython(source).then(text => {
+      if (active) setFormatted({ source, text });
+    });
+    return () => { active = false; };
+  }, [source]);
+  return <ToolCode {...props} source={formatted?.source === source ? formatted.text : source} language="python" />;
+}
+
 function formattedOutput(text: string, command: string, rule: ToolRenderingRule): ReactNode {
   if (rule.output === 'git-status') {
     const groups = gitStatusGroups(text);
@@ -250,7 +265,7 @@ function ShellStepInput({ step, source }: { step: DisplayStep; source?: string }
   const input = step.presentation.rule?.input;
   const script = (!input || input === 'auto' || input === 'python') ? inlinePython(step.headlineCommand) : undefined;
   const props = { className: 'tool-arguments', 'data-annotation-source': source };
-  if (script) return <ToolCode {...props} source={script} language="python" />;
+  if (script) return <PythonToolCode {...props} source={script} />;
   if (input === 'json') return <ToolCode {...props} source={JSON.stringify({ command: step.command }, null, 2)} language="json" />;
   return <pre {...props}>{step.command}</pre>;
 }
@@ -298,7 +313,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
       <div className="tool-section-label">{script ? 'Python' : command ? 'Command' : 'Arguments'}</div>
       {missingArguments ? <p className="tool-history-note">Arguments not retained by Codex{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p>
         : <div className="tool-card-content">
-          {script ? <ToolCode className="tool-arguments" data-annotation-source={argSource} title={command} source={script} language="python" />
+          {script ? <PythonToolCode className="tool-arguments" data-annotation-source={argSource} title={command} source={script} />
             : jsonArgs !== undefined ? <ToolCode className="tool-arguments" data-annotation-source={argSource} source={jsonArgs} language="json" />
             : <pre className="tool-arguments" data-annotation-source={argSource} title={command}>{argsText}</pre>}
           {originalArgs && <ToolCopy text={originalArgs} label={command ? 'Copy command' : 'Copy arguments'} />}
@@ -312,7 +327,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
         </div>
         {copyable && <ToolCopy text={copyable} label={command ? 'Copy command output' : 'Copy output'} />}
       </div> : <div className="tool-empty-output">
-        {busy && (state === 'running' || state === 'pending') ? 'Waiting for output…' : execution?.record && !result ? 'Output not retained by Codex.' : 'No output'}
+        {busy && (state === 'running' || state === 'pending') ? 'Waiting for output…' : execution?.record && !result ? 'Output not retained by Codex.' : null}
         {!result && execution?.record?.error && <pre data-annotation-source={source ? `${source}|error` : undefined}>{execution.record.error}</pre>}
       </div>}
     </div>
