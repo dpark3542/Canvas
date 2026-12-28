@@ -35,3 +35,37 @@ test('TikZ renders through its authenticated endpoint into a font-complete stati
   assert.match(svg, /font-family="cmmi10"/);
   assert.match(svg, /@font-face\{font-family:cmmi10;src:url\(data:font\/ttf;base64,/);
 });
+
+// This is a real input which node-tikzjax serializes with an HTML-only
+// &nbsp; entity. Chromium rejects that SVG when it is loaded as an image.
+test('renders standalone XML, common tree libraries, and useful compilation errors', async t => {
+  const fixture = await createFixture();
+  t.after(() => fixture.close());
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  t.after(() => app.close());
+  const headers = { Origin: app.url, 'X-Canvas-Request': '1', 'Content-Type': 'application/json' };
+  const connected = await fetch(app.url + '/api/connect', {
+    method: 'POST', headers: { ...headers, Authorization: 'Bearer ' + app.token },
+  });
+  const Cookie = connected.headers.get('set-cookie')!.split(';')[0];
+  const post = (source: string) => fetch(app.url + '/api/tikz', {
+    method: 'POST', headers: { ...headers, Cookie }, body: JSON.stringify({ source }),
+  });
+  const entity = await post(String.raw`\begin{tikzpicture}\node {\texttt{\&nbsp;}};\end{tikzpicture}`);
+  assert.equal(entity.status, 200);
+  const svg = Buffer.from((await entity.json()).image, 'base64').toString('utf8');
+  assert.doesNotMatch(svg, /&nbsp;/);
+  assert.match(svg, /\u00a0/);
+
+  const invalid = await post(String.raw`\begin{tikzpicture}\node {\canvasUnknownCommand};\end{tikzpicture}`);
+  assert.equal(invalid.status, 422);
+  assert.match((await invalid.json()).error, /TikZ compilation failed: Undefined control sequence/);
+
+  const tree = await post(String.raw`\begin{tikzpicture}
+    \node[draw] (root) {root};
+    \node[draw,below=of root] (leaf) {leaf};
+    \draw[-{Stealth}] (root) -- (leaf);
+  \end{tikzpicture}`);
+  assert.equal(tree.status, 200);
+  assert.match(Buffer.from((await tree.json()).image, 'base64').toString('utf8'), /<path /);
+});

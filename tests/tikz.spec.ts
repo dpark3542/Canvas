@@ -40,3 +40,55 @@ test('renders a static TikZ drawing inline in chat, not in notes', async ({ page
     await expect(saved.getByRole('img', { name: 'TikZ diagram' })).toHaveCount(0);
   } finally { await app.close(); await fixture.close(); }
 });
+
+const fenced = (source: string) => '```tikz\n' + source + '\n```';
+
+test('multiple diagrams decode, a TeX error shows its diagnostic, and later diagrams render', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    await app.agent.open({ cwd: fixture.cwd });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill(['Render these diagrams.',
+      fenced(String.raw`\begin{tikzpicture}\node {\texttt{\&nbsp;}};\end{tikzpicture}`),
+      fenced(String.raw`\begin{tikzpicture}\node {\canvasUnknownCommand};\end{tikzpicture}`),
+      fenced(String.raw`\begin{tikzpicture}
+        \node[draw] (root) {root};
+        \node[draw,below=of root] (leaf) {leaf};
+        \draw[-{Stealth}] (root) -- (leaf);
+      \end{tikzpicture}`),
+    ].join('\n\n'));
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const assistant = page.getByRole('article', { name: 'Codex message' }).last();
+    const diagrams = assistant.locator('.tikz-diagram');
+    await expect(diagrams).toHaveCount(3);
+    for (const index of [0, 2]) {
+      const image = diagrams.nth(index).getByRole('img', { name: 'TikZ diagram' });
+      await expect.poll(() => image.evaluate(async node => {
+        const img = node as HTMLImageElement;
+        await img.decode();
+        return img.naturalWidth > 0 && img.naturalHeight > 0;
+      }), { timeout: 30_000 }).toBe(true);
+    }
+    await expect(diagrams.nth(1).getByRole('status')).toContainText('Undefined control sequence');
+    await expect(diagrams.nth(1).locator('code')).toContainText('canvasUnknownCommand');
+  } finally { await app.close(); await fixture.close(); }
+});
+
+test('an undecodable successful API response falls back to copyable source', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    await page.route('**/api/tikz', route => route.fulfill({ json: { image: Buffer.from('<svg>broken').toString('base64') } }));
+    await app.agent.open({ cwd: fixture.cwd });
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('Render this diagram.\n\n' + drawing);
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const diagram = page.getByRole('article', { name: 'Codex message' }).last().locator('.tikz-diagram');
+    await expect(diagram.getByRole('status')).toContainText('The browser could not decode the TikZ SVG.');
+    await expect(diagram.getByRole('img')).toHaveCount(0);
+    await expect(diagram.locator('code')).toContainText('tikzpicture');
+    await expect(diagram.getByRole('button', { name: 'Copy TikZ source' })).toBeEnabled();
+  } finally { await app.close(); await fixture.close(); }
+});
