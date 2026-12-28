@@ -130,7 +130,7 @@ export const browserPreviewLimit = 16;
 
 export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: UsageReadout; error?: string;
-  runningSessions: string[]; wakePendingSessions?: PendingCommandWake[]; goal?: ThreadGoal | null;
+  runningSessions: string[]; wakePendingSessions?: PendingCommandWake[]; goal?: ThreadGoal | null; goalUnavailable?: boolean;
 };
 export type Bootstrap = { homeDirectory: string; metadata: Metadata; sessions: SessionItem[]; cwd: string; autoUpdateAvailable?: boolean };
 export type PromptImage = { type: 'image'; mimeType: string; data: string };

@@ -441,6 +441,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             }
             return json(res, 200, await agent.open({ folderId: input.folderId === undefined ? UNSORTED : text(input.folderId, 'folder id'), settings }));
           }
+          case '/api/restore': return json(res, 200, await agent.restoreLastSession());
           case '/api/open': return json(res, 200, await agent.open({ path: text(input.path, 'conversation id') }));
           case '/api/history': return json(res, 200, await agent.history(text(input.sessionId, 'session id'), text(input.before, 'history cursor')));
           case '/api/command': return json(res, 200, await agent.command(text(input.sessionId, 'session id'), controlCommand(input.command)) ?? null);

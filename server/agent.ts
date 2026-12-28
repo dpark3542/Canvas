@@ -89,6 +89,7 @@ type Run = {
   queueVersion: number;
   exitEpoch?: number;
   goalVersion: number;
+  goalLoading?: boolean;
   awaitingQueuedTurn: boolean;
   queueWaitTimer?: ReturnType<typeof setTimeout>;
   preventQueueStart: boolean;
@@ -156,6 +157,12 @@ function confirmedHistoryTerminal(turn: NativeTurn, nativeIdle: boolean) {
 function isInactiveThreadStatus(status: unknown) { return status === 'idle' || status === 'notLoaded' || status === 'systemError'; }
 function unavailablePagination(error: unknown) {
   return error instanceof Error && /method not found|unknown method|does not implement|unsupported method|invalid params|unknown variant|notLoaded/i.test(error.message);
+}
+// A timeout, invalid response or unavailable thread is not evidence that a
+// goal is absent. Only an explicitly unsupported goal API is optional.
+function unavailableGoalApi(error: unknown) {
+  return error instanceof CodexRpcError && error.code === -32601 ||
+    error instanceof Error && /method not found|unknown method|does not implement|unsupported method|goals feature is disabled/i.test(error.message);
 }
 function turnTime(value: unknown): number | undefined {
   const seconds = number(value);
@@ -261,7 +268,10 @@ export class Agent {
     this.unsubscribeDisconnect = codex.onDisconnect(error => this.disconnected(error));
     this.stopPreloadWatch = sessions.watch(() => this.queuePreloads());
     this.lifecycleTimer = setInterval(() => {
-      for (const run of this.runs.values()) void this.reconcileLifecycle(run);
+      for (const run of this.runs.values()) {
+        void this.reconcileLifecycle(run);
+        if (run.view.goalUnavailable && !run.hydrating) void this.refreshGoal(run);
+      }
     }, 5_000);
     this.lifecycleTimer.unref();
   }
@@ -450,7 +460,7 @@ export class Agent {
     return [...this.runs.values()].every(run => !run.hydrating && !run.view.transcript.busy &&
       !run.activeTurnId && !run.activeTurns.size && !this.submitting.has(run) &&
       !run.queued.length && !run.awaitingQueuedTurn && !run.restoring.size &&
-      run.view.goal?.status !== 'active');
+      !run.view.goalUnavailable && run.view.goal?.status !== 'active');
   }
   // The browser run map is not a complete inventory of native Codex work.
   // A native queue, goal, or subagent can begin work after its UI run was
@@ -496,7 +506,7 @@ export class Agent {
             const [queue, goal] = await Promise.all([
               boundedCodexRequest<{ data?: unknown[] }>(this.codex, 'thread/queue/list', { threadId, cursor: null }, 2_500, signal),
               boundedCodexRequest<{ goal?: ThreadGoal | null }>(this.codex, 'thread/goal/get', { threadId }, 2_500, signal)
-                .catch(error => { if (unavailablePagination(error)) return { goal: null }; throw error; }),
+                .catch(error => { if (unavailableGoalApi(error)) return { goal: null }; throw error; }),
             ]);
             if (!Array.isArray(queue.data) || queue.data.length || goal.goal?.status === 'active') return false;
           }
@@ -760,7 +770,7 @@ export class Agent {
         void this.usage.refresh();
         this.publish('sessions-changed', null);
       } else if (this.background.get(run.thread.id) === run) {
-        if (run.view.goal?.status !== 'active' && !this.exitNotifications.has(run.thread.id)) void this.disposeRun(run);
+        if (!run.view.goalUnavailable && run.view.goal?.status !== 'active' && !this.exitNotifications.has(run.thread.id)) void this.disposeRun(run);
         this.publishRuns();
         this.publish('sessions-changed', null);
       }
@@ -835,9 +845,7 @@ export class Agent {
     const { entries, turns } = historyLoaded
       ? this.flattenHistory(page?.turns ?? array(run.thread.turns))
       : await this.loadHistory(run.thread.id, run.developerInstructions);
-    const loadGoal = () => this.codex.request<{ goal: ThreadGoal | null }>('thread/goal/get', { threadId: run.thread.id })
-      .then(value => { run.view.goal = value.goal?.threadId === run.thread.id ? { ...value.goal, threadId: run.key } : null; })
-      .catch(() => { /* Older Codex builds may not support goals. */ });
+    const loadGoal = () => this.refreshGoal(run);
     const queueVersion = historyLoaded ? ++run.queueVersion : undefined;
     const queue = historyLoaded ? this.loadQueue(run.thread.id).catch(() => undefined) : undefined;
     const goal = historyLoaded ? loadGoal() : undefined;
@@ -1091,7 +1099,7 @@ export class Agent {
   private async retireActive() {
     const run = this.active;
     this.active = undefined;
-    if (run && (run.view.goal?.status === 'active' || this.exitNotifications.has(run.thread.id))) this.background.set(run.thread.id, run);
+    if (run && (run.view.goalUnavailable || run.view.goal?.status === 'active' || this.exitNotifications.has(run.thread.id))) this.background.set(run.thread.id, run);
     else if (run) { this.rememberPreview(run); await this.disposeRun(run); }
   }
   private finishChange() {
@@ -1137,6 +1145,13 @@ export class Agent {
       this.publish('sessions-changed', null);
       return result;
     } finally { this.changing = false; this.queuePreloads(); }
+  }
+
+  async restoreLastSession() {
+    // Never replace a conversation selected by another tab or race a new open.
+    const path = this.sessions.metadata.get().lastSession;
+    if (this.active || this.changing || !path) return { cwd: this.view.cwd, state: this.view.state };
+    return this.open({ path });
   }
 
   async open(options: { path?: string; cwd?: string; settings?: NewChatSettings; folderId?: string }) {
@@ -1422,14 +1437,45 @@ export class Agent {
     this.publish('metadata', next);
   }
 
-  private applyGoal(run: Run, goal: ThreadGoal | null) {
+  private publishGoal(run: Run) {
+    if (run === this.active && !this.holdingTranscript) this.publish('goal', {
+      threadId: run.key, goal: run.view.goal ?? null, goalUnavailable: !!run.view.goalUnavailable,
+    });
+  }
+
+  private async refreshGoal(run: Run) {
+    if (run.disposed || run.goalLoading || this.stopped) return;
+    run.goalLoading = true;
+    const version = run.goalVersion;
+    const epoch = this.transportEpoch;
+    const current = () => !run.disposed && !this.stopped && run.goalVersion === version;
+    try {
+      const value = await boundedCodexRequest<{ goal: ThreadGoal | null }>(this.codex, 'thread/goal/get', { threadId: run.thread.id }, 2_500)
+        .catch(error => { if (unavailableGoalApi(error)) return { goal: null }; throw error; });
+      if (value.goal !== null && value.goal?.threadId !== run.thread.id) throw new Error('Invalid goal response.');
+      if (!current()) return;
+      if (this.transportEpoch !== epoch) throw new Error('Codex connection changed during goal lookup.');
+      if (run.hydrating) {
+        run.view.goal = value.goal ? { ...value.goal, threadId: run.key } : null;
+        run.view.goalUnavailable = false;
+      } else this.applyGoal(run, value.goal, true);
+    } catch {
+      if (current()) {
+        run.view.goalUnavailable = true;
+        this.publishGoal(run);
+      }
+    } finally { run.goalLoading = false; }
+  }
+
+  private applyGoal(run: Run, goal: ThreadGoal | null, recovered = false) {
     if (run.disposed || (goal && goal.threadId !== run.thread.id)) return;
     const previousSuppressed = suppressGoalNotification(run.view.goal?.status);
     const suppressed = suppressGoalNotification(goal?.status);
     run.goalVersion++;
     run.view.goal = goal ? { ...goal, threadId: run.key } : null;
-    if (run === this.active && !this.holdingTranscript) this.publish('goal', { threadId: run.key, goal: run.view.goal });
-    if (previousSuppressed !== suppressed && (suppressed || !run.view.transcript.busy && !run.activeTurns.size)) {
+    run.view.goalUnavailable = false;
+    this.publishGoal(run);
+    if (!recovered && previousSuppressed !== suppressed && (suppressed || !run.view.transcript.busy && !run.activeTurns.size)) {
       void this.updateGoalNotification(run.key, suppressed).catch(error => this.error(error));
     }
     if (goal?.status !== 'active' && this.background.get(run.thread.id) === run && !run.view.transcript.busy && !this.exitNotifications.has(run.thread.id)) {
@@ -1440,6 +1486,7 @@ export class Agent {
   }
 
   private async changeGoal(run: Run, change: GoalAction) {
+    if (run.view.goalUnavailable) throw new Conflict('Goal status is unavailable. Wait for Canvas to reconnect to the goal.');
     const threadId = run.thread.id;
     const version = run.goalVersion;
     const common = { threadId, origin: 'user' };
@@ -1595,7 +1642,7 @@ export class Agent {
     this.publishWakes();
     this.checkExit(run);
     if (this.background.get(threadId) === run && !run.view.transcript.busy && !run.activeTurns.size &&
-        run.view.goal?.status !== 'active' && !this.exitNotifications.has(threadId) && !run.queued.length &&
+        !run.view.goalUnavailable && run.view.goal?.status !== 'active' && !this.exitNotifications.has(threadId) && !run.queued.length &&
         !run.awaitingQueuedTurn && !this.exitChecks.has(run)) void this.disposeRun(run);
     if (!cancelled) throw new Conflict(error ? 'Codex could not confirm that the background command stopped.' : 'Codex did not terminate the background command.');
   }
@@ -1603,7 +1650,7 @@ export class Agent {
   private canAdmitExit(run: Run) {
     return !this.stopped && !this.changing && !run.disposed && !run.hydrating && !run.preventQueueStart &&
       !run.view.transcript.busy && !run.activeTurns.size && !run.awaitingQueuedTurn && !run.queued.length &&
-      !run.restoring.size && !this.submitting.has(run) && run.view.goal?.status !== 'active' &&
+      !run.restoring.size && !this.submitting.has(run) && !run.view.goalUnavailable && run.view.goal?.status !== 'active' &&
       !this.sessions.metadata.get().archivedSessions?.includes(run.key);
   }
 
@@ -1656,7 +1703,7 @@ export class Agent {
         this.publishWakes();
         if (this.exitCheckAgain.delete(run)) this.checkExit(run);
         if (this.background.get(threadId) === run && !run.view.transcript.busy && !run.activeTurns.size &&
-            run.view.goal?.status !== 'active' && !this.exitNotifications.has(threadId) && !run.queued.length &&
+            !run.view.goalUnavailable && run.view.goal?.status !== 'active' && !this.exitNotifications.has(threadId) && !run.queued.length &&
             !run.awaitingQueuedTurn) {
           void this.disposeRun(run);
         }
@@ -1972,7 +2019,7 @@ export class Agent {
     const stoppingTurn = run.activeTurnId;
     const transport = this.transportEpoch;
     const checkNoContinuation = () => {
-      if (run.queued.length || run.awaitingQueuedTurn || run.view.goal?.status === 'active') throw new Conflict('Clear queued prompts and pause any active goal before editing.');
+      if (run.queued.length || run.awaitingQueuedTurn || run.view.goalUnavailable || run.view.goal?.status === 'active') throw new Conflict('Clear queued prompts and pause any active goal before editing.');
     };
     checkNoContinuation();
     if (!Number.isSafeInteger(position) || position < run.historyOrigin) throw new Error('Invalid message position.');
@@ -2105,7 +2152,7 @@ export class Agent {
     try {
       const { id } = await this.sessions.requireKnown(path);
       const run = this.runs.get(id);
-      if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active')) {
+      if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goalUnavailable || run.view.goal?.status === 'active')) {
         throw new Conflict('Finish the current work, clear queued prompts, and pause any active goal before archiving this chat.');
       }
       this.cancelReviews(path);
@@ -2133,7 +2180,7 @@ export class Agent {
       const { id } = await this.sessions.requireKnown(path);
       this.deleting = id;
       const run = this.runs.get(id);
-      if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goal?.status === 'active')) {
+      if (run && (run.view.transcript.busy || run.activeTurns.size || run.queued.length || this.submitting.has(run) || run.view.goalUnavailable || run.view.goal?.status === 'active')) {
         throw new Conflict('Stop the chat, clear queued prompts, and pause any active goal before deleting it.');
       }
       this.cancelReviews(path);
@@ -2155,7 +2202,8 @@ export class Agent {
         await this.disposeRun(run);
       }
       await this.sessions.metadata.update(value => ({
-        ...value, sessionReviews: Object.fromEntries(Object.entries(value.sessionReviews ?? {}).filter(([key]) => key !== path)),
+        ...value, lastSession: value.lastSession === path ? undefined : value.lastSession,
+        sessionReviews: Object.fromEntries(Object.entries(value.sessionReviews ?? {}).filter(([key]) => key !== path)),
         outputGuideSessions: (value.outputGuideSessions ?? []).filter(thread => !versions.has(thread)),
         folderPromptSessions: (value.folderPromptSessions ?? []).filter(thread => !versions.has(thread)),
         namedEmptySessions: (value.namedEmptySessions ?? []).filter(entry => entry !== path),
@@ -2822,7 +2870,7 @@ export class Agent {
     run.awaitingQueuedTurn = false;
     this.settle(run);
     if (this.background.get(run.thread.id) === run && !run.view.transcript.busy &&
-        !run.queued.length && run.view.goal?.status !== 'active' && !this.exitNotifications.has(run.thread.id)) {
+        !run.queued.length && !run.view.goalUnavailable && run.view.goal?.status !== 'active' && !this.exitNotifications.has(run.thread.id)) {
       void this.disposeRun(run);
     }
   }

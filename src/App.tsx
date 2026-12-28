@@ -16,7 +16,7 @@ import { Composer } from './Composer.tsx';
 import { emptyDraft, getDraft, loadPendingDraft, mergeDrafts, saveDraft, savePendingDraft, type Draft } from './drafts.ts';
 import { hasUnsavedPromptDraft, takeUpdateResume, Updater } from './Updater.tsx';
 import { GoalCard, GoalDialog } from './Goal.tsx';
-import { BackgroundWakeCard } from './ComposerStatus.tsx';
+import { BackgroundWakeCard, ComposerStatusRow } from './ComposerStatus.tsx';
 import { goalSlashCommand, type GoalAction, type ThreadGoal } from '../goals.ts';
 import { TextDialog, FolderDialog, FolderPromptDialog, RewriteDialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
@@ -327,7 +327,9 @@ export function App() {
           setMobileSidebarOpen(false);
         }
       });
+      let restoreOnMetadata = false;
       listen<Snapshot>('snapshot', snapshot => {
+        const firstSnapshot = !receivedSnapshot;
         receivedSnapshot = true;
         attempt = 0;
         setReconnect(undefined);
@@ -335,13 +337,14 @@ export function App() {
         setSessionPreview(undefined);
         setView(snapshot);
         const resumeSession = takeUpdateResume();
+        restoreOnMetadata = firstSnapshot && !snapshot.state && !resumeSession;
         if (resumeSession && snapshot.state?.sessionId !== resumeSession) {
-          void api('/api/open', { path: resumeSession }).catch(() => { /* Canvas remains usable if the prior chat was removed. */ });
+          void api('/api/open', { path: resumeSession }).catch(report);
         }
       });
       listen<SessionItem[]>('sessions', sessions => { sessionListRevision++; setSessions(sessions); });
       listen<SessionDiscoveryStatus>('session-discovery', setSessionDiscovery);
-      listen<{ threadId: string; goal: ThreadGoal | null }>('goal', ({ threadId, goal }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal } : v));
+      listen<{ threadId: string; goal: ThreadGoal | null; goalUnavailable?: boolean }>('goal', ({ threadId, goal, goalUnavailable }) => setView(v => v.state?.sessionId === threadId ? { ...v, goal, goalUnavailable } : v));
       listen<string[]>('runs', runningSessions => setView(value => ({ ...value, runningSessions })));
       listen<PendingCommandWake[]>('wake-pending', wakePendingSessions => setView(value => ({ ...value, wakePendingSessions })));
       listen<SessionState>('state', state => setView(v => ({ ...v, state })));
@@ -352,7 +355,12 @@ export function App() {
         if (state && event.type === 'queue_update') state = { ...state, pendingMessageCount: event.steering.length + event.followUp.length };
         return { ...v, state, transcript: reduceTranscript(v.transcript, event) };
       }));
-      listen<Metadata>('metadata', setMetadata);
+      listen<Metadata>('metadata', metadata => {
+        setMetadata(metadata);
+        if (!restoreOnMetadata) return;
+        restoreOnMetadata = false;
+        if (metadata.lastSession) void api('/api/restore', {}).catch(error => { if (current()) report(error); });
+      });
       listen<string>('notice', setNotice);
       listen<UsageReadout | null>('usage', usage => setView(v => ({ ...v, usage: usage ?? undefined })));
       listen('sessions-changed', () => { void refreshSessions(); });
@@ -625,6 +633,10 @@ export function App() {
     }
   }
   function showGoal() {
+    if (view.goalUnavailable) {
+      report(new Error('Goal status is unavailable. Canvas is retrying.'));
+      return;
+    }
     if (view.goal) {
       const menu = document.querySelector<HTMLDetailsElement>('.goal-details');
       if (menu) { menu.open = true; menu.querySelector('summary')?.focus(); }
@@ -819,8 +831,8 @@ export function App() {
           onReviewLevel={sessionId ? level => perform(async () => {
             const next = await api<Metadata>('/api/review-thinking-level', { sessionId, level });
             setMetadata(next);
-          }) : undefined} statusRows={(view.goal || pendingWake) && <>
-          {view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
+          }) : undefined} statusRows={(view.goal || view.goalUnavailable || pendingWake) && <>
+          {view.goalUnavailable ? <ComposerStatusRow label="Goal" status="Goal unavailable" icon={<Icon name="disconnected" size={15} />} summary="Retrying…" /> : view.goal && <GoalCard goal={view.goal} disabled={pending || !connected} onEdit={() => setModal({kind:'goal',initial:view.goal?.objective,sessionId})} onAction={change => perform(() => changeGoal(change))} />}
           {pendingWake && <BackgroundWakeCard wake={pendingWake} activeGoal={view.goal?.status === 'active'} onCancel={itemId => { void api('/api/command', { sessionId: pendingWake.sessionId, command: { type: 'cancel_background', itemId } }).catch(report); }} />}
         </>} loadCapabilities={() => api<Capability[]>('/api/capabilities')} draft={draft} update={updateDraft} busy={view.transcript.busy} pending={pending} sendBlocked={!!unconfirmedDraft} connected={connected} hasMessages={hasMessages} state={view.state} model={composerModel} thinkingLevel={view.state ? view.state.thinkingLevel : draftThinking} models={view.state ? models : newChatOptions?.models ?? []} levels={view.state ? levels : draftModel ? [...new Set([...draftModel.levels, ...(draftThinking ? [draftThinking] : [])])] : []} restoring={restoring} onAttachmentReading={reading => setAttachmentReads(count => count + (reading ? 1 : -1))} onSend={send} onStop={stop} onCommand={command} onError={report} onAnnotation={note => setAnnotationFocus(old => ({ id: note.id, request: (old?.request ?? 0) + 1 }))} />
       </div>
@@ -847,7 +859,7 @@ export function App() {
     {searchOpen && <SearchAll sessions={allSessions} metadata={metadata} onClose={() => setSearchOpen(false)} onChoose={openSearchResult} />}
     <Updater enabled={!!boot} sessionId={sessionId} promptText={draft.text} isBlocked={() =>
     !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.annotation-editor, .session-header-edit, .canvas-settings-dialog[open] .inline-preference-edit, .sidebar-row-context:popover-open .inline-preference-edit') ||
-    view.transcript.busy || view.runningSessions.length > 0 || view.goal?.status === 'active' ||
+    view.transcript.busy || view.runningSessions.length > 0 || view.goalUnavailable || view.goal?.status === 'active' ||
     !!view.state?.pendingMessageCount || hasUnsentNoteDraft(undefined, metadata?.archivedSessions) ||
     !!unconfirmedDraft || Object.values(unconfirmedDrafts).some(Boolean) || hasUnsavedPromptDraft(draftKey, draft, drafts)
   } />

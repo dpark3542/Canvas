@@ -1,5 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { createCanvasServer } from '../server/index.ts';
 import { createFixture } from './fixture.ts';
 
@@ -79,6 +80,72 @@ test('creates and controls a native Codex goal from the composer', async ({ page
     await clear.click();
     await expect(card).toHaveCount(0);
     expect(fixture.requests.filter(r => r.method === 'turn/start')).toHaveLength(0);
+  } finally {
+    await app.close();
+    await fixture.close();
+  }
+});
+
+
+for (const status of ['active', 'paused'] as const) {
+  test(`restores a ${status} goal after a Canvas restart and ordinary browser refresh`, async ({ page }) => {
+    const fixture = await createFixture();
+    const supervisor = { token:randomBytes(32).toString('hex'), launchToken:randomBytes(32).toString('hex'), updates:false, shutdown:() => {} };
+    const options = { port:0, cwd:fixture.cwd, dataDir:join(fixture.root, 'ui'), dev:true, codex:fixture.codex, supervisor };
+    let app = await createCanvasServer(options);
+    try {
+      const id = (await app.agent.open({ cwd:fixture.cwd })).state!.sessionId;
+      await app.agent.command(id, { type:'goal', action:'set', objective:'Retain the original goal' });
+      if (status === 'paused') await app.agent.command(id, { type:'goal', action:'pause' });
+      const original = app.agent.snapshot().goal;
+      const label = status === 'paused' ? 'Paused goal' : 'Pursuing goal';
+      const card = page.getByRole('region', { name:'Goal', exact:true });
+      await page.goto(`${app.url}/#${app.token}`);
+      await expect(card.getByRole('status')).toHaveText(label);
+      const port = Number(new URL(app.url).port);
+      await app.close();
+      app = await createCanvasServer({ ...options, port });
+      expect(app.agent.snapshot().state).toBeNull();
+      expect(await page.evaluate(() => sessionStorage.getItem('canvas.update.resume'))).toBeNull();
+      await page.reload();
+      await expect(card.getByRole('status')).toHaveText(label);
+      await expect(card).toContainText('Retain the original goal');
+      expect(app.agent.snapshot().state?.sessionId).toBe(id);
+      expect(app.agent.snapshot().goal).toEqual(original);
+      expect(fixture.requests.filter(r => r.method === 'thread/goal/set')).toHaveLength(status === 'paused' ? 2 : 1);
+      expect(fixture.requests.filter(r => r.method === 'turn/start')).toHaveLength(0);
+    } finally {
+      await app.close();
+      await fixture.close();
+    }
+  });
+}
+
+test('shows an unavailable goal and restores its original paused state when the native read recovers', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port:0, cwd:fixture.cwd, dataDir:join(fixture.root, 'ui'), dev:true, codex:fixture.codex });
+  try {
+    const id = (await app.agent.open({ cwd:fixture.cwd })).state!.sessionId;
+    await app.agent.command(id, { type:'goal', action:'set', objective:'Existing goal' });
+    await app.agent.command(id, { type:'goal', action:'pause' });
+    await app.agent.open({ cwd:fixture.otherCwd });
+    const request = fixture.codex.request.bind(fixture.codex);
+    let unavailable = true;
+    fixture.codex.request = async <T,>(method: string, params?: unknown): Promise<T> => {
+      if (unavailable && method === 'thread/goal/get' && (params as { threadId: string }).threadId === id) throw new Error('Temporary native failure');
+      return request<T>(method, params);
+    };
+    await page.goto(`${app.url}/#${app.token}`);
+    await app.agent.open({ path:id });
+    const card = page.getByRole('region', { name:'Goal', exact:true });
+    await expect(card.getByRole('status')).toHaveText('Goal unavailable');
+    await page.reload();
+    await expect(card.getByRole('status')).toHaveText('Goal unavailable');
+    await expect(card.getByRole('button', { name:'Resume goal' })).toHaveCount(0);
+    unavailable = false;
+    await expect(card.getByRole('status')).toHaveText('Paused goal');
+    await expect(card).toContainText('Existing goal');
+    await expect(card.getByRole('button', { name:'Resume goal' })).toBeEnabled();
   } finally {
     await app.close();
     await fixture.close();
