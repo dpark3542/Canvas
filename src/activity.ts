@@ -88,7 +88,7 @@ function executableToolIcon(command: string) {
   // subcommands. Unrecognized operations keep their complete shell headline.
   if (first === 'git') return 'git';
   if (isSqliteCommand(command)) return 'sqlite';
-  if (partial && /^(?:rg|grep)$/.test(first)) return 'search';
+  if (partial && /^(?:rg|grep|which|whereis|locate|plocate|mlocate|fd|fdfind|get-command)$/.test(first)) return 'search';
   if (partial && /^(?:ls|dir|get-childitem|gci)$/.test(first)) return 'folder';
   if (partial && /^(?:cat|nl|head|tail|get-content)$/.test(first)) return 'file';
   if (partial && /^(?:sleep|start-sleep)$/.test(first)) return 'sleep';

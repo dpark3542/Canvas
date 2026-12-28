@@ -157,7 +157,7 @@ const outputPath = (path: string) => literalPath(path) && !/^(?:\/dev\/|\/proc\/
 export function shellFileRead(command: string): { executable?: string; paths: string[]; compound?: true } | undefined {
   const stages = shellSequence(shellCommandLabel(command));
   if (!stages?.length) return;
-  const reads = stages.map(singleShellFileRead);
+  const reads = stages.map(stage => singleShellFileRead(stage.command));
   const first = reads[0];
   if (!first || reads.some(read => !read)) return;
   if (reads.length === 1) return first;
@@ -168,18 +168,68 @@ export function shellFileRead(command: string): { executable?: string; paths: st
   };
 }
 
+type HereDocument = { delimiter: string; stripTabs: boolean; quoted: boolean; start: number; end: number };
+type SequenceStage = { command: string; heredocHead?: string };
+
+// Read a literal delimiter word (including adjacent quoted fragments). The
+// delimiter undergoes quote removal, not expansion. Unsupported escapes or
+// operators are left to the shell, never guessed by the display parser.
+function hereDocumentAt(body: string, start: number, stageStart: number): HereDocument | undefined {
+  const operator = /^<<(-?)[ \t]*/.exec(body.slice(start));
+  if (!operator) return;
+  let end = start + operator[0].length, delimiter = '', quoted = false;
+  const part = /'([^'\r\n]*)'|"([^"\\\r\n]*)"|([\w.+:/-]+)|\\([\w.+:/-])/gy;
+  while (end < body.length) {
+    part.lastIndex = end;
+    const match = part.exec(body);
+    if (!match) break;
+    quoted ||= match[3] === undefined;
+    delimiter += match[1] ?? match[2] ?? match[3] ?? match[4];
+    end = part.lastIndex;
+  }
+  if (!delimiter || !/[ \t\r\n;&|<>]/.test(body[end] ?? '\n')) return;
+  // An adjacent numeric fd is part of the redirection, not argv.
+  const preceding = /(?:^|[ \t])(\d+)$/.exec(body.slice(stageStart, start));
+  return { delimiter, stripTabs: operator[1] === '-', quoted, start: preceding ? start - preceding[1].length : start, end };
+}
+
+function hereDocumentEnd(body: string, start: number, doc: HereDocument): number | undefined {
+  for (let cursor = start; cursor < body.length;) {
+    const newline = body.indexOf('\n', cursor);
+    const end = newline < 0 ? body.length : newline;
+    const line = body.slice(cursor, end).replace(/\r$/, '');
+    if ((doc.stripTabs ? line.replace(/^\t+/, '') : line) === doc.delimiter) return end;
+    // An unquoted backslash-newline can join physical lines before the
+    // shell recognizes the delimiter. Decline rather than split falsely.
+    if (!doc.quoted && /(?:^|[^\\])(?:\\\\)*\\$/.test(line)) return;
+    if (newline < 0) return;
+    cursor = newline + 1;
+  }
+}
+
 // A display-only scanner. For grouped rows, decline shell syntax whose
 // apparent line boundaries can differ from the actual invocation boundaries.
 function shellSequence(body: string, strict = false) {
   if (!body || body.length > limit) return;
-  const stages: string[] = [];
-  let quote = '', start = 0;
+  const stages: SequenceStage[] = [];
+  const pending: HereDocument[] = [];
+  let quote = '', start = 0, otherRedirect = false;
   for (let i = 0; i < body.length; i++) {
     const ch = body[i];
     if (quote !== "'" && ch === '\\' && /[\r\n"';&|]/.test(body[i + 1] ?? '')) return;
     if (strict && quote !== "'" && (ch === '`' || ch === '$')) return;
     if (quote) { if (ch === quote) quote = ''; continue; }
     if (strict && stderrMergeAt(body, i)) { i += 3; continue; }
+    if (strict && body.startsWith('<<', i)) {
+      const doc = hereDocumentAt(body, i, start);
+      if (!doc || doc.start < start || pending.length >= 64) return;
+      pending.push(doc);
+      i = doc.end - 1;
+      continue;
+    }
+    // A literal heredoc file write already has its own conservative
+    // recognizer. Keep other redirections out of grouped commands.
+    if (strict && ch === '>') { otherRedirect = true; continue; }
     if (strict && /[#^<>(){}]/.test(ch)) return;
     if (strict && ch === '\\' && /\s/.test(body[i + 1] ?? '')) return;
     if (ch === '"' || ch === "'") { quote = ch; continue; }
@@ -188,7 +238,33 @@ function shellSequence(body: string, strict = false) {
     if (!conditional && ch !== ';' && ch !== '\n' && ch !== '\r') continue;
     const stage = body.slice(start, i).trim();
     if (!stage || stages.length >= 64) return;
-    stages.push(stage);
+    if (pending.length) {
+      // A compound header could assign bodies to different invocations;
+      // only group contiguous commands with all heredocs on this header.
+      if (conditional || ch === ';') return;
+      let head = '', cursor = start;
+      for (const doc of pending) {
+        if (doc.start < cursor) return;
+        head += body.slice(cursor, doc.start) + ' ';
+        cursor = doc.end;
+      }
+      head = (head + body.slice(cursor, i)).trim();
+      let end = ch === '\r' ? i + 1 : i;
+      for (const doc of pending) {
+        const closing = hereDocumentEnd(body, end + 1, doc);
+        if (closing === undefined) return;
+        end = closing;
+      }
+      const command = body.slice(start, end).replace(/\r$/, '');
+      if (otherRedirect && !shellFileEdit(command)) return;
+      stages.push({ command, heredocHead: head });
+      pending.length = 0;
+      i = end;
+    } else {
+      if (otherRedirect) return;
+      stages.push({ command: stage });
+    }
+    otherRedirect = false;
     if (conditional) i++;
     // Newline after a chain operator or a blank line between reads is
     // not a separate invocation. Leave any other operator for validation.
@@ -196,8 +272,8 @@ function shellSequence(body: string, strict = false) {
     start = i + 1;
     if (conditional && start === body.length) return;
   }
-  if (quote) return;
-  if (start < body.length) stages.push(body.slice(start).trim());
+  if (quote || pending.length || otherRedirect) return;
+  if (start < body.length) stages.push({ command: body.slice(start).trim() });
   return stages;
 }
 
@@ -205,10 +281,24 @@ const validProducer = (name: string) => /^[\w.+:-]+$/.test(name.split(/[\\/]/).a
   !/[$`|;&<>\r\n]/.test(name) && !/^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|time|coproc|end|foreach|switch|begin|try|catch|finally)$/i.test(name);
 export type ShellDisplayStep = { command: string; headlineCommand: string };
 export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefined {
-  const stages = shellSequence(shellCommandLabel(command), true);
+  const label = shellCommandLabel(command);
+  // Do not trim spaces off a raw closing delimiter: they are significant.
+  const stages = shellSequence(label === command.trim() ? command.trimStart() : label, true);
   if (!stages || stages.length < 2) return;
   const steps: ShellDisplayStep[] = [];
-  for (const stage of stages) {
+  for (const { command: stage, heredocHead } of stages) {
+    if (heredocHead !== undefined) {
+      if (shellFileEdit(stage)) {
+        steps.push({ command: stage, headlineCommand: stage });
+        continue;
+      }
+      const args = simpleShellArgs(heredocHead);
+      const limited = !args ? limitedCommand(heredocHead) : undefined;
+      if (!validProducer((args ?? limited?.args)?.[0] ?? '')) return;
+      // Source extraction remains independent of generic shell grouping.
+      steps.push({ command: stage, headlineCommand: inlinePython(stage) !== undefined ? stage : limited?.headline ?? heredocHead });
+      continue;
+    }
     if (singleShellFileRead(stage)) {
       steps.push({ command: stage, headlineCommand: stage });
       continue;
@@ -405,6 +495,69 @@ export function gitInspection(args: readonly string[] | undefined) {
   if ((subcommand === 'status' || subcommand === 'diff') && !args.slice(i + 1).some(arg => /^(?:-h|--help|--version)$/.test(arg))) return subcommand;
 }
 
+// Search for executables or file names, not their contents. Keep output raw:
+// unlike grep, these tools do not have a common match/line format.
+function lookupSearch(args: readonly string[] | undefined): string | undefined {
+  if (!args) return;
+  const [binary, ...operands] = args;
+  const app = executable(binary);
+  const value = (term: string | undefined) => !!term && !term.startsWith('-') && !/[\r\n]/.test(term);
+  const targets = (options?: RegExp, from = 0) => {
+    let i = from;
+    while (options?.test(operands[i] ?? '')) i++;
+    if (operands[i] === '--') i++;
+    const terms = operands.slice(i);
+    return terms.length && terms.every(value) ? terms.join(', ') : undefined;
+  };
+  if (app === 'which') return targets(/^(?:-a|--all)$/);
+  if (app === 'whereis') return targets(/^-[bmsu]+$/);
+  if (app === 'where' && /\.exe$/i.test(binary)) {
+    let i = 0;
+    while (/^\/(?:q|f|t)$/i.test(operands[i] ?? '')) i++;
+    if (/^\/r$/i.test(operands[i] ?? '') && value(operands[i + 1])) i += 2;
+    const terms = operands.slice(i);
+    return terms.length && terms.every(term => value(term) && !term.startsWith('/')) ? terms.join(', ') : undefined;
+  }
+  if (app === 'command' && /^-[vV]$/.test(operands[0] ?? '')) return targets(undefined, 1);
+  if (app === 'type' && /^-[aPpt]+$/.test(operands[0] ?? '')) return targets(/^-[aPpt]+$/);
+  if (app === 'get-command') return targets(/^-name$/i);
+  if (app === 'xcrun') {
+    let i = 0, sdk: string | undefined;
+    while (/^(?:--?sdk|--?toolchain)$/.test(operands[i] ?? '')) {
+      if (!value(operands[i + 1])) return;
+      if (/sdk$/.test(operands[i])) sdk = operands[i + 1];
+      i += 2;
+    }
+    if (/^(?:--find|-f)$/.test(operands[i] ?? '') && i + 2 === operands.length && value(operands[i + 1])) return operands[i + 1];
+    if (/^--show-sdk-(?:path|version)$/.test(operands[i] ?? '') && i + 1 === operands.length) return `${sdk ?? 'SDK'} ${operands[i].endsWith('path') ? 'path' : 'version'}`;
+    return;
+  }
+  if (app === 'locate' || app === 'plocate' || app === 'mlocate') return targets(/^(?:-[iberc]+|--ignore-case|--basename|--existing|--regex|--count)$/);
+  if (app === 'fd' || app === 'fdfind') {
+    let i = 0;
+    while (i < operands.length) {
+      const option = operands[i];
+      if (/^(?:-[HILisahu]+|--hidden|--no-ignore|--follow|--ignore-case|--case-sensitive|--absolute-path|--glob|--fixed-strings)$/.test(option)) { i++; continue; }
+      if (/^(?:-t|--type|-e|--extension|-d|--max-depth|-E|--exclude)$/.test(option) && value(operands[i + 1])) { i += 2; continue; }
+      break;
+    }
+    return targets(undefined, i);
+  }
+  if (app === 'find') {
+    let i = 0;
+    while (/^-[HLP]$/.test(operands[i] ?? '')) i++;
+    const paths: string[] = [], patterns: string[] = [];
+    while (value(operands[i]) && !/^[!()]/.test(operands[i])) paths.push(operands[i++]);
+    for (; i < operands.length; i++) {
+      const option = operands[i];
+      if (/^-(?:name|iname|path|ipath|regex|iregex)$/.test(option) && value(operands[i + 1])) patterns.push(operands[++i]);
+      else if ((option === '-type' && /^[bcdpfls]$/.test(operands[i + 1] ?? '')) || (/^-(?:maxdepth|mindepth)$/.test(option) && /^\d+$/.test(operands[i + 1] ?? ''))) i++;
+      else if (!/^(?:-print|-print0|-a|-and)$/.test(option)) return;
+    }
+    return patterns.length ? patterns.join(', ') : paths.length ? paths.join(', ') : undefined;
+  }
+}
+
 export function shellInspection(command: string, cwd?: string) {
   const args = inspectionArgs(command);
   if (!args) return;
@@ -412,6 +565,8 @@ export function shellInspection(command: string, cwd?: string) {
   if (operands.some(arg => /^(?:-\?|--help|--version)$/.test(arg))) return;
   const git = gitInspection(args);
   if (git) return { kind: git, target: '' } as const;
+  const lookup = lookupSearch(simpleShellArgs(command, true));
+  if (lookup) return { kind: 'search', target: lookup } as const;
   if (app === 'ls' || app === 'get-childitem' || app === 'gci' || app === 'dir') {
     const paths: string[] = [];
     for (const arg of operands) {
@@ -423,7 +578,9 @@ export function shellInspection(command: string, cwd?: string) {
     }
     return { kind: 'list', target: paths.join(', ') || cwd || '.' } as const;
   }
-  if (app !== 'rg' && app !== 'grep') return;
+  const gitGrep = app === 'git' && operands[0] === 'grep';
+  if (app !== 'rg' && app !== 'grep' && !gitGrep) return;
+  if (gitGrep) operands.shift();
   if (app === 'rg' && operands[0] === '--files' && operands.slice(1).every(literalPath)) return { kind: 'list', target: operands.slice(1).join(', ') || cwd || '.' } as const;
   for (let i = 0; i < operands.length; i++) {
     const arg = operands[i];

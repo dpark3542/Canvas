@@ -88,9 +88,100 @@ test('display-only command groups keep pipelines and quotes together', () => {
     ['Get-Content "C:\\Users\\One.txt"', 'Get-Content "C:\\Users\\Two.txt"']);
   for (const input of [
     'cat a', 'rg foo | head -n 2', 'echo "a; b"', 'cat a || cat b; cat c', 'cat a | unknown; cat b',
-    'cat a &&', 'cat a; cat <<EOF\ncat b; cat c\nEOF', 'cat a # no; cat b',
+    'cat a &&', 'cat a; cat <<EOF\ncat b; cat c', 'cat a # no; cat b',
     'echo "$(cat a; cat b)"; cat c', 'if cat a; then cat b; fi', 'cat a \\\ncat b; cat c',
   ]) assert.equal(shellDisplaySteps(input), undefined, input);
+});
+
+test('shell command groups consume generic heredoc bodies without parsing their contents', () => {
+  const python = [
+    "python3 - <<'PY'",
+    'from pathlib import Path',
+    `p=Path('electron/debug/capture.py'); s=p.read_text().replace(' + " state=" + str(process.GetState())', ' + " data=" + str(candidate.GetStopReasonDataAtIndex(0)) + " frame=" + str(candidate.GetFrameAtIndex(0)) + " state=" + str(process.GetState())'); p.write_text(s)`,
+    'PY',
+  ].join('\n');
+  const node = 'node --test tests/native-expression.test.mjs';
+  const payload = `${python}\n${node}`;
+  // Native POSIX launcher serialization: preserve the inner quote bytes.
+  const wrapped = `/bin/zsh -lc '${payload.replace(/'/g, "'\\''")}'`;
+  const doubleWrapped = `/bin/zsh -lc "${payload.replace(/"/g, '\\"')}"`;
+  for (const command of [payload, wrapped, doubleWrapped]) {
+    const view = toolPresentation('commandExecution', { command }, 'error');
+    assert.equal(view.target, command);
+    assert.equal(view.label, 'Command failed');
+    assert.deepEqual(view.steps?.map(step => step.command), [python, node]);
+    assert.deepEqual(view.steps?.map(step => step.presentation.icon), ['python', 'node']);
+    assert.equal(view.steps?.[0].headlineCommand, python);
+  }
+  // The same body with unescaped inner double quotes is not a single
+  // serialized launcher argument; never repair it or infer missing bytes.
+  assert.equal(shellDisplaySteps(`/bin/zsh -lc "${payload}"`), undefined);
+  for (const first of [
+    'cat <<EOF\ncat b; cat c\nEOF',
+    'node <<"JS"\nconsole.log("a;b");\nJS',
+    "ruby <<'END OF INPUT'\n# unmatched quote ' and $(echo x); ls\nEND OF INPUT",
+    "sqlite3 <<SQL\nselect '$var';\nSQL",
+    'cat <<-EOF\n\tdata; ls\n\tEOF',
+    'cat <<A 3<<-\'B\'\nfirst\nA\n\tsecond\n\tB',
+    "cat <<'A'B\nbody\nAB",
+    'cat<<EOF\nbody\nEOF',
+    'cat <<\\EOF\n$notExpanded\\\nEOF',
+    'cat <<EOF\nEOF',
+    'cat <<EOF\nEOF \nactual body\nEOF',
+    "cat > report.txt <<'EOF'\nbody\nEOF",
+    "cat <<'EOF' > report.txt\nbody\nEOF",
+    'cat <<EOF | head -n 1\nbody\nEOF',
+  ]) {
+    assert.deepEqual(shellDisplaySteps(`git status; ${first}\necho done`)?.map(step => step.command), ['git status', first, 'echo done'], first);
+    assert.deepEqual(shellDisplaySteps(`git status; ${first}`)?.map(step => step.command), ['git status', first], first);
+  }
+  assert.deepEqual(shellDisplaySteps('cat <<EOF\nbody\nEOF\nnode <<JS\nsource\nJS\nls')?.map(step => step.command), ['cat <<EOF\nbody\nEOF', 'node <<JS\nsource\nJS', 'ls']);
+  assert.deepEqual(shellDisplaySteps('cat <<EOF\r\nbody\r\nEOF\r\nls')?.map(step => step.command), ['cat <<EOF\r\nbody\r\nEOF', 'ls']);
+  const write = toolPresentation('bash', { command: "cat > report.txt <<'EOF'\nbody\nEOF\nls" }, 'complete');
+  assert.equal(write.steps?.[0].presentation.kind, 'edit');
+  assert.equal(write.steps?.[0].presentation.target, 'report.txt');
+  for (const command of [
+    'cat <<EOF\nbody\nls', 'ls; cat <<EOF\nbody\nEOF ',
+    'cat <<EOF\nbody\n EOF\nls', 'cat <<-EOF\nbody\n EOF\nls',
+    'cat <<A <<B\nbody\nA\nls', 'cat <<EOF; ls\nbody\nEOF\nls',
+    'cat <<EOF && ls\nbody\nEOF\nls', 'cat <<<word; ls',
+    'cat <<EOF\njoined\\\nEOF\nls', 'cat <<EOF\nbody\nEOF\nif ls; then pwd; fi',
+    'cat <<EOF | unknown\nbody\nEOF\nls', 'ls\n3<<EOF\nbody\nEOF',
+    'node <<EOF > output\nbody\nEOF\nls', 'echo hello > output; ls',
+    'cat <<EOF\nbody\nEOF',
+  ]) assert.equal(shellDisplaySteps(command), undefined, command);
+});
+
+test('file and executable lookup commands use search headlines without pretending to run searches', () => {
+  for (const [command, hint] of [
+    ['xcrun --find clang', 'clang'], ['xcrun --sdk macosx -f lldb', 'lldb'],
+    ['xcrun --sdk macosx --show-sdk-path', 'macosx path'], ['which -a python3 node', 'python3, node'],
+    ['whereis gcc', 'gcc'], ['where.exe node', 'node'], ['command -v rg', 'rg'],
+    ['type -P git', 'git'], ['Get-Command -Name python', 'python'],
+    ["find . -maxdepth 2 -type f -iname '*.ts'", '*.ts'], ['find src -type f', 'src'],
+    ['fd --hidden -t f main src', 'main, src'], ['locate -i README.md', 'README.md'],
+    ['git grep -n needle src', 'needle'],
+  ]) {
+    const view = toolPresentation('commandExecution', { command }, 'complete');
+    assert.equal(view.kind, 'search', command);
+    assert.equal(view.icon, 'search', command);
+    assert.equal(view.hint, hint, command);
+    assert.equal(view.label, 'Searched for', command);
+    assert.equal(view.rule?.output, undefined, command);
+    assert.equal('sourceCommand' in view && view.sourceCommand, command);
+  }
+  for (const command of [
+    'xcrun clang -c main.c', 'xcrun --sdk macosx swift build', 'xcrun --find clang extra',
+    'which --help', 'which "$TOOL"', 'command npm test', 'where foo',
+    'find . -name foo -delete', 'find . -exec echo {} +', 'fd foo -x rm', 'locate --help',
+  ]) assert.notEqual(toolPresentation('commandExecution', { command }, 'complete').kind, 'search', command);
+  const group = toolPresentation('commandExecution', { command: 'xcrun --find lldb; which node' }, 'complete');
+  assert.deepEqual(group.steps?.map(step => step.presentation.icon), ['search', 'search']);
+  for (const command of ["which 'partial", "locate 'partial", "fd 'partial", "Get-Command 'partial"]) {
+    const view = toolPresentation('commandExecution', { command }, 'running');
+    assert.equal(view.icon, 'search', command);
+    assert.equal(view.hint, '', command);
+  }
 });
 
 test('split commands receive independent customizations, not the first matching rule for the whole call', () => {
