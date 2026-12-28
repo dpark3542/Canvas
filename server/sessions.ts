@@ -4,8 +4,7 @@ import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
 import { isThinkingLevel, sidebarSizes, type Bookmark, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
 import { folderPromptLimit, inheritFolderDirectories, UNSORTED, unsortedFolder } from '../folders.ts';
-import { isToolIconPath, validateToolRenderingRules } from '../tool-rendering.ts';
-import { readToolRenderingFiles } from './tool-rendering-files.ts';
+import { readBuiltinToolScripts, readToolRenderingFiles } from './tool-rendering-files.ts';
 import { readToolIcon, toolIconRevision } from './tool-icon-files.ts';
 import { validateMcpIconOverrides } from './mcp-icons.ts';
 import { boundedCodexRequest, type CodexRpc } from './codex.ts';
@@ -169,8 +168,7 @@ export class MetadataStore {
     version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionBookmarks: {},
   };
   private fileToolRenderingRules: NonNullable<Metadata['toolRenderingRules']> = [];
-  private toolRenderingFingerprint?: string;
-  private iconVersions: Record<string, string> = {};
+  private builtinToolScripts: NonNullable<Metadata['toolRenderingRules']> = [];
   private writes: Promise<unknown> = Promise.resolve();
   path: string;
 
@@ -188,51 +186,48 @@ export class MetadataStore {
         namedEmptySessions: validateSessionIds(stored.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(stored.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(stored.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(stored.folderPromptSessions, 'folder prompt delivery records'),
-        mcpIconOverrides: validateMcpIconOverrides(stored.mcpIconOverrides), toolRenderingRules: validateToolRenderingRules(stored.toolRenderingRules),
+        mcpIconOverrides: validateMcpIconOverrides(stored.mcpIconOverrides),
         ...(stored.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(stored.rightPaneWidth) }) };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw new Error(`Cannot read ${this.path}: ${String(error)}`);
     }
+    this.builtinToolScripts = await readBuiltinToolScripts();
     await this.reloadToolRenderingFiles();
   }
   private get toolRenderingDirectory() { return resolve(dirname(this.path), 'tool-rendering'); }
   async reloadToolRenderingFiles(): Promise<boolean> {
-    const next = await readToolRenderingFiles(this.toolRenderingDirectory, this.value.toolRenderingRules ?? [], this.toolRenderingFingerprint);
-    const fileRules = next?.rules ?? this.fileToolRenderingRules;
-    const rules = [...(this.value.toolRenderingRules ?? []), ...fileRules];
-    const iconVersions = Object.fromEntries(await Promise.all(rules.filter(rule => isToolIconPath(rule.icon))
-      .map(async rule => [rule.id, await toolIconRevision(this.toolRenderingDirectory, rule.icon!)] as const)));
-    const changed = JSON.stringify(fileRules) !== JSON.stringify(this.fileToolRenderingRules) ||
-      JSON.stringify(iconVersions) !== JSON.stringify(this.iconVersions);
-    // Publish the rule and its icon version as one metadata snapshot.
-    if (next) this.toolRenderingFingerprint = next.fingerprint;
-    this.fileToolRenderingRules = fileRules;
-    this.iconVersions = iconVersions;
+    const files = await readToolRenderingFiles(this.toolRenderingDirectory);
+    if (!files) return false;
+    const next = await Promise.all(files.map(async rule => ({...rule, iconVersions:Object.fromEntries(await Promise.all(
+      Object.entries(rule.icons ?? {}).map(async ([key,path])=>[key,await toolIconRevision(this.toolRenderingDirectory,path)] as const)
+    ))})));
+    const changed = JSON.stringify(next)!==JSON.stringify(this.fileToolRenderingRules);
+    this.fileToolRenderingRules = next;
     return changed;
   }
-  async toolIcon(id: string) {
-    const rule = this.get().toolRenderingRules?.find(rule => rule.id === id);
-    if (!rule?.icon || !isToolIconPath(rule.icon)) return;
-    const icon = await readToolIcon(this.toolRenderingDirectory, rule.icon);
-    // A rule can be replaced while its old file is being read.
-    if (this.get().toolRenderingRules?.find(candidate => candidate.id === id)?.icon !== rule.icon) return;
+  async toolIcon(id: string, asset: string) {
+    const rule=this.fileToolRenderingRules.find(rule=>rule.id===id);
+    const path=rule?.icons && Object.hasOwn(rule.icons,asset) ? rule.icons[asset] : undefined;
+    if(!path)return;
+    const icon=await readToolIcon(this.toolRenderingDirectory,path);
+    if(this.fileToolRenderingRules.find(candidate=>candidate.id===id)?.icons?.[asset]!==path)return;
     return icon;
   }
   get(): Metadata {
-    return structuredClone({ ...this.value, toolRenderingRules: [...(this.value.toolRenderingRules ?? []), ...this.fileToolRenderingRules].map(rule =>
-      ({ ...rule, ...(isToolIconPath(rule.icon) ? { iconVersion: this.iconVersions[rule.id] ?? 'missing' } : {}) })) });
+    return structuredClone({...this.value,toolRenderingRules:[...this.builtinToolScripts,...this.fileToolRenderingRules]});
   }
   async flush() { await this.writes; }
   update(change: (value: Metadata) => Metadata): Promise<Metadata> {
     const operation = this.writes.then(async () => {
       const changed = change(structuredClone(this.value));
+      delete changed.toolRenderingRules;
       const preferences = validatePreferences(changed);
       const next = { ...changed, ...preferences,
         sessionReviews: validateSessionReviews(changed.sessionReviews), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
         namedEmptySessions: validateSessionIds(changed.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(changed.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(changed.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(changed.folderPromptSessions, 'folder prompt delivery records'),
-        mcpIconOverrides: validateMcpIconOverrides(changed.mcpIconOverrides), toolRenderingRules: validateToolRenderingRules(changed.toolRenderingRules),
+        mcpIconOverrides: validateMcpIconOverrides(changed.mcpIconOverrides),
         ...(changed.rightPaneWidth === undefined ? {} : { rightPaneWidth: validateRightPaneWidth(changed.rightPaneWidth) }) };
       await mkdir(dirname(this.path), { recursive: true, mode: 0o700 });
       const temporary = `${this.path}.${randomUUID()}.tmp`;

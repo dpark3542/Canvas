@@ -95,30 +95,35 @@ Local changes and divergent history are never overwritten. If preparing an updat
 
 Click a tool row for its formatted input and output, or switch to **Raw** to see the data retained by Canvas. A shell call with recognizable separate commands shows one row per command inside one clickable group. Its output stays together if Codex did not provide separate results.
 
-**Settings → Tool rendering** lists rules; it does not edit them. Add a new custom rule as one JSON object per file in `.canvas/tool-rendering/` (or the `tool-rendering/` subdirectory of `CANVAS_DATA_DIR`). Example: `npm.json`.
-
-```json
-{ "id": "npm", "match": "shell", "target": "npm", "icon": "💡", "headline": "Running {command}", "output": "text" }
-```
-
-A rule matches one exact shell executable, native tool name, or MCP `server/tool`. Use a named icon, one emoji, or a local image path in `icon`. Absolute and home-relative (~) paths are independent of the chat's working directory; relative paths resolve against the tool-rendering directory. SVG, PNG, JPEG, GIF, WebP, AVIF, BMP, and ICO images up to 2 MiB are supported. Missing or invalid icons fall back to the normal tool icon; changing the image file updates existing rows automatically.
-
-The headline can use `{phase}`, `{name}`, `{command}`, `{target}`, and actual scalar arguments such as `{args.query}`, `{args.options.limit}`, or `{args.files.0.path}`. Optional `headlines` variants select the first matching template; their `when` keys are argument paths (without `args.`). Conditions in a variant are ANDed. Use exact JSON scalar values or the literal predicates `contains`, `startsWith`, `endsWith`, and `exists`. Missing template arguments fall back to the default headline or the native presentation. For a simple literal shell invocation, `args.argv.0` is the executable and `args.argv.1`, `args.argv.2`, etc. are its parsed arguments; for a known literal inline Python command, `args.inlinePython` is true. Recognized Java launcher/compiler commands also expose `args.javaTarget` (the class, JAR, module, or source files). Each split invocation receives its own parsed fields. The compact headline does not need to include the raw command, which remains available in the expanded tool call.
+**Settings → Tool rendering** lists Starlark registrations. Create a JSON registration and a corresponding `.star` file in `.canvas/tool-rendering/` (or the `tool-rendering/` subdirectory of `CANVAS_DATA_DIR`). For example, `npm.json`:
 
 ```json
 {
-  "id": "lookup",
-  "match": "mcp",
-  "target": "docs/search",
-  "icon": "./icons/search.svg",
-  "headline": "Search {args.query}",
-  "headlines": [
-    {
-      "when": { "scope": "local" },
-      "text": "Search local docs: {args.query}"
-    }
-  ]
+  "id": "npm",
+  "match": "shell",
+  "targets": ["npm", "npx"],
+  "script": "npm.star"
 }
 ```
 
-Adding, editing, or removing a custom file updates open chats and the settings list automatically. The bundled renderers stay in code. Previously saved rules in `ui.json` still work and take priority over new files. Files that conflict with a bundled renderer, saved rule, or another file are skipped.
+`npm.star`:
+
+```python
+def render(ctx):
+    argv = ctx["args"].get("argv") or []
+    if len(argv) > 2 and argv[1] == "run":
+        return {"icon": "npm", "headline": ctx["phase"] + " script: " + argv[2]}
+    return {"icon": "npm", "headline": ctx["phase"] + " " + ctx["command"], "output": "text"}
+```
+
+A registration matches an exact shell executable, native tool name, or MCP `server/tool`. Use `target` for one name or `targets` for aliases. User registrations take precedence over bundled scripts; exact shell matches precede native shell-tool matches within each group. Duplicate user IDs or normalized targets are rejected. Scripts are relative, regular UTF-8 `.star` files within the registration directory; symlinks are not supported.
+
+The immutable `ctx` dictionary has `name`, `phase`, `state`, `target` (display target), `command` (display shell command), `args` (native input with derived shell fields where available), and `facts` (parsed semantic facts). Literal shell invocations expose `args.argv`, Python module/script/inline source identity, SQLite database and Java target when known. Missing information stays missing. Use `.get()` for optional fields and return `None` to keep the generic presentation. The original command and native arguments/results remain available in Raw and copying.
+
+Return a dictionary containing any of `headline`, `label`, `hint`, `icon`, `input`, `output`, `language`, or `log`. A full `headline` takes precedence over `label` and `hint`. Input renderers: `auto`, `text`, `json`, `python`. Output renderers: `auto`, `text`, `json`, `code`, `numbered-lines`, `search-results`, `git-status`, `git-diff`. Log styles: `cargo`, `rustc`, `compiler`, `pip`. Return a supported language with code output. Invalid output, script errors, or missed execution budgets fall back to generic rendering.
+
+Use a named icon, a single emoji, or an explicitly declared local image asset. For example, add `"icons": {"logo": "icons/npm.svg"}` to the registration and return `{"icon":"asset:logo"}` in the script. Only declared assets can be loaded from the authenticated icon endpoint; scripts cannot read files or request arbitrary paths. Absolute and home-relative image paths are independent of the chat directory; relative ones resolve against the registration directory. SVG, PNG, JPEG, GIF, WebP, AVIF, BMP and ICO images up to 2 MiB are supported.
+
+Scripts run in a dedicated worker using the bundled Starlark WebAssembly interpreter with immutable inputs, a 32 MiB linear memory ceiling, interpreter heap/tick/call-stack limits, an execution watchdog and bounded source, context and result sizes. No filesystem, network, subprocess, module loader or host APIs are exposed. Compiled scripts and results are cached. Regular Canvas builds do not require Rust; see `runtime/starlark/README.md` for rebuilding the interpreter.
+
+Adding, editing or removing a registration or script updates open chats and Settings automatically. Bundled presentation scripts and registrations live in `tool-customizations/`. Legacy declarative configurations and saved `ui.json` rules are ignored, without automatic migration; old files are not deleted from disk.

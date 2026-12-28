@@ -1,24 +1,8 @@
 import { terminalColor, type TerminalStyle } from './terminal-color.ts';
-import { compilerToolIcon, shellExecutableName } from '../tool-rendering.ts';
-import { shellDisplayProducer, simpleShellArgs } from './tool-renderers.ts';
 
 export type CommandLogKind = 'cargo' | 'rustc' | 'compiler' | 'pip';
 export type LogTone = 'progress' | 'success' | 'warning' | 'error' | 'note' | 'muted';
 export type LogPart = { text: string; tone?: LogTone; style?: TerminalStyle };
-
-// Only classify literal invocations of tools with recognizable log formats.
-// JSON output, --help and arbitrary Python programs are not terminal logs.
-export function commandLogKind(command: string): CommandLogKind | undefined {
-  const args = simpleShellArgs(shellDisplayProducer(command));
-  if (!args || args.some((arg, i) => /^(?:--help|--version|--message-format(?:=|$)|--error-format(?:=|$)|--format=json$|--report(?:=|$))/.test(arg) || arg === '--format' && args[i + 1] === 'json')) return;
-  const app = shellExecutableName(args[0]);
-  if (app === 'cargo' && /^(?:build|check|test|clippy|doc|bench|install|update|fetch|clean)$/.test(args[1] ?? '')) return 'cargo';
-  if (app === 'rustc') return 'rustc';
-  if (compilerToolIcon(args) === 'cpp' && !/^(?:cl|clang-cl)(?:-\d+(?:\.\d+)*)?$/.test(app)) return 'compiler';
-  const pip = /^(?:pip(?:3(?:\.\d+)?)?)$/.test(app) ? args.slice(1)
-    : /^(?:python(?:3(?:\.\d+)?)?|py)$/.test(app) && args[1] === '-m' && args[2] === 'pip' ? args.slice(3) : undefined;
-  if (pip && /^(?:install|uninstall|download|wheel|check|show|list|freeze)$/.test(pip[0] ?? '')) return 'pip';
-}
 
 function spans(line: string, start: number, length: number, tone: LogTone): LogPart[] {
   return [

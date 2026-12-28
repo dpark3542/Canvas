@@ -1,8 +1,8 @@
 import { createContext, useContext, type ReactNode } from 'react';
-import type { ToolRenderingRule } from '../tool-rendering.ts';
+import type { LoadedToolScript } from '../tool-scripts.ts';
 
-const Rules = createContext<readonly ToolRenderingRule[]>([]);
-export function ToolRenderingScope({ rules, children }: { rules: readonly ToolRenderingRule[]; children: ReactNode }) {
+const Rules = createContext<readonly LoadedToolScript[]>([]);
+export function ToolRenderingScope({ rules, children }: { rules: readonly LoadedToolScript[]; children: ReactNode }) {
   return <Rules.Provider value={rules}>{children}</Rules.Provider>;
 }
 

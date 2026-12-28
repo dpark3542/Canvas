@@ -1,7 +1,8 @@
+import { toolPresentation } from './tool-script-fixture.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ToolExecution } from '../shared.ts';
-import { activityDuration, executionDuration, toolArguments, toolKind, shellCommandLabel, toolPresentation, toolPreview, toolState } from '../src/activity.ts';
+import { activityDuration, executionDuration, toolArguments, toolKind, shellCommandLabel, toolPreview, toolState } from '../src/activity.ts';
 import { formatDuration } from '../src/duration.ts';
 import { mixedQuotedSearch, decodedSearch, searchPattern } from './shell-quoting-fixture.ts';
 import { simpleShellArgs } from '../src/tool-renderers.ts';

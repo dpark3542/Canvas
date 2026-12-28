@@ -1,7 +1,7 @@
-import { compilerToolIcon, shellExecutableName, renderToolHeadline, type ToolRenderingRule } from '../tool-rendering.ts';
-import { selectToolRenderingRule, builtinShellHeadline, shellHeadlineArguments, shellFileRead, shellFileEdit, shellInspection, shellDisplayProducer, shellDisplaySteps, simpleShellArgs, partialShellExecutable, isSqliteCommand, type ShellDisplayStep } from './tool-renderers.ts';
+import { TOOL_RENDERING_ICONS, type ToolRenderingIcon } from '../tool-rendering.ts';
+import { selectToolScript, type LoadedToolScript, type ResolvedToolRendering, type ToolScriptResolver } from '../tool-scripts.ts';
+import { shellScriptFacts, shellHeadlineArguments, shellFileRead, shellFileEdit, shellInspection, shellDisplayProducer, shellDisplaySteps, type ShellDisplayStep } from './tool-renderers.ts';
 import { shellCommandLabel } from './shell-command.ts';
-import { isPythonCommand } from './python-command.ts';
 import { formatDuration, wholeSeconds } from './duration.ts';
 export { shellCommandLabel } from './shell-command.ts';
 import type { ActivityTiming, Block, ToolExecution, Transcript } from '../shared.ts';
@@ -34,14 +34,14 @@ function requestedSleep(durationMs: unknown) {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs) || durationMs < 0) return '';
   return durationMs < 1000 ? formatDuration(durationMs) : `${durationMs / 1000}s`;
 }
-type SingleToolPresentation = ReturnType<typeof baseToolPresentation> & { customIcon?: string; customHeadline?: true; rule?: ToolRenderingRule };
+type SingleToolPresentation = Omit<ReturnType<typeof baseToolPresentation>['presentation'],'icon'> & { icon:ToolRenderingIcon; customIcon?: string; customHeadline?: true; rule?: ResolvedToolRendering };
 export type DisplayStep = ShellDisplayStep & { presentation: SingleToolPresentation };
 export type ToolPresentation = SingleToolPresentation & { steps?: DisplayStep[] };
 
 // Split the untouched native command before any rule can rename or
 // reclassify it. A compound call owns one result/timing; only its individual
 // invocations have formatting rules.
-export function toolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[] = [], server?: string, clock?: { startedAtMs?: number; now: number }): ToolPresentation {
+export function toolPresentation(name: string, args: unknown, state: ToolState, rules: readonly LoadedToolScript[] = [], server?: string, clock?: { startedAtMs?: number; now: number }, resolve?: ToolScriptResolver): ToolPresentation {
   const values = args && typeof args === 'object' ? args as Record<string, unknown> : {};
   const command = typeof values.command === 'string' ? values.command : undefined;
   const steps = command && !server && ['bash', 'powershell', 'commandExecution'].includes(name) ? shellDisplaySteps(command) : undefined;
@@ -50,124 +50,81 @@ export function toolPresentation(name: string, args: unknown, state: ToolState, 
     return { kind: 'command', icon: 'terminal', working, target: command,
       label: state === 'error' ? 'Command failed' : state === 'incomplete' ? 'Command not completed' : working ? 'Running' : 'Ran',
       hint: `${steps.length} commands`, steps: steps.map(step => ({
-        ...step, presentation: singleToolPresentation(name, { ...values, command: step.headlineCommand }, 'complete', rules),
+        ...step, presentation: singleToolPresentation(name, { ...values, command: step.headlineCommand }, 'complete', rules, undefined, undefined, resolve),
       })) };
   }
-  return singleToolPresentation(name, args, state, rules, server, clock);
+  return singleToolPresentation(name, args, state, rules, server, clock, resolve);
 }
 
-function singleToolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[], server?: string, clock?: { startedAtMs?: number; now: number }): SingleToolPresentation {
-  const presentation = baseToolPresentation(name, args, state, clock);
-  const command = presentation.kind === 'command' ? presentation.target : 'sourceCommand' in presentation ? presentation.sourceCommand ?? '' : '';
-  const shell = !server && ['bash', 'powershell', 'commandExecution'].includes(name);
-  const rule = selectToolRenderingRule(rules, name, command, server, shell);
-  const parsed = shell ? shellHeadlineArguments(command, args) : undefined;
-  const builtin = parsed && !rule && presentation.kind === 'command' ? builtinShellHeadline(parsed) : undefined;
-  const headlineRule = rule ?? builtin;
-  if (!headlineRule) return presentation;
-  const displayCommand = shell ? shellDisplayProducer(command) : command;
-  const phase = builtin?.phases ? builtin.phases[state === 'pending' || state === 'running' ? 'working' : state] : presentation.label;
-  const values: Record<string, string> = { name, command: shellCommandLabel(displayCommand), target: presentation.hint, phase };
-  // Custom rules have priority. Built-ins share the same template engine
-  // but leave command, output formatting, and actual native args untouched.
-  const headline = renderToolHeadline(headlineRule, parsed ?? args, values);
-  // Keep native phase styling (including the live shimmer) for bundled
-  // descriptive headlines. They all begin with the actual native phase.
-  if (builtin) return headline?.startsWith(phase + ' ') ? {
-    ...presentation, label: !builtin.phases && (state === 'error' || state === 'incomplete') ? phase + ':' : phase,
-    hint: headline.slice(phase.length + 1), customHeadline: true as const,
-  } : presentation;
-  return { ...presentation, ...(headline && { label: '', hint: headline, customHeadline: true as const }), customIcon: rule?.icon, rule };
-}
-function executableToolIcon(command: string) {
-  // Native shell tools are historically named bash even on Windows.
-  const args = simpleShellArgs(shellCommandLabel(command).replace(/^&[ \t]+/, ''));
-  const partial = partialShellExecutable(command);
-  const first = shellExecutableName(args?.[0] ?? partial ?? '');
-  // The Git icon belongs to the executable, not to a list of recognized
-  // subcommands. Unrecognized operations keep their complete shell headline.
-  if (first === 'git') return 'git';
-  if (isSqliteCommand(command)) return 'sqlite';
-  if (partial && /^(?:rg|grep|which|whereis|locate|plocate|mlocate|fd|fdfind|get-command)$/.test(first)) return 'search';
-  if (partial && /^(?:ls|dir|get-childitem|gci)$/.test(first)) return 'folder';
-  if (partial && /^(?:cat|nl|head|tail|get-content)$/.test(first)) return 'file';
-  if (partial && /^(?:sleep|start-sleep)$/.test(first)) return 'sleep';
-  if (first === 'node' || first === 'nodejs') return 'node';
-  if (/^(?:java|javac|jshell|jar|javap|javadoc)$/.test(first)) return 'java';
-  const runner = first === 'corepack' ? shellExecutableName(args?.[1] ?? '') : first;
-  if (runner === 'npm' || runner === 'npx') return 'npm';
-  return compilerToolIcon(args ?? (partial ? [partial] : undefined));
+function singleToolPresentation(name: string, args: unknown, state: ToolState, rules: readonly LoadedToolScript[], server?: string, clock?: { startedAtMs?: number; now: number }, resolve?: ToolScriptResolver): SingleToolPresentation {
+  const { presentation, facts, command, shell } = baseToolPresentation(name, args, state, server);
+  const parsed = shell ? shellHeadlineArguments(command, args) : args;
+  const user = rules.filter(rule => !rule.builtin);
+  const builtins = rules.filter(rule => rule.builtin);
+  const rule = server
+    ? selectToolScript(user, builtins, 'mcp', server + '/' + (name.startsWith(server+'.') ? name.slice(server.length+1) : name))
+    : (shell && facts.executable ? selectToolScript(user, [], 'shell', facts.executable) : undefined) ??
+      selectToolScript(user, [], 'native', name) ??
+      (shell && facts.executable ? selectToolScript([], builtins, 'shell', facts.executable) : undefined) ??
+      selectToolScript([], builtins, 'native', name);
+  const result = rule && resolve?.(rule, { name, command: shellCommandLabel(shell ? shellDisplayProducer(command) : command), target: presentation.hint, phase: presentation.label, state, args: parsed, facts });
+  let view: SingleToolPresentation = presentation;
+  if (result && rule) {
+    const { icon, headline, label, hint, ...format } = result;
+    const asset = icon?.startsWith('asset:') ? icon.slice(6) : undefined;
+    const validIcon = asset && !Object.hasOwn(rule.icons ?? {}, asset) ? undefined : icon;
+    const named = (TOOL_RENDERING_ICONS as readonly string[]).includes(validIcon ?? '');
+    const explicitHeadline = headline !== undefined || label !== undefined || hint !== undefined;
+    view = { ...presentation,
+      ...(headline !== undefined ? { label:'', hint:headline } : { label: label ?? presentation.label, hint: hint ?? presentation.hint }),
+      ...(explicitHeadline && { customHeadline:true as const }),
+      ...(rule.builtin && named ? { icon:validIcon as ToolRenderingIcon } : { customIcon:validIcon }),
+      ...(!rule.builtin || format.input || format.output || format.language || format.log || asset ? {rule:{ id:rule.id, ...format, ...(facts.transformed && format.output && {output:'text' as const}), iconVersion:asset ? rule.iconVersions?.[asset] : undefined }} : {}),
+    };
+  }
+  // Clock data is native lifecycle state, not script input; do not rerun an
+  // interpreter every animation frame or accept script-supplied durations.
+  if (view.icon === 'sleep' && result?.hint === facts.requestedSleep && state === 'running' && facts.sleepDurationMs !== undefined &&
+      clock && typeof clock.startedAtMs === 'number' && Number.isFinite(clock.startedAtMs) && Number.isFinite(clock.now)) {
+    view = { ...view, hint:`${wholeSeconds(Math.max(0, facts.sleepDurationMs - Math.max(0, clock.now - clock.startedAtMs)))}s` };
+  }
+  return view;
 }
 
-function baseToolPresentation(name: string, args: unknown, state: ToolState, clock?: { startedAtMs?: number; now: number }) {
+function baseToolPresentation(name: string, args: unknown, state: ToolState, server?:string) {
   const values = args && typeof args === 'object' ? args as Record<string, unknown> : {};
-  // Extension tools that expose a command use the same compact terminal treatment.
-  const knownKind = toolKind(name);
-  const kind = knownKind === 'other' && typeof values.command === 'string' ? 'command' : knownKind;
+  const knownKind = server ? 'other' : toolKind(name);
+  let kind:Kind = knownKind === 'other' && !server && typeof values.command === 'string' ? 'command' : knownKind;
   const working = state === 'running' || state === 'pending';
-  const verbs: Record<Kind, [string, string, string]> = {
-    read: ['Reading', 'Read', 'Read'], search: ['Searching', 'Searched', 'Search'], list: ['Listing', 'Listed', 'Directory listing'],
-    edit: ['Editing', 'Edited', 'Edit'], write: ['Writing', 'Wrote', 'Write'], command: ['Running', 'Ran', 'Command'], sleep: ['Sleeping', 'Sleep', 'Sleep'], other: ['Running', 'Called', 'Tool'],
-  };
-  let label = verbs[kind][working ? 0 : 1];
-  if (state === 'error') label = `${verbs[kind][2]} failed`;
-  if (state === 'incomplete') label = `${verbs[kind][2]} not completed`;
+  const command = typeof values.command === 'string' ? values.command : '';
+  const shell = !server && ['bash','powershell','commandExecution'].includes(name);
+  const producer = shell ? shellDisplayProducer(command) : command;
+  const parsedFacts = shell ? shellScriptFacts(command) : undefined;
   const changes = Array.isArray(values.changes) ? values.changes as Array<{path?: unknown}> : [];
   const path = typeof values.path === 'string' ? values.path : typeof changes[0]?.path === 'string' ? changes[0].path : '';
   const pattern = typeof values.pattern === 'string' ? values.pattern : typeof values.query === 'string' ? values.query : '';
-  const command = typeof values.command === 'string' ? values.command : '';
-  const shell = ['bash', 'powershell', 'commandExecution'].includes(name);
-  const producer = shell ? shellDisplayProducer(command) : command;
-  const duration = kind === 'sleep' ? values.durationMs ?? values.duration_ms : kind === 'command' ? shellSleepDuration(producer) : undefined;
-  const sleep = kind === 'sleep' || duration !== undefined && Number.isFinite(duration);
-  if (sleep) {
-    const requested = requestedSleep(duration);
-    const sleepDurationMs = typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? duration : undefined;
-    const started = clock?.startedAtMs;
-    // Only a running tool with an authoritative start can count down. Do
-    // not invent a new start on refresh, or mark the tool done at zero.
-    const remaining = state === 'running' && sleepDurationMs !== undefined && typeof started === 'number' && Number.isFinite(started) && clock && Number.isFinite(clock.now)
-      ? Math.max(0, sleepDurationMs - Math.max(0, clock.now - started)) : undefined;
-    const hint = remaining === undefined ? requested : `${wholeSeconds(remaining)}s`;
-    // The right-hand tool timer remains measured elapsed time, even if
-    // the interruptible native sleep returned earlier than requested.
-    return { kind, label: state === 'error' ? 'Sleep failed' : state === 'incomplete' ? 'Sleep not completed' : working ? requested ? 'Sleeping for' : 'Sleeping' : 'Sleep', hint, target: kind === 'command' ? command : requested, icon: 'sleep' as const, working, sleepDurationMs };
-  }
-  const shellRead = shell ? shellFileRead(producer) : undefined;
-  const shellEdit = shell && !shellRead ? shellFileEdit(producer) : undefined;
-  const fileActivity = shellRead ?? shellEdit;
-  if (fileActivity) {
-    const path = fileActivity.paths[0];
-    const hint = fileActivity.paths.length > 1 ? `${fileActivity.paths.length} files` : path.split(/[\\/]/).at(-1) || path;
-    const [active, done, base] = shellEdit ? verbs.edit : verbs.read;
-    return { kind: shellEdit ? 'edit' as const : 'read' as const, label: state === 'error' ? `${base} failed` : state === 'incomplete' ? `${base} not completed` : working ? active : done,
-      hint, target: fileActivity.paths.join(', '), icon: shellEdit ? 'edit' as const : 'file' as const, working, sourceCommand: command };
-  }
-  const inspection = shell ? shellInspection(producer, typeof values.cwd === 'string' ? values.cwd : undefined) : undefined;
-  if (inspection) {
-    const { kind: operation, target } = inspection;
-    const labels = operation === 'status' ? ['Checking Git status', 'Checked Git status', 'Git status']
-      : operation === 'diff' ? ['Viewing diff', 'Viewed diff', 'Git diff']
-      : operation === 'search' ? ['Searching for', 'Searched for', 'Search'] : verbs.list;
-    const icon: 'search' | 'folder' | 'git' = operation === 'search' ? 'search' : operation === 'list' ? 'folder' : 'git';
-    return { kind: operation === 'search' || operation === 'list' ? operation : 'other' as const, icon, target,
-      label: state === 'error' ? labels[2] + ' failed' : state === 'incomplete' ? labels[2] + ' not completed' : labels[working ? 0 : 1],
-      hint: target, working, sourceCommand: command };
-  }
-  const target = kind === 'command' ? command : kind === 'search' ? pattern || path : kind === 'other' ? name : path;
-  const basename = path.replace(/[\\/]+$/, '').split(/[\\/]/).at(-1);
-  const hint = kind === 'edit' && changes.length > 1 ? `${changes.length} files` : kind === 'read' || kind === 'edit' || kind === 'write' ? basename || path : kind === 'command' ? shellCommandLabel(command) : target;
-  const icon = kind === 'command' ? (isPythonCommand(producer) ? 'python' : executableToolIcon(producer) ?? 'terminal') : kind === 'search' ? 'search' : kind === 'list' ? 'folder' : kind === 'edit' || kind === 'write' ? 'edit' : kind === 'read' ? 'file' : 'tool';
-  // All known executable identities survive an incomplete argument. Do not
-  // guess a search term, filename, script contents or actual operation.
-  const partial = shell && kind === 'command' ? partialShellExecutable(producer) : undefined;
-  if (partial && icon !== 'terminal') {
-    if (icon === 'search') return { kind, label: state === 'error' ? 'Search failed' : state === 'incomplete' ? 'Search not completed' : working ? 'Searching' : 'Searched', hint: '', target, icon, working } as const;
-    const identities: Record<string, string> = { python:'Python', sqlite:'SQLite', git:'Git', node:'Node.js', npm:'npm', rust:'Rust', cpp:'C++', java:'Java' };
-    const identity = identities[icon] ?? partial;
-    return { kind, label, hint: identity, target, icon, working } as const;
-  }
-  return { kind, label, hint, target, icon, working } as const;
+  const duration = kind === 'sleep' ? values.durationMs ?? values.duration_ms : shell ? shellSleepDuration(producer) : undefined;
+  const sleep = kind === 'sleep' || typeof duration === 'number' && Number.isFinite(duration);
+  const sleepDurationMs = sleep && typeof duration === 'number' && Number.isFinite(duration) && duration >= 0 ? duration : undefined;
+  const requested = requestedSleep(duration);
+  const read = shell && !sleep ? shellFileRead(producer) : undefined;
+  const edit = shell && !sleep && !read ? shellFileEdit(producer) : undefined;
+  const inspection = shell && !sleep && !read && !edit ? shellInspection(producer, typeof values.cwd === 'string' ? values.cwd : undefined) : undefined;
+  const file = read ?? edit;
+  if (file) kind = read ? 'read' : 'edit';
+  else if (inspection) kind = inspection.kind === 'search' || inspection.kind === 'list' ? inspection.kind : 'other';
+  const verbs: Record<Kind, [string,string,string]> = {
+    read:['Reading','Read','Read'], search:['Searching','Searched','Search'], list:['Listing','Listed','Directory listing'],
+    edit:['Editing','Edited','Edit'],write:['Writing','Wrote','Write'],command:['Running','Ran','Command'],sleep:['Sleeping','Sleep','Sleep'],other:['Running','Called','Tool'],
+  };
+  const phase = state === 'error' ? verbs[kind][2]+' failed' : state === 'incomplete' ? verbs[kind][2]+' not completed' : verbs[kind][working?0:1];
+  const target = file ? file.paths.join(', ') : inspection ? inspection.target : kind === 'command' ? command : kind === 'search' ? pattern || path : kind === 'sleep' ? requested : kind === 'other' ? name : path;
+  const basename = (file?.paths[0] ?? path).replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || path;
+  const hint = file ? file.paths.length > 1 ? `${file.paths.length} files` : basename : inspection ? target : kind === 'edit' && changes.length > 1 ? `${changes.length} files` : ['read','edit','write'].includes(kind) ? basename : kind === 'command' ? shellCommandLabel(command) : target;
+  const facts = { ...parsedFacts, executable: parsedFacts?.executable ?? '', kind, sleep, sleepDurationMs, requestedSleep:requested, inspection:inspection?.kind };
+  const icon = ({command:'terminal',read:'file',edit:'edit',write:'edit',search:'search',list:'folder',sleep:'sleep',other:'tool'} as const)[kind];
+  const presentation = { kind, label:phase, hint, target, icon, working, ...(shell && kind !== 'command' && {sourceCommand:command}), ...(sleep && {sleepDurationMs}) };
+  return { presentation, facts, command, shell };
 }
 /** Prefer the native item lifecycle over its optional execution-only duration. */
 export function executionDuration(execution: ActivityTiming | undefined): number | undefined {

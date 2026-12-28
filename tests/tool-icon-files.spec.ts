@@ -10,9 +10,10 @@ test('local icons update across settings, live commands, and completed activity;
   const directory = join(dataDir, 'tool-rendering');
   const svgPath = join(directory, 'my logo.svg');
   const rulePath = join(directory, 'custom.json');
-  const rule = { id: 'make-icon', target: 'make', match: 'shell', icon: 'my logo.svg' };
+  const rule = { id: 'make-icon', target: 'make', match: 'shell', icons:{logo:'my logo.svg'}, script:'icon.star' };
   const svg = (fill: string) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="7" fill="${fill}"/></svg>`;
   await mkdir(directory, { recursive: true });
+  await writeFile(join(directory,'icon.star'),"def render(ctx):\n  return {\"icon\":\"asset:logo\"}");
   await writeFile(rulePath, JSON.stringify(rule));
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir, dev: true, codex: fixture.codex });
   try {
@@ -54,7 +55,7 @@ test('local icons update across settings, live commands, and completed activity;
     await expect(details.locator('[data-tool-icon="custom"] svg')).toBeVisible();
     const absolute = join(fixture.otherCwd, 'another icon.svg');
     await writeFile(absolute, svg('red'));
-    await writeFile(rulePath, JSON.stringify({ ...rule, icon: absolute }));
+    await writeFile(rulePath, JSON.stringify({ ...rule, icons:{logo:absolute} }));
     await expect(completedIcon).toBeVisible();
     await expect.poll(() => completedIcon.evaluate((img: HTMLImageElement) => img.naturalWidth > 0)).toBe(true);
   } finally {

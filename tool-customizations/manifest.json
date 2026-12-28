@@ -1,0 +1,18 @@
+[
+  {"id":"builtin-file-read","match":"shell","targets":["cat","nl","sed","head","tail","get-content"],"script":"shell.star"},
+  {"id":"builtin-file-edit","match":"shell","targets":["perl","echo","printf","tee","set-content","add-content","out-file","tee-object"],"script":"shell.star"},
+  {"id":"builtin-search","match":"shell","targets":["rg","grep","which","whereis","locate","plocate","mlocate","fd","fdfind","get-command","find","xcrun","where"],"script":"shell.star"},
+  {"id":"builtin-list","match":"shell","targets":["ls","dir","get-childitem","gci"],"script":"shell.star"},
+  {"id":"builtin-git","match":"shell","target":"git","script":"shell.star"},
+  {"id":"builtin-python","match":"shell","targets":["python","python3","py","pip","pip3"],"script":"shell.star"},
+  {"id":"builtin-node","match":"shell","targets":["node","nodejs"],"script":"shell.star"},
+  {"id":"builtin-npm","match":"shell","targets":["npm","npx","corepack"],"script":"shell.star"},
+  {"id":"builtin-rust","match":"shell","targets":["cargo","rustc","rustfmt","rustup","rustdoc","rust-analyzer","clippy-driver","cargo-clippy","cargo-fmt","cargo-miri"],"script":"shell.star"},
+  {"id":"builtin-cpp","match":"shell","targets":["g++","clang++","c++","cl","clang-cl","gcc","clang","cc"],"script":"shell.star"},
+  {"id":"builtin-java","match":"shell","targets":["java","javac","jshell","jar","javap","javadoc"],"script":"shell.star"},
+  {"id":"builtin-sqlite","match":"shell","targets":["sqlite","sqlite3"],"script":"shell.star"},
+  {"id":"builtin-sleep","match":"shell","targets":["sleep","start-sleep"],"script":"shell.star"},
+  {"id":"builtin-jq","match":"shell","target":"jq","script":"shell.star"},
+  {"id":"builtin-shell","match":"native","targets":["bash","powershell","commandExecution"],"script":"shell.star"},
+  {"id":"builtin-native","match":"native","targets":["read","search","grep","find","list","ls","edit","write","sleep","clock.sleep"],"script":"native.star"}
+]

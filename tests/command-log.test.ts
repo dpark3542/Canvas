@@ -1,6 +1,8 @@
+import {toolPresentation} from './tool-script-fixture.ts';
+const commandLogKind=(command:string)=>toolPresentation('bash',{command},'complete').rule?.log;
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { commandLogKind, commandLogParts } from '../src/command-log.ts';
+import { commandLogParts } from '../src/command-log.ts';
 
 test('recognizes build and package commands, including literal output limiters', () => {
   for (const command of ['cargo test', 'cargo build 2>&1 | tail -n 10', '/bin/zsh -lc "cargo check"', 'cargo clippy']) assert.equal(commandLogKind(command), 'cargo', command);

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { inlinePython, isPythonCommand } from '../src/python-command.ts';
-import { toolPresentation } from '../src/activity.ts';
+import { toolPresentation } from './tool-script-fixture.ts';
 
 test('extracts literal Python from launcher wrappers, inline flags, and script input', () => {
   const script = 'def f(x):\n    return x + 1\n\nprint(f(4))';

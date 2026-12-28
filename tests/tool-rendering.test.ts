@@ -1,23 +1,18 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { validateToolRenderingRules } from '../tool-rendering.ts';
-import { toolPresentation } from '../src/activity.ts';
+import { validateToolScriptRegistrations } from '../tool-scripts.ts';
+import { toolPresentation, scripts } from './tool-script-fixture.ts';
 import { numberedLines, searchGroups, shellDisplaySteps, simpleShellArgs, splitMatchedTokens } from '../src/tool-renderers.ts';
 
-test('validates old metadata and only accepts exact matches, safe icons and template fields', () => {
-  assert.deepEqual(validateToolRenderingRules(undefined), []);
-  assert.equal(validateToolRenderingRules([{ id: 'x', match: 'shell', target: 'rg', icon: '💤', headline: '{phase} {command}' }])[0].icon, '💤');
-  for (const row of [{ target: 'rg.*$' }, { icon: '<img>' }, { icon: '🙂💤' }, { headline: '{javascript}' }, { match: 'mcp' }]) {
-    assert.throws(() => validateToolRenderingRules([{ id: 'x', match: 'shell', target: 'rg', ...row }]));
-  }
-  assert.throws(() => validateToolRenderingRules([{ id: 'x', match: 'shell', target: 'rg' }, { id: 'y', match: 'shell', target: 'RG.exe' }]), /Duplicate tool match/);
+test('rejects legacy declarative rules and duplicate identities', () => {
+  assert.throws(()=>validateToolScriptRegistrations([{id:'old',match:'shell',target:'rg',headline:'old'}]));
+  assert.throws(()=>validateToolScriptRegistrations([{id:'x',match:'shell',target:'rg',script:'rg.star'}, {id:'y',match:'shell',target:'RG.exe',script:'rg.star'}]));
 });
-
 test('applies custom rule to tool presentation and leaves unmatched tools unchanged', () => {
-  const rules = validateToolRenderingRules([
-    { id: 'jq', match: 'shell', target: 'jq', headline: '{phase}: {command}', icon: 'code', output: 'text' },
-    { id: 'mcp', match: 'mcp', target: 'repos/lookup', headline: 'Look up', icon: '🔎' },
-    { id: 'native', match: 'native', target: 'sleep', headline: '{phase} {target}' },
+  const rules = scripts([
+    { id: 'jq', match: 'shell', target: 'jq', source: "def render(ctx):\n  return {\"headline\":ctx[\"phase\"]+\": \"+ctx[\"command\"],\"icon\":\"code\",\"output\":\"text\"}" },
+    { id: 'mcp', match: 'mcp', target: 'repos/lookup', source: "def render(ctx):\n  return {\"headline\":\"Look up\",\"icon\":\"🔎\"}" },
+    { id: 'native', match: 'native', target: 'sleep', source: "def render(ctx):\n  return {\"headline\":ctx[\"phase\"]+\" for \"+ctx[\"target\"]}" },
   ]);
   const command = '/bin/zsh -lc "jq . report.json"';
   const p = toolPresentation('bash', { command }, 'complete', rules);
@@ -185,16 +180,16 @@ test('file and executable lookup commands use search headlines without pretendin
 });
 
 test('split commands receive independent customizations, not the first matching rule for the whole call', () => {
-  const rules = validateToolRenderingRules([
-    { id: 'cat-custom', match: 'shell', target: 'cat', icon: 'file', headline: 'Open {target}' },
-    { id: 'rg-custom', match: 'shell', target: 'rg', icon: 'search', headline: 'Find {target}' },
+  const rules = scripts([
+    { id: 'cat-custom', match: 'shell', target: 'cat', source: "def render(ctx):\n  return {\"headline\":\"Open \"+ctx[\"target\"],\"icon\":\"file\"}" },
+    { id: 'rg-custom', match: 'shell', target: 'rg', source: "def render(ctx):\n  return {\"headline\":\"Find \"+ctx[\"target\"],\"icon\":\"search\"}" },
   ]);
   const command = "cat first.txt; python -c 'x = 2;\nprint(x)'; rg needle src | head -n 3; cat second.txt";
   const result = toolPresentation('bash', { command }, 'complete', rules);
   assert.equal(result.rule, undefined);
   assert.equal(result.customIcon, undefined);
   assert.equal(result.target, command);
-  assert.deepEqual(result.steps?.map(step => step.presentation.rule?.id), ['cat-custom', undefined, 'rg-custom', 'cat-custom']);
+  assert.deepEqual(result.steps?.map(step => step.presentation.rule?.id), ['cat-custom', 'builtin-python', 'rg-custom', 'cat-custom']);
   assert.deepEqual(result.steps?.map(step => step.presentation.icon), ['file', 'python', 'search', 'file']);
   assert.deepEqual(result.steps?.map(step => step.presentation.hint), ['Open first.txt', 'Python', 'Find needle', 'Open second.txt']);
   assert.equal(result.steps?.[2].command, 'rg needle src | head -n 3');
@@ -226,7 +221,7 @@ test('rg pipelines with a literal line limit retain the search and its output re
 });
 
 test('literal output limits preserve the producer presentation, including custom rules', () => {
-  const rules = validateToolRenderingRules([{ id: 'make', match: 'shell', target: 'make', output: 'text', icon: 'code' }]);
+  const rules = scripts([{ id: 'make', match: 'shell', target: 'make', source: "def render(ctx):\n  return {\"output\":\"text\",\"icon\":\"code\"}" }]);
   for (const [producer, filter, icon, format] of [
     ['git status --short', 'head -10', 'git', 'git-status'],
     ['git diff --stat', 'tail -n 5', 'git', 'git-diff'],
@@ -280,20 +275,25 @@ test('literal output limits preserve the producer presentation, including custom
     assert.equal(display.target === command || 'sourceCommand' in display && display.sourceCommand === command, true);
   }
   assert.equal(toolPresentation('bash', { command: 'rg needle src 2>&1 | head' }, 'complete').rule?.output, 'text');
-  const custom = validateToolRenderingRules([{ id: 'make-headline', match: 'shell', target: 'make', headline: '{phase}: {command}' }]);
+  const custom = scripts([{ id: 'make-headline', match: 'shell', target: 'make', source: "def render(ctx):\n  return {\"headline\":ctx[\"phase\"]+\": \"+ctx[\"command\"]}" }]);
   assert.equal(toolPresentation('bash', { command: 'make test | head' }, 'complete', custom).hint, 'Ran: make test');
 });
 
 test('tool headlines safely interpolate nested tool arguments and choose literal conditional variants', () => {
-  const rules = validateToolRenderingRules([{
-    id: 'lookup', match: 'mcp', target: 'repos/lookup',
-    headline: '{phase}: {args.query}',
-    headlines: [
-      { when: { mode: 'preview', 'options.limit': 0, 'files.0.path': { endsWith: '.ts' } }, text: 'Preview {args.files.0.path} (limit {args.options.limit})' },
-      { when: { query: { startsWith: 'find ' }, archived: false }, text: 'Search {args.query} ({args.archived})' },
-      { when: { mode: 'requires-path' }, text: 'Open {args.path}' },
-      { when: { query: { exists: false } }, text: 'Missing query: {args.query}' },
-    ],
+  const rules = scripts([{
+    id:'lookup',match:'mcp',target:'repos/lookup',source:`def render(ctx):
+    a=ctx["args"] or {}
+    q=a.get("query")
+    if a.get("mode")=="preview" and a.get("options",{}).get("limit")==0 and a.get("files") and a["files"][0].get("path","").endswith(".ts"):
+        return {"headline":"Preview "+a["files"][0]["path"]+" (limit 0)"}
+    if type(q)=="string" and q.startswith("find ") and a.get("archived")==False:
+        return {"headline":"Search "+q+" (false)"}
+    if "query" not in a:
+        return None
+    if a.get("mode")=="requires-path" and a.get("path"):
+        return {"headline":"Open "+a["path"]}
+    return {"headline":ctx["phase"]+": "+("null" if q==None else str(q))}
+`,
   }]);
   const view = (args: unknown, state: 'running' | 'complete' = 'complete') => toolPresentation('repos.lookup', args, state, rules, 'repos');
   assert.equal(view({query:'abc',mode:'preview',options:{limit:0},files:[{path:'main.ts'}]}).hint, 'Preview main.ts (limit 0)');
@@ -305,27 +305,19 @@ test('tool headlines safely interpolate nested tool arguments and choose literal
   assert.equal(view({query: '<b>literal</b>'}).hint, 'Called: <b>literal</b>');
   assert.equal(view(Object.create({query:'inherited'})).customHeadline,undefined);
 
-  const shellRules = validateToolRenderingRules([{
-    id:'make',match:'shell',target:'make',headline:'Run {args.command} in {args.cwd}',
-    headlines:[{ when:{command:{contains:'test'}},text:'Tests in {args.cwd}' }],
-  }]);
+  const shellRules = scripts([{id:'make',match:'shell',target:'make',source:`def render(ctx):
+    a=ctx["args"]
+    return {"headline":("Tests in " if "test" in a["command"] else "Run "+a["command"]+" in ")+a["cwd"]}
+`}]);
   const grouped = toolPresentation('bash',{command:'make test; make build',cwd:'/repo'},'complete',shellRules);
   assert.deepEqual(grouped.steps?.map(step => step.presentation.hint),['Tests in /repo','Run make build in /repo']);
   assert.equal(grouped.target,'make test; make build');
 });
 
-test('custom headline validation rejects executable expressions and unsafe paths or predicates', () => {
-  const base = {id:'x',match:'mcp',target:'a/b'};
-  for (const invalid of [
-    {headline:'{args.__proto__.secret}'}, {headline:'{args.constructor.prototype}'},
-    {headline:'{args.query.trim()}'}, {headline:'{args["query"]}'},
-    {headlines:[{when:{'__proto__.secret':'x'},text:'Bad'}]},
-    {headlines:[{when:{query:{regex:'.*'}},text:'Bad'}]},
-    {headlines:[{when:{query:{contains:4}},text:'Bad'}]},
-    {headlines:[{when:{},text:'Bad'}]},
-  ]) assert.throws(() => validateToolRenderingRules([{...base,...invalid}]),JSON.stringify(invalid));
+test('legacy template fields are never accepted by script registration',()=>{
+  for(const field of [{headline:'x'},{headlines:[]},{output:'json'},{icon:'git'}])
+    assert.throws(()=>validateToolScriptRegistrations([{id:'x',match:'mcp',target:'a/b',script:'x.star',...field}]));
 });
-
 test('built-in headlines describe recognized inputs and leave exact commands available', () => {
   for (const [command, hint] of [
     ['cargo test --workspace', 'Rust tests'],
@@ -372,7 +364,7 @@ test('built-in headlines describe recognized inputs and leave exact commands ava
   const view = toolPresentation('bash', { command: compound }, 'complete');
   assert.deepEqual(view.steps?.map(step => step.presentation.hint), ['Rust tests', 'npm script: build', 'Python']);
   assert.equal(view.target, compound);
-  const rules = validateToolRenderingRules([{id:'custom-npm',match:'shell',target:'npm',headline:'Script {args.argv.2}',headlines:[{when:{'argv.2':'test'},text:'Run tests'}]}]);
+  const rules = scripts([{id:'custom-npm',match:'shell',target:'npm',source: "def render(ctx):\n  op=ctx[\"args\"][\"argv\"][2]\n  return {\"headline\":\"Run tests\" if op==\"test\" else \"Script \"+op}"}]);
   assert.equal(toolPresentation('bash',{command:'npm run build | head'},'complete',rules).hint,'Script build');
   assert.equal(toolPresentation('bash',{command:'npm run test'},'complete',rules).hint,'Run tests');
 });

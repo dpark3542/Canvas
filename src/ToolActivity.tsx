@@ -11,21 +11,24 @@ import { EmbeddedImage } from './EmbeddedImage.tsx';
 import { inlinePython } from './python-command.ts';
 import { prettyPython } from './python-format.ts';
 import { prettyToolJson } from './tool-json.ts';
-import { isToolIconPath, TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
+import { TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage } from '../tool-rendering.ts';
+import type { LoadedToolScript, ResolvedToolRendering } from '../tool-scripts.ts';
+import { ToolScriptRuntime } from './tool-script-runtime.ts';
+import { useSyncExternalStore } from 'react';
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
 import { shellDisplayProducer, languageForFile, numberedLines, searchGroups, splitMatchedTokens, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
 import { terminalParts } from './terminal-color.ts';
-import { commandLogKind, commandLogParts, type CommandLogKind } from './command-log.ts';
+import { commandLogParts, type CommandLogKind } from './command-log.ts';
 import './tool-activity.css';
 
-export function ToolOutput({ content, mcp, rule, command, raw, steps }: { content: unknown; mcp?: boolean; rule?: ToolRenderingRule; command?: string; raw?: boolean; steps?: DisplayStep[] }) {
+export function ToolOutput({ content, mcp, rule, command, raw, steps }: { content: unknown; mcp?: boolean; rule?: ResolvedToolRendering; command?: string; raw?: boolean; steps?: DisplayStep[] }) {
   if (!Array.isArray(content)) return null;
   // A grouped result has no per-command output boundaries; highlight only
   // when every invocation has a recognized log grammar and no custom output.
-  const logKind = (cmd: string, renderer?: ToolRenderingRule) => !renderer?.output || renderer.output === 'auto' ? commandLogKind(cmd) : undefined;
+  const logKind = (renderer?: ResolvedToolRendering) => !renderer?.output || renderer.output === 'auto' ? renderer?.log : undefined;
   const candidates = !raw && !mcp ? steps
-    ? steps.map(step => logKind(step.command, step.presentation.rule))
-    : command ? [logKind(command, rule)] : [] : [];
+    ? steps.map(step => logKind(step.presentation.rule))
+    : command ? [logKind(rule)] : [] : [];
   const logKinds = candidates.every(Boolean) ? [...new Set(candidates as CommandLogKind[])] : [];
   return content.map((block, index) => {
     if (block?.type === 'text' && typeof block.text === 'string') {
@@ -88,12 +91,12 @@ function FileToolIcon({ src, fallback }: { src: string; fallback: ReactNode }) {
   const [failed, setFailed] = useState(false);
   return failed ? fallback : <img className="file-tool-icon" src={src} alt="" onError={() => setFailed(true)} />;
 }
-export function ToolIcon({ kind, server, customIcon, rule }: { kind: Parameters<typeof Icon>[0]['name'] | 'sleep'; server?: string; customIcon?: string; rule?: ToolRenderingRule }) {
+export function ToolIcon({ kind, server, customIcon, rule }: { kind: Parameters<typeof Icon>[0]['name'] | 'sleep'; server?: string; customIcon?: string; rule?: ResolvedToolRendering }) {
   const named = (TOOL_RENDERING_ICONS as readonly string[]).includes(customIcon ?? '');
-  const path = isToolIconPath(customIcon);
+  const path = customIcon?.startsWith("asset:") ?? false;
   const resolved = named ? customIcon as ToolRenderingIcon : kind;
   const fallback = server && !named ? <McpServerIcon server={server} /> : resolved === 'sleep' ? <span className="sleep-tool-icon">💤</span> : <Icon name={resolved} size={16} />;
-  const src = path && rule && rule.iconVersion !== 'missing' ? '/api/tool-icon?' + new URLSearchParams({ id: rule.id, v: rule.iconVersion ?? '' }) : undefined;
+  const src = path && rule && rule.iconVersion !== 'missing' ? '/api/tool-icon?' + new URLSearchParams({ id: rule.id, asset: customIcon!.slice(6), v: rule.iconVersion ?? '' }) : undefined;
   return <span className="tool-symbol" data-tool-icon={customIcon && !named ? 'custom' : server && !customIcon ? 'mcp' : resolved} aria-hidden="true">{path
     ? src ? <FileToolIcon key={src} src={src} fallback={fallback} /> : fallback
     : customIcon && !named ? <span className="custom-tool-icon">{customIcon}</span> : fallback}</span>;
@@ -178,7 +181,7 @@ function PythonToolCode({ source, ...props }: { source: string } & ComponentProp
   return <ToolCode {...props} source={formatted?.source === source ? formatted.text : source} language="python" />;
 }
 
-function formattedOutput(text: string, command: string, rule: ToolRenderingRule): ReactNode {
+function formattedOutput(text: string, command: string, rule: ResolvedToolRendering): ReactNode {
   if (rule.output === 'git-status') {
     const groups = gitStatusGroups(text);
     if (groups) return <div className="tool-file-diffs" role="region" aria-label="Git status">{groups.map(({ label, lines }) =>
@@ -263,7 +266,7 @@ function ToolGroupBrace() {
 }
 function ShellStepInput({ step, source }: { step: DisplayStep; source?: string }) {
   const input = step.presentation.rule?.input;
-  const script = (!input || input === 'auto' || input === 'python') ? inlinePython(step.headlineCommand) : undefined;
+  const script = input === 'python' ? inlinePython(step.headlineCommand) : undefined;
   const props = { className: 'tool-arguments', 'data-annotation-source': source };
   if (script) return <PythonToolCode {...props} source={script} />;
   if (input === 'json') return <ToolCode {...props} source={JSON.stringify({ command: step.command }, null, 2)} language="json" />;
@@ -271,7 +274,7 @@ function ShellStepInput({ step, source }: { step: DisplayStep; source?: string }
 }
 
 function ToolDetailCard({ command, args, raw, execution, state, busy, source, edit, mcp, rule, rawMode, steps }: {
-  command?: string; args: unknown; raw?: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string; edit?: boolean; mcp?: boolean; rule?: ToolRenderingRule;
+  command?: string; args: unknown; raw?: string; execution?: ToolExecution; state: ToolState; busy: boolean; source?: string; edit?: boolean; mcp?: boolean; rule?: ResolvedToolRendering;
   rawMode: boolean; steps?: DisplayStep[];
 }) {
   const result = execution?.result;
@@ -287,7 +290,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
   const hasOutput = !!output?.some(block => block?.type === 'image' || (block?.type === 'text' ? !!block.text : mcp));
   const copyable = output?.flatMap(block => block?.type === 'text' && typeof block.text === 'string' ? [block.text] : (rawMode || (mcp && block?.type !== 'image')) ? [JSON.stringify(block, null, 2)] : []).join('\n');
   const missingArguments = execution?.record && execution.record.arguments === undefined && args === undefined;
-  const script = rawMode ? undefined : (!rule?.input || rule.input === 'auto' || rule.input === 'python') && command ? inlinePython(shellDisplayProducer(command))
+  const script = rawMode ? undefined : rule?.input === 'python' && command ? inlinePython(shellDisplayProducer(command))
     : rule?.input === 'python' && typeof args === 'string' ? args : undefined;
   const streamingArgs = raw !== undefined && !execution;
   const originalArgs = command ?? (raw || (typeof args === 'string' ? args : JSON.stringify(args, null, 2)));
@@ -336,11 +339,13 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
 }
 
 /** Tick only a live sleep; derive the displayed countdown from native time. */
-export function useLiveToolPresentation(name: string, args: unknown, state: ToolState, rules: readonly ToolRenderingRule[], server?: string, execution?: ToolExecution) {
+const toolScriptRuntime = new ToolScriptRuntime();
+export function useLiveToolPresentation(name: string, args: unknown, state: ToolState, rules: readonly LoadedToolScript[], server?: string, execution?: ToolExecution) {
+  useSyncExternalStore(toolScriptRuntime.subscribe,toolScriptRuntime.snapshot);
   const [, tick] = useState(0);
   const started = execution?.startedAtMs;
   const now = Date.now();
-  const presentation = toolPresentation(name, args, state, rules, server, { startedAtMs: started, now });
+  const presentation = toolPresentation(name, args, state, rules, server, { startedAtMs: started, now }, (script, context)=>toolScriptRuntime.lookup(script,context));
   const duration = 'sleepDurationMs' in presentation ? presentation.sleepDurationMs : undefined;
   useEffect(() => {
     if (state !== 'running' || duration === undefined || typeof started !== 'number' || !Number.isFinite(started)) return;

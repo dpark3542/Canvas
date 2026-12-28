@@ -1,4 +1,4 @@
-import { BUILT_IN_TOOL_RENDERING_RULES, BUILT_IN_SHELL_HEADLINES, compilerToolIcon, shellExecutableName, type ToolRenderingLanguage, type ToolRenderingRule } from '../tool-rendering.ts';
+import { compilerLanguage, shellExecutableName, type ToolRenderingLanguage } from '../tool-rendering.ts';
 import { shellCommandIdentityLabel, shellCommandLabel } from './shell-command.ts';
 import { inlinePython, isPythonCommand } from './python-command.ts';
 import { sedPrintOperands } from './sed-command.ts';
@@ -597,11 +597,6 @@ export function shellInspection(command: string, cwd?: string) {
   }
 }
 
-const gitRules = {
-  status: { id: 'builtin-git-status', match: 'shell', target: 'git', output: 'git-status' },
-  diff: { id: 'builtin-git-diff', match: 'shell', target: 'git', output: 'git-diff' },
-} as const satisfies Record<string, ToolRenderingRule>;
-
 // Java launcher and compiler have different operand grammars. Read only
 // literal options with known arity; an unknown option falls back to raw.
 function javaTarget(argv: readonly string[] | undefined) {
@@ -667,38 +662,20 @@ export function shellHeadlineArguments(command: string, args: unknown) {
     python, pythonModule, pythonScript, sqlite, sqliteDatabase: sqlite ? sqliteDatabase(literal) : undefined, inlinePython: inlinePython(producer) !== undefined, javaTarget: javaTarget(literal) };
 }
 
-export function builtinShellHeadline({ argv, python, sqlite, javaTarget: java }: ReturnType<typeof shellHeadlineArguments>) {
-  const app = executable(argv?.[0] ?? '');
-  if (python) return BUILT_IN_SHELL_HEADLINES.python;
-  if (sqlite) return BUILT_IN_SHELL_HEADLINES.sqlite;
-  // Help/version requests describe introspection, not the named operation.
-  if (argv?.slice(1).some(arg => /^(?:--help|--version|-h|-V)$/.test(arg))) return;
-  const first = argv?.[1];
-  const literalOperand = !!first && !first.startsWith('-');
-  if (app === 'java' && java) return BUILT_IN_SHELL_HEADLINES.java;
-  if (app === 'javac' && java) return BUILT_IN_SHELL_HEADLINES.javac;
-  if (app === 'jshell' && literalOperand) return BUILT_IN_SHELL_HEADLINES.jshell;
-  if (app === 'cargo') return BUILT_IN_SHELL_HEADLINES.cargo;
-  if (app === 'npm') return argv?.[2]?.startsWith('-') && argv[1] === 'run' ? undefined : BUILT_IN_SHELL_HEADLINES.npm;
-  if ((app === 'node' || app === 'nodejs') && (literalOperand || first === '-e' || first === '--eval')) return BUILT_IN_SHELL_HEADLINES.node;
-  // Preprocess-only and syntax-check-only modes do not compile a file.
-  if (argv?.some(arg => /^(?:-E|-M|-MM|-fsyntax-only|\/E|\/EP|\/P|\/Zs)$/.test(arg))) return;
-  if (app === 'rustc' && literalOperand) return BUILT_IN_SHELL_HEADLINES.rustc;
-  if (literalOperand && compilerToolIcon(argv) === 'cpp') return BUILT_IN_SHELL_HEADLINES.cpp;
-}
-
-export function selectToolRenderingRule(rules: readonly ToolRenderingRule[], name: string, command: string, server?: string, shell = false): ToolRenderingRule | undefined {
-  const args = shell && !server ? inspectionArgs(command) : undefined;
-  const read = shell && !server && !args ? shellFileRead(command) : undefined;
-  const app = args ? executable(args[0]) : read ? read.executable : shell && !server ? shellFileEdit(command)?.executable ?? partialShellExecutable(command) : undefined;
-  const matches = (rule: ToolRenderingRule) => {
-    if (rule.match === 'mcp') return !!server && rule.target === `${server}/${name.startsWith(server + '.') ? name.slice(server.length + 1) : name}`;
-    if (rule.match === 'shell') return !!app && executable(rule.target) === app;
-    return !server && rule.target === name;
-  };
-  const git = gitInspection(args);
-  const rule = rules.find(matches) ?? (git ? gitRules[git] : read?.compound ? undefined : BUILT_IN_TOOL_RENDERING_RULES.find(matches));
-  return rule && shell && !server && limitedCommand(command)?.transformed ? { ...rule, output: 'text' } : rule;
+export function shellScriptFacts(command: string) {
+  const producer = shellDisplayProducer(command);
+  const argv = inspectionArgs(command);
+  const read = !argv ? shellFileRead(command) : undefined;
+  const partial = partialShellExecutable(producer);
+  const first = argv ? executable(argv[0]) : read?.executable ?? shellFileEdit(command)?.executable ?? partial;
+  // Heredocs retain an exact executable identity without treating their body as argv.
+  const stage = shellSequence(shellCommandLabel(producer), true);
+  const head = stage?.length === 1 && stage[0].heredocHead ? simpleShellArgs(stage[0].heredocHead) : undefined;
+  const literal = simpleShellArgs(producer);
+  const identity = first ?? (head ? executable(head[0]) : undefined);
+  return { executable: identity ?? '', partial: !!partial, transformed: !!limitedCommand(command)?.transformed,
+    compoundRead: !!read?.compound, compiler: compilerLanguage(literal ?? (partial ? [partial] : undefined)),
+    argv: literal, git: gitInspection(argv) };
 }
 
 const suffixes: Record<string, ToolRenderingLanguage> = {

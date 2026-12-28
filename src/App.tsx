@@ -1,6 +1,6 @@
 import { ToolRenderingSettings } from './ToolRenderingSettings.tsx';
 import { ToolRenderingScope } from './ToolRenderingScope.tsx';
-import type { ToolRenderingRule } from '../tool-rendering.ts';
+import type { LoadedToolScript } from '../tool-scripts.ts';
 import { useBoxFocus } from './box-focus.ts';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
@@ -58,7 +58,7 @@ function withoutActiveChat({ cwd, usage, runningSessions, wakePendingSessions }:
 }
 const mobileLayout = '(max-width: 760px)';
 
-const noToolRenderingRules: ToolRenderingRule[] = [];
+const noToolRenderingRules: LoadedToolScript[] = [];
 export function App() {
   const [boot, setBoot] = useState<Bootstrap>();
   const [metadata, setMetadata] = useState<Metadata>();
