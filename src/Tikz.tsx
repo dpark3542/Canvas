@@ -6,8 +6,10 @@ import type { CustomRendererProps } from 'streamdown';
 // reply don't fight over the server's small worker limit.
 let pending = Promise.resolve();
 
+type Result = { code: string; image?: string; error?: string };
+
 export function Tikz({ code, isIncomplete }: CustomRendererProps) {
-  const [result, setResult] = useState<{ code: string; image?: string }>();
+  const [result, setResult] = useState<Result>();
   useEffect(() => {
     if (isIncomplete) return;
     const controller = new AbortController();
@@ -20,21 +22,24 @@ export function Tikz({ code, isIncomplete }: CustomRendererProps) {
           body: JSON.stringify({ source: code }),
           signal: controller.signal,
         });
-        if (!response.ok) throw new Error();
-        const { image } = await response.json();
-        if (typeof image !== 'string') throw new Error();
+        const { image, error } = await response.json();
+        if (!response.ok || typeof image !== 'string' || !image) {
+          throw new Error(typeof error === 'string' && error ? error : 'TikZ renderer returned no image.');
+        }
         if (!controller.signal.aborted) setResult({ code, image });
-      } catch {
-        if (!controller.signal.aborted) setResult({ code });
+      } catch (error) {
+        if (!controller.signal.aborted) setResult({ code, error: error instanceof Error ? error.message : 'TikZ request failed.' });
       }
     });
     return () => controller.abort();
   }, [code, isIncomplete]);
   const ready = !isIncomplete && result?.code === code;
+  const imageFailed = () => setResult(current => current === result ? { code, error: 'The browser could not decode the TikZ SVG.' } : current);
   return <figure className="tikz-diagram">
     <CopyButton text={code} label="Copy TikZ source" className="block-copy" disabled={isIncomplete} />
     {ready && result.image
-      ? <img src={`data:image/svg+xml;base64,${result.image}`} alt="TikZ diagram" />
-      : <pre>{ready && <span role="status">Couldn’t render TikZ.{'\n'}</span>}<code>{code}</code></pre>}
+      ? <img src={`data:image/svg+xml;base64,${result.image}`} alt="TikZ diagram" onError={imageFailed}
+          onLoad={event => { if (!event.currentTarget.naturalWidth || !event.currentTarget.naturalHeight) imageFailed(); }} />
+      : <pre>{ready && <span role="status">Couldn’t render TikZ. {result.error}{'\n'}</span>}<code>{code}</code></pre>}
   </figure>;
 }

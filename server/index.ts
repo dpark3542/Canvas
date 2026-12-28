@@ -413,9 +413,9 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           res.once('close', abort);
           if (res.destroyed) abort();
           try {
-            const image = await renderTikz(source, controller.signal);
+            const result = await renderTikz(source, controller.signal);
             if (res.destroyed) return;
-            return image ? json(res, 200, { image }) : json(res, 422, { error: 'Couldn’t render TikZ.' });
+            return 'image' in result ? json(res, 200, result) : json(res, result.status, { error: result.error });
           } finally { res.off('close', abort); }
         }
         // History pagination is read-only. All other authenticated POSTs own an
