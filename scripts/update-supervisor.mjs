@@ -107,7 +107,7 @@ export async function startUpdateSupervisor(projectRoot, options = {}) {
 }
 
 export async function createUpdateWorker(projectRoot, settings, host, candidate) {
-  const { interval = 180_000, log = console.log, skipUnsupported = false, dev = true } = settings;
+  const { interval = 180_000, log = console.log, skipUnsupported = false, dev = false, autoUpdate = !dev } = settings;
   const { publicPort, childPort, auth, secret, signal, tabs } = host;
   const tracking = 'refs/canvas-updater/' + randomUUID();
   const options = { cwd: projectRoot, windowsHide: true, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 };
@@ -116,7 +116,7 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
   })).stdout.trim();
   const git = (...args) => runGit(45_000, ...args);
   let origin = candidate?.origin, startHead = candidate?.head;
-  if (dev && !candidate) try {
+  if (autoUpdate && !candidate) try {
     origin = await git('remote', 'get-url', 'origin');
     startHead = await git('rev-parse', 'HEAD');
     if (!hash.test(startHead) || await git('symbolic-ref', '--short', 'HEAD') !== 'main') throw new Error('Unsupported checkout.');
@@ -290,8 +290,8 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
   }
   async function stage(head) {
     if (!process.env.npm_execpath) throw new Error('Start auto-update with npm so candidate dependencies can be installed.');
-    // A live Vite server watches the checkout. Keep candidate tsconfig and
-    // dependency changes outside that tree until we're ready to hand off.
+    // Keep candidate source, dependencies and production assets isolated
+    // until the running app can safely hand off to the new version.
     const root = await mkdtemp(join(tmpdir(), 'canvas-update-worktree-'));
     await rm(root, { recursive: true });
     const candidate = { root, head };
@@ -299,8 +299,9 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
     roots.add(candidate);
     try {
       const runtime = { ...options, cwd: root, signal, timeout: 180_000 };
-      await prepareCandidate(['ci', '--prefer-offline', '--no-audit', '--no-fund'], runtime, 'could not install dependencies');
+      await prepareCandidate(['ci', '--include=dev', '--prefer-offline', '--no-audit', '--no-fund'], runtime, 'could not install dependencies');
       await prepareCandidate(['run', 'build'], runtime, 'could not build the new version');
+      if (!dev && !existsSync(join(root, 'dist', 'index.html'))) throw new Error('Candidate build did not produce dist/index.html; will retry on the next check.');
       return candidate;
     } catch (error) { await removeStage(candidate); throw error; }
   }
@@ -375,7 +376,7 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
   }
   let lastFetch = candidate ? Date.now() : 0;
   async function tick(startup = false) {
-    if (signal.aborted) return;
+    if (signal.aborted || !origin) return;
     const status = await drain('status');
     if (!status.ok) return;
     const { enabled } = await status.json();

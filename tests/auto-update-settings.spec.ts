@@ -6,7 +6,7 @@ import { createFixture } from './fixture.ts';
 test('supervised Canvas enables auto-update by default and changes it live from Settings', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({
-    port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex,
+    port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: false, codex: fixture.codex,
     supervisor: { token: 'a'.repeat(64), launchToken: 'b'.repeat(64), shutdown: () => {} },
   });
   try {
@@ -33,4 +33,20 @@ test('supervised Canvas enables auto-update by default and changes it live from 
     await app.close();
     await fixture.close();
   }
+});
+
+test('development mode does not offer auto-update or overwrite the saved preference', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({
+    port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex,
+    supervisor: { token: 'a'.repeat(64), launchToken: 'b'.repeat(64), shutdown: () => {}, updates: false },
+  });
+  try {
+    await app.metadata.update(metadata => ({ ...metadata, autoUpdateEnabled: false }));
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.getByRole('button', { name: 'Settings', exact: true }).click();
+    await expect(page.getByRole('tabpanel', { name: 'General' })).toBeVisible();
+    await expect(page.getByRole('switch', { name: 'Auto update', exact: true })).toHaveCount(0);
+    expect(app.metadata.get().autoUpdateEnabled).toBe(false);
+  } finally { await app.close(); await fixture.close(); }
 });

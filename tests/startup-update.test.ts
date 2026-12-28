@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 // @ts-expect-error Runtime JavaScript launcher, not bundled into Canvas.
 import { startUpdateSupervisor } from '../scripts/update-supervisor.mjs';
+// @ts-expect-error Runtime JavaScript launcher, not bundled into Canvas.
+import { prepareProduction } from '../scripts/production.mjs';
 
 const source = `
   import { createServer } from 'node:http';
@@ -15,9 +17,11 @@ const source = `
   import { isMainModule } from './entrypoint.ts';
   if (!isMainModule(import.meta.url)) process.exit(0);
   const port = Number(process.argv.at(-1));
+  const dev = process.argv.includes('--dev');
+  const updates = process.env.CANVAS_SUPERVISOR_UPDATES === '1';
   const enabled = (() => {
-    try { return JSON.parse(readFileSync('.cache/fixture-ui.json', 'utf8')).autoUpdateEnabled !== false; }
-    catch { return true; }
+    try { return updates && JSON.parse(readFileSync('.cache/fixture-ui.json', 'utf8')).autoUpdateEnabled !== false; }
+    catch { return updates; }
   })();
   const server = createServer(async (req, res) => {
     if (req.url === '/api/connect') {
@@ -25,7 +29,9 @@ const source = `
       res.end('{}');
     } else if (req.url === '/api/bootstrap') {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({ metadata: {}, build: BUILD, runDir: fileURLToPath(new URL('..', import.meta.url)) }));
+      res.end(JSON.stringify({ metadata: {}, build: BUILD, dev, updates, runDir: fileURLToPath(new URL('..', import.meta.url)) }));
+    } else if (req.url === '/') {
+      res.end(dev ? 'vite' : readFileSync(new URL('../dist/index.html', import.meta.url), 'utf8'));
     } else if (req.url === '/api/events') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream' });
       res.write('event: fixture\\ndata: null\\n\\n');
@@ -43,7 +49,7 @@ const source = `
   server.listen(port, '127.0.0.1');
 `;
 
-async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), options: { defer?: boolean; invalidLauncher?: boolean; failFirstBuild?: boolean } = {}) {
+async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), options: { defer?: boolean; invalidLauncher?: boolean; failFirstBuild?: boolean; missingAssets?: boolean; changedDependencies?: boolean } = {}) {
   await mkdir(resolve('.cache'), { recursive: true });
   const root = await mkdtemp(resolve('.cache/startup-git-'));
   const remote = join(root, 'remote'), checkout = join(root, 'checkout');
@@ -61,9 +67,12 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
   const workerFile = 'scripts/update-supervisor.mjs';
   const worker = await readFile(workerFile, 'utf8');
   await writeFile(join(checkout, workerFile), worker);
-  await writeFile(join(checkout, '.gitignore'), '.cache/\nnode_modules/\n');
-  await writeFile(join(checkout, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', type: 'module', scripts: { build: 'node --check server/index.ts' } }));
+  await writeFile(join(checkout, '.gitignore'), '.cache/\nnode_modules/\ndist/\n');
+  await writeFile(join(checkout, 'package.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', type: 'module', scripts: { build: 'node build.mjs' } }));
   await writeFile(join(checkout, 'package-lock.json'), JSON.stringify({ name: 'fixture', version: '1.0.0', lockfileVersion: 3, packages: { '': { name: 'fixture', version: '1.0.0' } } }));
+  await writeFile(join(checkout, 'build.mjs'), `import { mkdirSync, writeFileSync, readFileSync } from 'node:fs';
+    mkdirSync('dist', { recursive: true });
+    writeFileSync('dist/index.html', readFileSync('server/index.ts', 'utf8').match(/build: (\\d+)/)?.[1] ?? 'unknown');`);
   const file = join(checkout, 'server/index.ts');
   await writeFile(file, source.replace('BUILD', '1'));
   git(checkout, 'add', '.');
@@ -72,11 +81,22 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
   git(checkout, 'push', 'origin', 'main');
   await writeFile(file, candidate);
   const buildGate = join(root, 'allow-build');
+  if (options.missingAssets) {
+    await writeFile(join(checkout, 'build.mjs'), 'console.log("no assets");');
+  }
+  if (options.changedDependencies) {
+    const manifest = JSON.parse(await readFile(join(checkout, 'package.json'), 'utf8'));
+    manifest.version = '2.0.0';
+    await writeFile(join(checkout, 'package.json'), JSON.stringify(manifest));
+    const lock = JSON.parse(await readFile(join(checkout, 'package-lock.json'), 'utf8'));
+    lock.version = lock.packages[''].version = '2.0.0';
+    await writeFile(join(checkout, 'package-lock.json'), JSON.stringify(lock));
+  }
   if (options.failFirstBuild) {
     const manifest = JSON.parse(await readFile(join(checkout, 'package.json'), 'utf8'));
     manifest.scripts.build = 'node check-build.mjs';
     await writeFile(join(checkout, 'package.json'), JSON.stringify(manifest));
-    await writeFile(join(checkout, 'check-build.mjs'), `import { accessSync } from 'node:fs'; accessSync(${JSON.stringify(buildGate)});`);
+    await writeFile(join(checkout, 'check-build.mjs'), `import { accessSync } from 'node:fs'; accessSync(${JSON.stringify(buildGate)}); await import('./build.mjs');`);
     git(checkout, 'add', 'check-build.mjs');
   }
   const updatedWorker = worker.replace('({ phase, revision,', '({ launcherBuild: 2, phase, revision,');
@@ -95,7 +115,7 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
   }
   git(checkout, 'reset', '--hard', local);
   const logs: string[] = [], runDirs: string[] = [];
-  const start = () => startUpdateSupervisor(checkout, { port: 0, interval: 0, log: (line: string) => logs.push(line) });
+  const start = (dev = false) => startUpdateSupervisor(checkout, { port: 0, interval: 0, dev, autoUpdate: !dev, log: (line: string) => logs.push(line) });
   return {
     checkout, local, latest, following, logs, runDirs, publish, start, allowBuild: () => writeFile(buildGate, ''), git: (...args: string[]) => git(checkout, ...args),
     async launch() {
@@ -104,6 +124,8 @@ async function setup(t: TestContext, candidate = source.replace('BUILD', '2'), o
         const response = await fetch(instance.url + '/api/bootstrap');
         assert.equal(response.status, 200);
         const result = await response.json();
+        assert.equal(result.dev, false);
+        assert.equal(result.updates, true);
         runDirs.push(result.runDir);
         return result.build;
       } finally { await instance.close(); }
@@ -116,7 +138,7 @@ test('startup checks origin and serves the updated build from the first request'
   assert.equal(await fixture.launch(), 2, fixture.logs.join('\n'));
   assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.latest);
   const stage = relative(fixture.checkout, fixture.runDirs[0]);
-  assert(stage.startsWith('..') || isAbsolute(stage), 'Vite must not watch the staging checkout');
+  assert(stage.startsWith('..') || isAbsolute(stage), 'Production assets must be served from the isolated staging checkout');
   assert(fixture.logs.some(line => line.startsWith('Checking for Canvas updates')));
 });
 
@@ -225,7 +247,11 @@ test('live updates repeatedly replace the launcher and app without changing the 
       assert.equal(after.launcherBuild, build);
       assert.notEqual(after.revision, before.revision);
       const response = await fetch(origin + '/api/bootstrap', { headers: { Cookie: cookie } });
-      assert.equal((await response.json()).build, build);
+      const info = await response.json();
+      assert.equal(info.build, build);
+      assert.equal(info.dev, false);
+      assert.equal(info.updates, true);
+      assert.equal(await (await fetch(origin + '/', { headers: { Cookie: cookie } })).text(), String(build));
       assert.equal(fixture.git('rev-parse', 'HEAD'), head);
       before = after;
     }
@@ -289,4 +315,69 @@ test('an updating tab must still be reporting to block a pending update',
       await instance.check();
       assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.latest);
     } finally { await instance.close(); }
+  });
+
+test('development mode starts Vite without checking origin or exposing automatic updates', { timeout: 15_000 }, async t => {
+  const fixture = await setup(t);
+  const instance = await fixture.start(true);
+  try {
+    const info = await (await fetch(instance.url + '/api/bootstrap')).json();
+    assert.equal(info.build, 1);
+    assert.equal(info.dev, true);
+    assert.equal(info.updates, false);
+    assert.equal(await (await fetch(instance.url + '/')).text(), 'vite');
+    await instance.check();
+    assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
+    assert.deepEqual(fixture.logs, []);
+  } finally { await instance.close(); }
+});
+
+test('production startup rebuilds the advanced checkout after an automatic update and reuses a matching install and build',
+  { skip: !process.env.npm_execpath, timeout: 60_000 }, async t => {
+    const fixture = await setup(t, undefined, { changedDependencies: true });
+    const asset = join(fixture.checkout, 'dist', 'index.html');
+    const installStamp = join(fixture.checkout, 'node_modules', '.canvas-install');
+    const buildStamp = join(fixture.checkout, 'dist', '.canvas-build');
+    await prepareProduction(fixture.checkout);
+    assert.equal(await readFile(asset, 'utf8'), '1');
+    const oldInstall = await readFile(installStamp, 'utf8');
+    const oldBuild = await readFile(buildStamp, 'utf8');
+    const instance = await fixture.start();
+    try {
+      assert.equal(await (await fetch(instance.url + '/')).text(), '2');
+      assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.latest);
+      // The original checkout still has the old local assets.
+      assert.equal(await readFile(asset, 'utf8'), '1');
+    } finally { await instance.close(); }
+    await prepareProduction(fixture.checkout);
+    assert.equal(await readFile(asset, 'utf8'), '2');
+    assert.notEqual(await readFile(installStamp, 'utf8'), oldInstall);
+    assert.notEqual(await readFile(buildStamp, 'utf8'), oldBuild);
+    const { stat } = await import('node:fs/promises');
+    const before = await Promise.all([installStamp, buildStamp, asset].map(async path => (await stat(path)).mtimeMs));
+    await prepareProduction(fixture.checkout);
+    assert.deepEqual(await Promise.all([installStamp, buildStamp, asset].map(async path => (await stat(path)).mtimeMs)), before);
+    await rm(asset);
+    await prepareProduction(fixture.checkout);
+    assert.equal(await readFile(asset, 'utf8'), '2');
+    const restarted = await fixture.start();
+    try {
+      assert.equal(await (await fetch(restarted.url + '/')).text(), '2');
+      assert.equal((await (await fetch(restarted.url + '/api/bootstrap')).json()).dev, false);
+    } finally { await restarted.close(); }
+    // A source-only commit requires a new build, but not a new npm install.
+    const originalInstall = (await stat(installStamp)).mtimeMs;
+    await writeFile(join(fixture.checkout, 'server/index.ts'), source.replace('BUILD', '3'));
+    fixture.git('commit', '-am', 'Source-only change');
+    await prepareProduction(fixture.checkout);
+    assert.equal(await readFile(asset, 'utf8'), '3');
+    assert.equal((await stat(installStamp)).mtimeMs, originalInstall);
+  });
+
+test('a successful candidate build without production assets does not replace the running version',
+  { skip: !process.env.npm_execpath, timeout: 30_000 }, async t => {
+    const fixture = await setup(t, undefined, { missingAssets: true });
+    assert.equal(await fixture.launch(), 1);
+    assert.equal(fixture.git('rev-parse', 'HEAD'), fixture.local);
+    assert(fixture.logs.some(line => line.includes('did not produce dist/index.html')));
   });

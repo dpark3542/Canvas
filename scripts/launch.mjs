@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 
 const projectRoot = resolve(fileURLToPath(new URL("..", import.meta.url)));
 
-export async function launchCanvas({ dev }) {
+export async function launchCanvas({ dev, autoUpdate }) {
   let portText = process.env.PORT ?? "5173";
   for (let i = 2; i < process.argv.length; i++) {
     const arg = process.argv[i];
@@ -11,9 +11,13 @@ export async function launchCanvas({ dev }) {
     else if (arg.startsWith("--port=")) portText = arg.slice(7);
   }
   if (!/^\d+$/.test(portText ?? "") || Number(portText) > 65535) throw new Error("Canvas port must be between 0 and 65535.");
+  if (!dev) {
+    const { prepareProduction } = await import("./production.mjs");
+    await prepareProduction(projectRoot);
+  }
   const { startUpdateSupervisor } = await import("./update-supervisor.mjs");
   const supervisor = await startUpdateSupervisor(projectRoot, {
-    port: Number(portText), skipUnsupported: true, dev,
+    port: Number(portText), skipUnsupported: true, dev, autoUpdate,
   });
 
   let stopping = false;

@@ -1,3 +1,3 @@
 import { launchCanvas } from "./launch.mjs";
 
-await launchCanvas({ dev: true });
+await launchCanvas({ dev: true, autoUpdate: false });
