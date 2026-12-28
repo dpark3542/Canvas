@@ -1,5 +1,5 @@
 export const TOOL_RENDERING_MATCHES = ['shell', 'native', 'mcp'] as const;
-export const TOOL_RENDERING_INPUTS = ['auto', 'text', 'json', 'python'] as const;
+export const TOOL_RENDERING_INPUTS = ['auto', 'text', 'json', 'python', 'javascript'] as const;
 export const TOOL_RENDERING_OUTPUTS = ['auto', 'text', 'json', 'code', 'numbered-lines', 'search-results', 'git-status', 'git-diff'] as const;
 export const TOOL_RENDERING_ICONS = ['terminal', 'git', 'python', 'node', 'npm', 'rust', 'cpp', 'java', 'sqlite', 'sleep', 'file', 'search', 'folder', 'edit', 'tool', 'code', 'table', 'diagram', 'mcp', 'clock'] as const;
 export const TOOL_RENDERING_LANGUAGES = ['bash', 'c', 'cpp', 'css', 'go', 'html', 'java', 'javascript', 'json', 'markdown', 'powershell', 'python', 'ruby', 'rust', 'sql', 'text', 'toml', 'tsx', 'typescript', 'xml', 'yaml'] as const;

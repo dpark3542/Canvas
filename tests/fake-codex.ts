@@ -533,6 +533,14 @@ export class FakeCodex implements CodexRpc {
       this.answer(thread, turn, 'The Python commands finished.\n\n```python\nprint(5)\n```');
       return;
     }
+    if (prompt === 'node-source-overlay') {
+      for (const command of [
+        "node -e 'const x={a:1};console.log(x)'",
+        "node <<'JS'\nconst y={b:2};console.log(y)\nJS\nnode --test tests/example.mjs",
+      ]) this.fixtureTool(thread, turn, { type: 'commandExecution', command, commandActions: [], aggregatedOutput: 'Node output', exitCode: 0 });
+      this.answer(thread, turn, 'Fixture Node source complete.');
+      return;
+    }
     if (prompt === 'python-heredoc-tool-overlay') {
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: pythonHeredocCommand, commandActions: [], aggregatedOutput: 'Fixture Python response', exitCode: 0 });
       this.fixtureTool(thread, turn, { type: 'commandExecution', command: partialPythonHeredocCommand, commandActions: [], aggregatedOutput: 'Fixture recorded output', exitCode: 0 });

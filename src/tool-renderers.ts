@@ -1,5 +1,5 @@
 import { compilerLanguage, shellExecutableName, type ToolRenderingLanguage } from '../tool-rendering.ts';
-import { shellCommandIdentityLabel, shellCommandLabel } from './shell-command.ts';
+import { literalSingleQuotedWord, shellCommandIdentityLabel, shellCommandLabel } from './shell-command.ts';
 import { inlinePython, isPythonCommand } from './python-command.ts';
 import { sedPrintOperands } from './sed-command.ts';
 
@@ -146,8 +146,32 @@ function limitedCommand(command: string) {
     transformed: pipeline.merged || filterArgs.some(tokens => ['sort', 'uniq'].includes(executable(tokens?.[0] ?? '') ?? '')),
   };
 }
+// A timing prefix is display-transparent, just like a literal preview pipe.
+// A simple sudo prefix also preserves the underlying executable identity.
+// Only recognize a single known invocation; never flatten a compound timed
+// expression or guess the meaning of options that can redirect its output.
+function wrappedCommand(command: string): string | undefined {
+  const label = shellCommandLabel(command);
+  const body = label === command.trim() ? command.trimStart() : label;
+  const inner = /^(?:time[ \t]+(?:-p[ \t]+)?|(?:\/usr\/bin\/time|\/bin\/time)[ \t]+(?:(?:-p|--portability|-v|--verbose)[ \t]+)?|(?:sudo|\/usr\/bin\/sudo)[ \t]+(?:-n[ \t]+)?(?:--[ \t]+)?)([\s\S]+)$/.exec(body)?.[1];
+  if (!inner) return;
+  const args = simpleShellArgs(inner) ?? limitedCommand(inner)?.args;
+  if (args && !args[0].startsWith('-') && validProducer(args[0]) || inlinePython(inner) !== undefined || inlineNode(inner) !== undefined) return inner;
+}
 // Only presentation uses the producer; native input and output remain intact.
-export const shellDisplayProducer = (command: string) => limitedCommand(command)?.headline ?? command;
+export const shellDisplayInvocation = (command: string) => {
+  let producer = command;
+  for (let i = 0; i < 4; i++) {
+    const inner = wrappedCommand(producer);
+    if (!inner) break;
+    producer = inner;
+  }
+  return producer;
+};
+export const shellDisplayProducer = (command: string) => {
+  const producer = shellDisplayInvocation(command);
+  return limitedCommand(producer)?.headline ?? producer;
+};
 const inspectionArgs = (command: string) => simpleShellArgs(command) ?? limitedCommand(command)?.args;
 const literalPath = (path: string) => !!path && path !== '-' && !path.endsWith('\\') && !/^[-~]/.test(path) && !/[$`*?\[\]{}#|&;<>()\r\n]/.test(path);
 const outputPath = (path: string) => literalPath(path) && !/^(?:\/dev\/|\/proc\/|\/sys\/|\.\/?$|\.\.\/?$|(?:nul|con|prn|aux)(?:\.|$))/i.test(path);
@@ -168,8 +192,8 @@ export function shellFileRead(command: string): { executable?: string; paths: st
   };
 }
 
-type HereDocument = { delimiter: string; stripTabs: boolean; quoted: boolean; start: number; end: number };
-type SequenceStage = { command: string; heredocHead?: string };
+type HereDocument = { delimiter: string; stripTabs: boolean; quoted: boolean; fd?: string; start: number; end: number };
+type SequenceStage = { command: string; heredocHead?: string; heredocSource?: string };
 
 // Read a literal delimiter word (including adjacent quoted fragments). The
 // delimiter undergoes quote removal, not expansion. Unsupported escapes or
@@ -190,7 +214,7 @@ function hereDocumentAt(body: string, start: number, stageStart: number): HereDo
   if (!delimiter || !/[ \t\r\n;&|<>]/.test(body[end] ?? '\n')) return;
   // An adjacent numeric fd is part of the redirection, not argv.
   const preceding = /(?:^|[ \t])(\d+)$/.exec(body.slice(stageStart, start));
-  return { delimiter, stripTabs: operator[1] === '-', quoted, start: preceding ? start - preceding[1].length : start, end };
+  return { delimiter, stripTabs: operator[1] === '-', quoted, fd: preceding?.[1], start: preceding ? start - preceding[1].length : start, end };
 }
 
 function hereDocumentEnd(body: string, start: number, doc: HereDocument): number | undefined {
@@ -250,14 +274,22 @@ function shellSequence(body: string, strict = false) {
       }
       head = (head + body.slice(cursor, i)).trim();
       let end = ch === '\r' ? i + 1 : i;
+      let heredocSource: string | undefined;
       for (const doc of pending) {
+        const begin = end + 1;
         const closing = hereDocumentEnd(body, end + 1, doc);
         if (closing === undefined) return;
+        if (pending.length === 1 && !otherRedirect && (doc.fd === undefined || doc.fd === '0')) {
+          const markerStart = body.lastIndexOf('\n', closing - 1) + 1;
+          let source = body.slice(begin, markerStart).replace(/\r?\n$/, '').replace(/\r\n/g, '\n');
+          if (doc.stripTabs) source = source.replace(/^\t+/gm, '');
+          if (doc.quoted || !/[$`\\]/.test(source)) heredocSource = source;
+        }
         end = closing;
       }
       const command = body.slice(start, end).replace(/\r$/, '');
       if (otherRedirect && !shellFileEdit(command)) return;
-      stages.push({ command, heredocHead: head });
+      stages.push({ command, heredocHead: head, heredocSource });
       pending.length = 0;
       i = end;
     } else {
@@ -280,6 +312,29 @@ function shellSequence(body: string, strict = false) {
 const validProducer = (name: string) => /^[\w.+:-]+$/.test(name.split(/[\\/]/).at(-1) ?? '') &&
   !/[$`|;&<>\r\n]/.test(name) && !/^(?:if|then|else|elif|fi|for|while|until|do|done|case|esac|select|function|time|coproc|end|foreach|switch|begin|try|catch|finally)$/i.test(name);
 export type ShellDisplayStep = { command: string; headlineCommand: string };
+
+// Extract literal Node source, never executing JavaScript or expanding shell
+// expressions. A complete stdin heredoc uses the same generic boundaries as
+// the command grouper; file invocations and ambiguous arguments remain raw.
+export function inlineNode(command: string): string | undefined {
+  const body = shellCommandLabel(command);
+  const binary = /^(?:&[ \t]+)?(?:"([^"]+)"|'([^']+)'|([^\s"'|;&<>]+))(?=$|[ \t<])/.exec(body);
+  if (!binary || !/^(?:node|nodejs)$/.test(executable(binary[1] ?? binary[2] ?? binary[3]))) return;
+  const stages = shellSequence(body === command.trim() ? command.trimStart() : body, true);
+  if (stages?.length === 1 && stages[0].heredocSource !== undefined) {
+    const args = simpleShellArgs(stages[0].heredocHead ?? '', true);
+    if (args && /^(?:node|nodejs)$/.test(executable(args[0])) &&
+        /^(?:--input-type=(?:module|commonjs)[ \t]*)?(?:-)?$/.test(args.slice(1).join(' '))) return stages[0].heredocSource || undefined;
+  }
+  const launcher = /^(?:&[ \t]+)?(?:"([^"]+)"|'([^']+)'|([^\s"'|;&<>]+))[ \t]+(?:--input-type=(?:module|commonjs)[ \t]+)?(?:-e|-p|--eval|--print)(?:[ \t]+|=)([\s\S]+)$/.exec(body);
+  if (!launcher || !/^(?:node|nodejs)$/.test(executable(launcher[1] ?? launcher[2] ?? launcher[3]))) return;
+  const argument = launcher[4];
+  const literal = literalSingleQuotedWord(argument);
+  if (literal !== undefined) return literal || undefined;
+  const doubleQuoted = /^"((?:[^"\\$`]|\\[^\r])*)"$/.exec(argument);
+  if (doubleQuoted) return doubleQuoted[1].replace(/\\(["\\$`\n])/g, (_, char) => char === '\n' ? '' : char) || undefined;
+}
+
 export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefined {
   const label = shellCommandLabel(command);
   // Do not trim spaces off a raw closing delimiter: they are significant.
@@ -294,9 +349,9 @@ export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefin
       }
       const args = simpleShellArgs(heredocHead);
       const limited = !args ? limitedCommand(heredocHead) : undefined;
-      if (!validProducer((args ?? limited?.args)?.[0] ?? '')) return;
+      if (!validProducer((args ?? limited?.args)?.[0] ?? '') && !wrappedCommand(stage)) return;
       // Source extraction remains independent of generic shell grouping.
-      steps.push({ command: stage, headlineCommand: inlinePython(stage) !== undefined ? stage : limited?.headline ?? heredocHead });
+      steps.push({ command: stage, headlineCommand: inlinePython(stage) !== undefined || inlineNode(stage) !== undefined || wrappedCommand(stage) ? stage : limited?.headline ?? heredocHead });
       continue;
     }
     if (singleShellFileRead(stage)) {
@@ -310,7 +365,7 @@ export function shellDisplaySteps(command: string): ShellDisplayStep[] | undefin
     }
     // A fully known inline Python argument can span lines. Its internal
     // newlines belong to the Python source, not separate shell invocations.
-    if (inlinePython(stage) !== undefined) {
+    if (inlinePython(stage) !== undefined || inlineNode(stage) !== undefined || wrappedCommand(stage)) {
       steps.push({ command: stage, headlineCommand: stage });
       continue;
     }
@@ -659,21 +714,21 @@ export function shellHeadlineArguments(command: string, args: unknown) {
     else if (literal[i] && !literal[i].startsWith('-') && /\.py$/i.test(literal[i])) pythonScript = literal[i];
   }
   return { ...(args && typeof args === 'object' ? args : {}), argv: literal,
-    python, pythonModule, pythonScript, sqlite, sqliteDatabase: sqlite ? sqliteDatabase(literal) : undefined, inlinePython: inlinePython(producer) !== undefined, javaTarget: javaTarget(literal) };
+    python, pythonModule, pythonScript, sqlite, sqliteDatabase: sqlite ? sqliteDatabase(literal) : undefined, inlinePython: inlinePython(producer) !== undefined, inlineNode: inlineNode(producer) !== undefined, javaTarget: javaTarget(literal) };
 }
 
 export function shellScriptFacts(command: string) {
   const producer = shellDisplayProducer(command);
-  const argv = inspectionArgs(command);
-  const read = !argv ? shellFileRead(command) : undefined;
+  const argv = inspectionArgs(producer);
+  const read = !argv ? shellFileRead(producer) : undefined;
   const partial = partialShellExecutable(producer);
-  const first = argv ? executable(argv[0]) : read?.executable ?? shellFileEdit(command)?.executable ?? partial;
+  const first = argv ? executable(argv[0]) : read?.executable ?? shellFileEdit(producer)?.executable ?? partial;
   // Heredocs retain an exact executable identity without treating their body as argv.
   const stage = shellSequence(shellCommandLabel(producer), true);
   const head = stage?.length === 1 && stage[0].heredocHead ? simpleShellArgs(stage[0].heredocHead) : undefined;
   const literal = simpleShellArgs(producer);
   const identity = first ?? (head ? executable(head[0]) : undefined);
-  return { executable: identity ?? '', partial: !!partial, transformed: !!limitedCommand(command)?.transformed,
+  return { executable: identity ?? '', partial: !!partial, transformed: !!wrappedCommand(command) || !!limitedCommand(command)?.transformed,
     compoundRead: !!read?.compound, compiler: compilerLanguage(literal ?? (partial ? [partial] : undefined)),
     argv: literal, git: gitInspection(argv) };
 }

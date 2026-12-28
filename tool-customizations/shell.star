@@ -41,6 +41,8 @@ def render(ctx):
                 r["log"] = "pip"
     if a.get("inlinePython"):
         r["input"] = "python"
+    elif a.get("inlineNode"):
+        r["input"] = "javascript"
     if f.get("sleep"):
         label = "Sleep failed" if state == "error" else "Sleep not completed" if state == "incomplete" else ("Sleeping for" if f["requestedSleep"] else "Sleeping") if working else "Sleep"
         r.update({"icon":"sleep","label":label,"hint":f["requestedSleep"]})
@@ -103,7 +105,7 @@ def render(ctx):
         elif app == "npm":
             hint = "npm script: " + second if first == "run" and second and not second.startswith("-") else {"ci":"npm clean install","install":"npm dependency install"}.get(first,"")
         elif app in ["node","nodejs"]:
-            hint = "JavaScript" if first in ["-e","--eval"] and second else "Node.js script " + first if not first.startswith("-") and any([first.endswith(x) for x in [".js",".mjs",".cjs"]]) else ""
+            hint = "JavaScript" if a.get("inlineNode") or first in ["-e","--eval","-p","--print"] and second else "Node.js script " + first if not first.startswith("-") and any([first.endswith(x) for x in [".js",".mjs",".cjs"]]) else ""
         elif first and not first.startswith("-") and not any([x in ["-E","-M","-MM","-fsyntax-only","/E","/EP","/P","/Zs"] for x in argv]):
             if app == "rustc" and first.endswith(".rs") or f.get("compiler") == "cpp" and any([first.endswith(x) for x in [".cpp",".cc",".cxx"]]):
                 hint = first

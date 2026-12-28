@@ -316,9 +316,10 @@ test('arbitrary Git subcommands inherit the Git icon in live and historical acti
     await expect(page.locator('.work-log[data-work-state="working"]')).toBeVisible();
     const preview = page.locator('.live-work-preview');
     const commands = ['git show HEAD', 'git show --format="%h %s" HEAD | head -n 5', 'git log --oneline', 'git future-subcommand --flag'];
-    for (const command of commands) {
+    const completed = ['Viewed Git object HEAD','Viewed Git object --format=%h %s HEAD','Viewed Git history --oneline','Ran git future-subcommand --flag'];
+    for (const [index, command] of commands.entries()) {
       fixture.codex.addProgressCommand(command);
-      await expect(preview).toContainText(command);
+      await expect(preview).toContainText(completed[index]);
       await expect(preview.locator('[data-tool-icon="git"]')).toHaveCount(1);
     }
     const compound = 'git show HEAD; git ls-files; npm test';
@@ -327,8 +328,8 @@ test('arbitrary Git subcommands inherit the Git icon in live and historical acti
     fixture.releaseTools();
     await page.getByTitle('Show activity').click();
     const rows = page.locator('.work-log-details .tool-block > summary');
-    for (const command of commands) {
-      const row = rows.filter({has: page.locator('.tool-headline', {hasText: 'Ran ' + command})});
+    for (const headline of completed) {
+      const row = rows.filter({has: page.locator('.tool-headline', {hasText: headline})});
       // The shorter "git show HEAD" is also in the compound group.
       const single = row.filter({hasNot:page.locator('.tool-group-stack')});
       await expect(single.locator('[data-tool-icon="git"]')).toHaveCount(1);

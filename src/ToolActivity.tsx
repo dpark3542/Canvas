@@ -10,13 +10,14 @@ import { CopyButton } from './CopyButton.tsx';
 import { EmbeddedImage } from './EmbeddedImage.tsx';
 import { inlinePython } from './python-command.ts';
 import { prettyPython } from './python-format.ts';
+import { prettyJavaScript } from './javascript-format.ts';
 import { prettyToolJson } from './tool-json.ts';
 import { TOOL_RENDERING_ICONS, type ToolRenderingIcon, type ToolRenderingLanguage } from '../tool-rendering.ts';
 import type { LoadedToolScript, ResolvedToolRendering } from '../tool-scripts.ts';
 import { ToolScriptRuntime } from './tool-script-runtime.ts';
 import { useSyncExternalStore } from 'react';
 import { useToolRenderingRules } from './ToolRenderingScope.tsx';
-import { shellDisplayProducer, languageForFile, numberedLines, searchGroups, splitMatchedTokens, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
+import { inlineNode, shellDisplayProducer, languageForFile, numberedLines, searchGroups, splitMatchedTokens, type SearchGroup, type StyledSourcePart } from './tool-renderers.ts';
 import { terminalParts } from './terminal-color.ts';
 import { commandLogParts, type CommandLogKind } from './command-log.ts';
 import './tool-activity.css';
@@ -169,16 +170,21 @@ function ToolCode({ source, language, numbers, ...props }: { source: string; lan
 
 // Only the formatted input presentation changes. Raw and Copy continue to
 // receive the exact native command, and incomplete scripts never reach here.
-function PythonToolCode({ source, ...props }: { source: string } & ComponentPropsWithoutRef<'pre'>) {
-  const [formatted, setFormatted] = useState<{ source: string; text: string }>();
+function ScriptToolCode({ source, language, ...props }: { source: string; language: 'python' | 'javascript' } & ComponentPropsWithoutRef<'pre'>) {
+  const [formatted, setFormatted] = useState<{ source: string; language: string; text: string }>();
   useEffect(() => {
     let active = true;
-    void prettyPython(source).then(text => {
-      if (active) setFormatted({ source, text });
+    void (language === 'python' ? prettyPython(source) : prettyJavaScript(source)).then(text => {
+      if (active) setFormatted({ source, language, text });
     });
     return () => { active = false; };
-  }, [source]);
-  return <ToolCode {...props} source={formatted?.source === source ? formatted.text : source} language="python" />;
+  }, [source, language]);
+  return <ToolCode {...props} source={formatted?.source === source && formatted.language === language ? formatted.text : source} language={language} />;
+}
+
+function extractedScript(input: ResolvedToolRendering['input'], command: string) {
+  const producer = shellDisplayProducer(command);
+  return input === 'python' ? inlinePython(producer) : input === 'javascript' ? inlineNode(producer) : undefined;
 }
 
 function formattedOutput(text: string, command: string, rule: ResolvedToolRendering): ReactNode {
@@ -266,9 +272,9 @@ function ToolGroupBrace() {
 }
 function ShellStepInput({ step, source }: { step: DisplayStep; source?: string }) {
   const input = step.presentation.rule?.input;
-  const script = input === 'python' ? inlinePython(step.headlineCommand) : undefined;
+  const script = extractedScript(input, step.command);
   const props = { className: 'tool-arguments', 'data-annotation-source': source };
-  if (script) return <PythonToolCode {...props} source={script} />;
+  if (script && (input === 'python' || input === 'javascript')) return <ScriptToolCode {...props} source={script} language={input} />;
   if (input === 'json') return <ToolCode {...props} source={JSON.stringify({ command: step.command }, null, 2)} language="json" />;
   return <pre {...props}>{step.command}</pre>;
 }
@@ -290,8 +296,8 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
   const hasOutput = !!output?.some(block => block?.type === 'image' || (block?.type === 'text' ? !!block.text : mcp));
   const copyable = output?.flatMap(block => block?.type === 'text' && typeof block.text === 'string' ? [block.text] : (rawMode || (mcp && block?.type !== 'image')) ? [JSON.stringify(block, null, 2)] : []).join('\n');
   const missingArguments = execution?.record && execution.record.arguments === undefined && args === undefined;
-  const script = rawMode ? undefined : rule?.input === 'python' && command ? inlinePython(shellDisplayProducer(command))
-    : rule?.input === 'python' && typeof args === 'string' ? args : undefined;
+  const language = rule?.input === 'python' || rule?.input === 'javascript' ? rule.input : undefined;
+  const script = rawMode || !language ? undefined : command ? extractedScript(language, command) : typeof args === 'string' ? args : undefined;
   const streamingArgs = raw !== undefined && !execution;
   const originalArgs = command ?? (raw || (typeof args === 'string' ? args : JSON.stringify(args, null, 2)));
   const argsText = command !== undefined ? rawMode ? command : shellCommandLabel(command)
@@ -313,10 +319,10 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
         </div>
       </section>)}</div>
     </div> : <div className="tool-card-section">
-      <div className="tool-section-label">{script ? 'Python' : command ? 'Command' : 'Arguments'}</div>
+      <div className="tool-section-label">{script ? language === 'python' ? 'Python' : 'JavaScript' : command ? 'Command' : 'Arguments'}</div>
       {missingArguments ? <p className="tool-history-note">Arguments not retained by Codex{execution.record?.argumentsBytes ? ` (${execution.record.argumentsBytes} bytes)` : ''}.</p>
         : <div className="tool-card-content">
-          {script ? <PythonToolCode className="tool-arguments" data-annotation-source={argSource} title={command} source={script} />
+          {script && language ? <ScriptToolCode className="tool-arguments" data-annotation-source={argSource} title={command} source={script} language={language} />
             : jsonArgs !== undefined ? <ToolCode className="tool-arguments" data-annotation-source={argSource} source={jsonArgs} language="json" />
             : <pre className="tool-arguments" data-annotation-source={argSource} title={command}>{argsText}</pre>}
           {originalArgs && <ToolCopy text={originalArgs} label={command ? 'Copy command' : 'Copy arguments'} />}

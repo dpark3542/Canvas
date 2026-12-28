@@ -1,6 +1,6 @@
 import { TOOL_RENDERING_ICONS, type ToolRenderingIcon } from '../tool-rendering.ts';
 import { selectToolScript, type LoadedToolScript, type ResolvedToolRendering, type ToolScriptResolver } from '../tool-scripts.ts';
-import { shellScriptFacts, shellHeadlineArguments, shellFileRead, shellFileEdit, shellInspection, shellDisplayProducer, shellDisplaySteps, type ShellDisplayStep } from './tool-renderers.ts';
+import { shellScriptFacts, shellHeadlineArguments, shellFileRead, shellFileEdit, shellInspection, shellDisplayInvocation, shellDisplayProducer, shellDisplaySteps, type ShellDisplayStep } from './tool-renderers.ts';
 import { shellCommandLabel } from './shell-command.ts';
 import { formatDuration, wholeSeconds } from './duration.ts';
 export { shellCommandLabel } from './shell-command.ts';
@@ -120,7 +120,7 @@ function baseToolPresentation(name: string, args: unknown, state: ToolState, ser
   const phase = state === 'error' ? verbs[kind][2]+' failed' : state === 'incomplete' ? verbs[kind][2]+' not completed' : verbs[kind][working?0:1];
   const target = file ? file.paths.join(', ') : inspection ? inspection.target : kind === 'command' ? command : kind === 'search' ? pattern || path : kind === 'sleep' ? requested : kind === 'other' ? name : path;
   const basename = (file?.paths[0] ?? path).replace(/[\\/]+$/, '').split(/[\\/]/).at(-1) || path;
-  const hint = file ? file.paths.length > 1 ? `${file.paths.length} files` : basename : inspection ? target : kind === 'edit' && changes.length > 1 ? `${changes.length} files` : ['read','edit','write'].includes(kind) ? basename : kind === 'command' ? shellCommandLabel(command) : target;
+  const hint = file ? file.paths.length > 1 ? `${file.paths.length} files` : basename : inspection ? target : kind === 'edit' && changes.length > 1 ? `${changes.length} files` : ['read','edit','write'].includes(kind) ? basename : kind === 'command' ? shellCommandLabel(shell ? shellDisplayInvocation(command) : command) : target;
   const facts = { ...parsedFacts, executable: parsedFacts?.executable ?? '', kind, sleep, sleepDurationMs, requestedSleep:requested, inspection:inspection?.kind };
   const icon = ({command:'terminal',read:'file',edit:'edit',write:'edit',search:'search',list:'folder',sleep:'sleep',other:'tool'} as const)[kind];
   const presentation = { kind, label:phase, hint, target, icon, working, ...(shell && kind !== 'command' && {sourceCommand:command}), ...(sleep && {sleepDurationMs}) };

@@ -313,7 +313,10 @@ test('Git identity comes from the literal executable, not the subcommand', () =>
       assert.equal(row.icon, 'git', command);
       assert.equal(row.kind, 'command', command);
       assert.equal(row.target, command);
-      assert.equal(row.hint, shellCommandLabel(command));
+      // Known Git subcommands now receive semantic headings. An unknown
+      // future subcommand still keeps its complete literal headline.
+      if (command.includes('future-subcommand')) assert.equal(row.hint, shellCommandLabel(command));
+      else assert.notEqual(row.label, state === 'running' ? 'Running' : state === 'complete' ? 'Ran' : 'Command failed', command);
     }
   }
   const split = toolPresentation('bash', { command: 'git show HEAD; git ls-files; npm test' }, 'complete');

@@ -3,7 +3,7 @@
   {"id":"builtin-file-edit","match":"shell","targets":["perl","echo","printf","tee","set-content","add-content","out-file","tee-object"],"script":"shell.star"},
   {"id":"builtin-search","match":"shell","targets":["rg","grep","which","whereis","locate","plocate","mlocate","fd","fdfind","get-command","find","xcrun","where"],"script":"shell.star"},
   {"id":"builtin-list","match":"shell","targets":["ls","dir","get-childitem","gci"],"script":"shell.star"},
-  {"id":"builtin-git","match":"shell","target":"git","script":"shell.star"},
+  {"id":"builtin-git","match":"shell","target":"git","script":"git.star"},
   {"id":"builtin-python","match":"shell","targets":["python","python3","py","pip","pip3"],"script":"shell.star"},
   {"id":"builtin-node","match":"shell","targets":["node","nodejs"],"script":"shell.star"},
   {"id":"builtin-npm","match":"shell","targets":["npm","npx","corepack"],"script":"shell.star"},
@@ -13,6 +13,9 @@
   {"id":"builtin-sqlite","match":"shell","targets":["sqlite","sqlite3"],"script":"shell.star"},
   {"id":"builtin-sleep","match":"shell","targets":["sleep","start-sleep"],"script":"shell.star"},
   {"id":"builtin-jq","match":"shell","target":"jq","script":"shell.star"},
+  {"id":"builtin-wc","match":"shell","target":"wc","script":"system.star"},
+  {"id":"builtin-path-lookup","match":"shell","targets":["readlink","realpath"],"script":"system.star"},
+  {"id":"builtin-package","match":"shell","targets":["rpm","apt","apt-get","apt-cache","dnf","yum","brew"],"script":"system.star"},
   {"id":"builtin-shell","match":"native","targets":["bash","powershell","commandExecution"],"script":"shell.star"},
   {"id":"builtin-native","match":"native","targets":["read","search","grep","find","list","ls","edit","write","sleep","clock.sleep"],"script":"native.star"}
 ]

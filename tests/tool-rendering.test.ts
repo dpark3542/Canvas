@@ -2,11 +2,119 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { validateToolScriptRegistrations } from '../tool-scripts.ts';
 import { toolPresentation, scripts } from './tool-script-fixture.ts';
-import { numberedLines, searchGroups, shellDisplaySteps, simpleShellArgs, splitMatchedTokens } from '../src/tool-renderers.ts';
+import { inlineNode, numberedLines, searchGroups, shellDisplayProducer, shellDisplaySteps, simpleShellArgs, splitMatchedTokens } from '../src/tool-renderers.ts';
 
 test('rejects legacy declarative rules and duplicate identities', () => {
   assert.throws(()=>validateToolScriptRegistrations([{id:'old',match:'shell',target:'rg',headline:'old'}]));
   assert.throws(()=>validateToolScriptRegistrations([{id:'x',match:'shell',target:'rg',script:'rg.star'}, {id:'y',match:'shell',target:'RG.exe',script:'rg.star'}]));
+});
+
+test('count and package utilities use Starlark semantic labels and keep original payloads', () => {
+  for (const [command, icon, label, hint] of [
+    ['wc -l src/app.ts', 'file', 'Counted lines in', 'src/app.ts'],
+    ['wc -lw a b', 'file', 'Counted lines, words in', 'a, b'],
+    ['wc --bytes', 'file', 'Counted', 'bytes'],
+    ['rpm -qa', 'search', 'Listed', 'installed packages'],
+    ['rpm -ivh example.rpm', 'tool', 'Installed', 'example.rpm'],
+    ['rpm -q openssl', 'search', 'Queried', 'openssl'],
+    ['apt search curl', 'search', 'Searched for', 'curl'],
+    ['apt-get -y install curl', 'tool', 'Installed', 'curl'],
+    ['sudo apt-get install -y curl', 'tool', 'Installed', 'curl'],
+    ['apt-cache policy curl', 'search', 'Checked', 'curl'],
+    ['dnf info gcc', 'search', 'Inspected', 'gcc'],
+    ['yum remove foo', 'tool', 'Removed', 'foo'],
+    ['yum update', 'tool', 'Updated', 'packages'],
+    ['brew install --cask firefox', 'tool', 'Installed', 'firefox'],
+    ['brew update', 'tool', 'Updated', 'package metadata'],
+  ]) {
+    const v = toolPresentation('commandExecution', { command }, 'complete');
+    assert.deepEqual([v.icon,v.label,v.hint,v.target],[icon,label,hint,command],command);
+  }
+  assert.equal(toolPresentation('bash',{command:'apt install curl'},'running').label,'Installing');
+  assert.equal(toolPresentation('bash',{command:'apt install curl'},'error').label,'Install failed:');
+  for (const command of ['apt --help','apt install --simulate curl','dnf --installroot /other install curl','wc --files0-from=paths','rpm -q --unknown']) {
+    const v = toolPresentation('bash',{command},'complete');
+    assert.equal(v.hint,command);
+  }
+  const override = scripts([{id:'custom-wc',match:'shell',target:'wc',source:'def render(ctx):\n  return {"headline":"Custom count"}'}]);
+  assert.equal(toolPresentation('bash',{command:'wc -l a'},'complete',override).hint,'Custom count');
+});
+
+test('Git subcommands and path resolution have distinct semantic headlines with raw payloads', () => {
+  for (const [command, icon,label,hint] of [
+    ['git show HEAD','git','Viewed Git object','HEAD'],
+    ['git -C repo log --oneline','git','Viewed Git history','--oneline'],
+    ['git --no-pager blame file.ts','git','Viewed Git blame','file.ts'],
+    ['git rev-parse --show-toplevel','git','Resolved Git reference','--show-toplevel'],
+    ['git ls-files src','git','Listed Git files','src'],
+    ['git branch -a','git','Listed Git branches','-a'],
+    ['git add file.ts','git','Staged','file.ts'],
+    ['git commit -m "my change"','git','Committed','-m my change'],
+    ['git fetch origin','git','Fetched Git changes','origin'],
+    ['git push origin main','git','Pushed Git changes','origin main'],
+    ['git reset --hard HEAD','git','Reset Git state','--hard HEAD'],
+    ['git worktree add ../other','git','Ran Git worktree','add ../other'],
+    ['readlink -f /tmp/link','search','Resolved','/tmp/link'],
+    ['realpath --canonicalize-existing a b','search','Resolved','a, b'],
+  ]) {
+    const v=toolPresentation('bash',{command},'complete');
+    assert.deepEqual([v.icon,v.label,v.hint,v.target],[icon,label,hint,command],command);
+  }
+  assert.equal(toolPresentation('bash',{command:'git push origin main'},'error').label,'Git push failed:');
+  assert.equal(toolPresentation('bash',{command:'git push --dry-run origin main'},'complete').label,'Ran Git push');
+  assert.equal(toolPresentation('bash',{command:'git future-subcommand --flag'},'complete').hint,'git future-subcommand --flag');
+  assert.equal(toolPresentation('bash',{command:'readlink --help'},'complete').hint,'readlink --help');
+  assert.equal(toolPresentation('bash',{command:'time readlink -f link'},'complete').hint,'link');
+});
+
+test('time prefixes defer to the measured invocation without fabricating separate results', () => {
+  for (const [command, producer] of [
+    ['time node --test tests/app.mjs','node --test tests/app.mjs'],
+    ['time -p cargo test','cargo test'],
+    ['/usr/bin/time -v wc -l a','wc -l a'],
+    ['time rg needle src | head -n 2','rg needle src'],
+    ['time sudo apt-get install curl','apt-get install curl'],
+  ]) {
+    const wrapped = toolPresentation('bash',{command},'complete');
+    const plain = toolPresentation('bash',{command:producer},'complete');
+    assert.deepEqual([wrapped.icon,wrapped.label,wrapped.hint],[plain.icon,plain.label,plain.hint],command);
+    assert.equal('sourceCommand' in wrapped ? wrapped.sourceCommand : wrapped.target,command);
+    if (plain.rule?.output) assert.equal(wrapped.rule?.output,'text');
+    assert.equal(shellDisplayProducer(command),producer);
+    const group = toolPresentation('bash',{command:command+'; echo done'},'complete');
+    assert.equal(group.steps?.[0].command,command);
+    assert.equal(group.steps?.[0].presentation.icon,plain.icon);
+  }
+  for (const command of ['time','time -o timing.txt node app.js','time (node app.js; ls)','time node app.js | unknown','time node <<JS\nx\nJS ']) {
+    assert.equal(shellDisplayProducer(command),command);
+  }
+});
+
+test('Node stdin and inline eval select JavaScript input without losing shell boundaries', () => {
+  const source = 'const x={a:1};console.log(x)';
+  for (const command of [
+    `node -e '${source}'`, `node --eval="${source}"`, `node - <<'JS'\n${source}\nJS`,
+    `node --input-type=module <<'END OF JS'\n${source}\nEND OF JS`,
+    `node <<-JS\n\t${source}\n\tJS`, `node 0<<'JS'\n${source}\nJS`,
+  ]) {
+    const wrapped = `/bin/zsh -lc '${command.replace(/'/g,"'\\''")}'`;
+    for (const input of [command,wrapped]) {
+      assert.equal(inlineNode(input),source,input);
+      const v = toolPresentation('commandExecution',{command:input},'complete');
+      assert.equal(v.icon,'node');
+      assert.equal(v.hint,'JavaScript');
+      assert.equal(v.rule?.input,'javascript');
+      assert.equal(v.target,input);
+    }
+    const group = toolPresentation('commandExecution',{command:command+'\nls'},'complete');
+    assert.equal(group.steps?.[0].command,command);
+    assert.equal(group.steps?.[0].presentation.rule?.input,'javascript');
+  }
+  for (const command of ['node file.js','node <<JS\nconsole.log($HOME)\nJS','node <<JS\nconsole.log(1)','node 3<<JS\nconsole.log(1)\nJS','node <<A <<B\nx\nA\ny\nB','node -e "$SCRIPT"','node -e \'x=1\'; ls','node <<JS\nx\nJS ']) {
+    assert.equal(inlineNode(command),undefined,command);
+  }
+  const timed = toolPresentation('bash',{command:`time node <<'JS'\n${source}\nJS`},'complete');
+  assert.equal(timed.rule?.input,'javascript');
 });
 test('applies custom rule to tool presentation and leaves unmatched tools unchanged', () => {
   const rules = scripts([

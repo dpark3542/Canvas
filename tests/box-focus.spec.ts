@@ -325,6 +325,46 @@ test('expanded Python matches regular code blocks and copies the original shell 
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });
 
+test('inline and heredoc JavaScript are pretty-printed while Raw and clipboard preserve commands', async ({ page, context }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: app.url });
+    await page.goto(`${app.url}/#${app.token}`);
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('node-source-overlay');
+    await prompt.press('Enter');
+    await expect(page.getByText('Fixture Node source complete.')).toBeVisible();
+    await page.getByTitle('Show activity').click();
+    const rows = page.locator('.tool-block > summary');
+    const overlay = page.getByRole('dialog', { name: 'Expanded tool call' });
+    const inline = "node -e 'const x={a:1};console.log(x)'";
+    const heredoc = "node <<'JS'\nconst y={b:2};console.log(y)\nJS";
+    await rows.filter({ hasNot: page.locator('.tool-group-title') }).filter({ has: page.locator('.tool-headline', { hasText: /^Ran JavaScript$/ }) }).click();
+    await expect(overlay.locator('pre[data-language="javascript"]')).toHaveJSProperty('textContent','const x = { a: 1 };\nconsole.log(x);');
+    await overlay.getByRole('button',{name:'Raw',exact:true}).click();
+    await expect(overlay.locator('pre.tool-arguments')).toHaveJSProperty('textContent',inline);
+    await overlay.getByRole('button',{name:'Copy command',exact:true}).click();
+    await expect(overlay.getByRole('button',{name:'Copied',exact:true})).toBeVisible();
+    await page.keyboard.press('Escape');
+    await prompt.focus();
+    await page.keyboard.press('Control+V');
+    await expect(prompt).toHaveValue(inline);
+    await prompt.fill('');
+    await rows.filter({has:page.locator('.tool-group-title')}).click();
+    await expect(overlay.locator('pre[data-language="javascript"]')).toHaveJSProperty('textContent','const y = { b: 2 };\nconsole.log(y);');
+    await expect(overlay.getByText('Combined output',{exact:true})).toBeVisible();
+    await overlay.getByRole('button',{name:'Copy command 1',exact:true}).click();
+    await expect(overlay.getByRole('button',{name:'Copied',exact:true})).toBeVisible();
+    await overlay.getByRole('button',{name:'Raw',exact:true}).click();
+    await expect(overlay.locator('pre.tool-arguments')).toHaveJSProperty('textContent',heredoc+'\nnode --test tests/example.mjs');
+    await page.keyboard.press('Escape');
+    await prompt.focus();
+    await page.keyboard.press('Control+V');
+    await expect(prompt).toHaveValue(heredoc);
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});
+
 test('immediate plain-text paste after three backticks keeps the full code body', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
