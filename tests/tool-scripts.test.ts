@@ -16,3 +16,11 @@ test('presentation return values are strictly validated',()=>{
   assert.equal(validateToolScriptPresentation({headline:'Ran Git',icon:'git',output:'git-status'})?.icon,'git');
   for(const invalid of [{command:'rm file'},{headline:'x\n'}, {icon:'../../secret.png'}, {output:'unknown'},{args:{}}]) assert.throws(()=>validateToolScriptPresentation(invalid));
 });
+test('tool registrations accept more than 16 declared icon assets while validating every asset',()=>{
+  const icons = Object.fromEntries(Array.from({length: 20}, (_, i) => ['icon-' + i, 'icons/icon-' + i + '.svg']));
+  const reg = { id:'many-icons', match:'shell', target:'example', script:'example.star', icons };
+  assert.deepEqual(validateToolScriptRegistrations([reg])[0].icons, icons);
+  for (const invalid of [{...icons, 'invalid key':'icons/extra.svg'}, {...icons, extra:'https://example.com/icon.svg'}]) {
+    assert.throws(()=>validateToolScriptRegistrations([{...reg,icons:invalid}]), /Invalid icon assets/);
+  }
+});

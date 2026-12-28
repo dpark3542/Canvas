@@ -45,7 +45,7 @@ export function validateToolScriptRegistrations(value: unknown): ToolScriptRegis
   return value.map(row => {
     if (!record(row) || Object.keys(row).some(key => !['id','match','target','targets','script','icons'].includes(key))) throw new Error('Invalid tool script registration');
     const {id,match,script,icons} = row;
-    if (icons !== undefined && (!record(icons) || Object.keys(icons).length > 16 || Object.entries(icons).some(([key,path]) => !/^[\w-]{1,40}$/.test(key) || !isToolIconPath(path)))) throw new Error("Invalid icon assets");
+    if (icons !== undefined && (!record(icons) || Object.entries(icons).some(([key,path]) => !/^[\w-]{1,40}$/.test(key) || !isToolIconPath(path)))) throw new Error("Invalid icon assets");
     const targets = own(row,'target') && !own(row,'targets') ? [row.target] : !own(row,'target') ? row.targets : undefined;
     if (typeof id !== 'string' || !/^[\w-]{1,80}$/.test(id) || ids.has(id) ||
         !choice(TOOL_RENDERING_MATCHES,match) || typeof script !== 'string' || !scriptPath(script) ||
