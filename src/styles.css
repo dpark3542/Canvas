@@ -41,6 +41,7 @@ button, summary { transition: background-color var(--motion-fast), color var(--m
 .sidebar-header { position: relative; display: flex; align-items: center; justify-content: space-between; padding: 0 8px 14px; }
 .sidebar-brand { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
 .sidebar-version { color: var(--activity-text); font-size: 11px; white-space: nowrap; }
+.sidebar-update-available { color: var(--activity-text); font-size: 11px; font-weight: 600; line-height: 1.2; }
 .sidebar-header strong { font-size: 19px; letter-spacing: -.6px; font-weight: 600; }
 .sidebar nav { position: relative; overflow-y: auto; flex: 1; min-height: 0; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: var(--border) transparent; padding-bottom: 12px; }
 .sidebar-motion-ghost { position: absolute; pointer-events: none; z-index: 1; overflow: hidden; }

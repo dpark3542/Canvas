@@ -228,6 +228,7 @@ test('live updates repeatedly replace the launcher and app without changing the 
     };
     let before = await status();
     assert.equal(before.phase, 'idle');
+    assert.equal(before.updateAvailable, false);
     assert.equal(before.launcherBuild, undefined);
     for (const [build, head] of [[2, fixture.latest], [3, fixture.following]] as const) {
       assert(head);
@@ -240,10 +241,12 @@ test('live updates repeatedly replace the launcher and app without changing the 
         await new Promise(resolve => setTimeout(resolve, 50));
         current = await status();
       }
+      assert.equal(current.updateAvailable, true);
       await status(current.generation);
       await checking;
       const after = await status(); // Same URL and cookie, but new launcher code.
       assert.equal(after.phase, 'ready');
+      assert.equal(after.updateAvailable, false);
       assert.equal(after.launcherBuild, build);
       assert.notEqual(after.revision, before.revision);
       const response = await fetch(origin + '/api/bootstrap', { headers: { Cookie: cookie } });

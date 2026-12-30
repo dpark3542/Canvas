@@ -115,7 +115,7 @@ export function controlCommand(value: unknown): CanvasCommand {
   }
 }
 
-type Supervisor = { token: string; launchToken: string; shutdown: (reason?: string) => void; updates?: boolean };
+type Supervisor = { token: string; launchToken: string; shutdown: (reason?: string) => void; updates?: boolean; deferRecovery?: boolean };
 
 export async function createCanvasServer(options: { port?: number; cwd?: string; homeDirectory?: string; dataDir?: string; dev?: boolean; codex?: CodexRpc; codexCommand?: string; supervisor?: Supervisor } = {}) {
   const supervisor = options.supervisor;
@@ -141,17 +141,19 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   };
   const agent = new Agent(sessions, codex, publish, { attachmentsDir: resolve(dataDir, 'attachments') });
   await codex.start();
+  agent.setUpdateDrain(supervisor?.deferRecovery === true);
+  await agent.loadUpdateSleeps();
   sessions.watch(items => publish('sessions', items));
   sessions.watchStatus(status => publish('session-discovery', status));
   sessions.discoverInBackground();
   const token = supervisor?.launchToken ?? randomBytes(32).toString('hex');
-  let writes = 0, draining = false, updateStopping = false;
+  let writes = 0, draining = false, updateStopping = false, preparingUpdate = false;
   let toolRenderingClosing = false;
   let toolRenderingRefresh: Promise<void> | undefined;
   const refreshToolRendering = () => toolRenderingRefresh ??= (async () => {
     if (await metadata.reloadToolRenderingFiles() && !toolRenderingClosing) publish('metadata', metadata.get());
   })().finally(() => { toolRenderingRefresh = undefined; });
-  const idleForUpdate = () => writes === 0 && agent.idleForUpdate();
+  const idleForUpdate = (allowSleep = false) => writes === 0 && agent.idleForUpdate(allowSleep);
   let port = 0;
   let vite: import('vite').ViteDevServer | undefined;
   const server = createServer((req, res) => { void handle(req, res); });
@@ -179,29 +181,42 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           }
           const input = await body(req, 24_576);
           if (updateStopping) throw new Conflict('Canvas is stopping for an update.');
+          if (input.action === 'recover') {
+            if (draining) throw new Conflict('Canvas is locked for an update.');
+            agent.setUpdateDrain(false);
+            return json(res, 200, { recovering: true });
+          }
           if (input.action === 'unlock') {
             draining = false;
+            agent.setUpdateDrain(false);
             return json(res, 200, { locked: false });
           }
+          if (preparingUpdate) throw new Conflict('Canvas is preparing to stop for an update.');
           const updateEnabled = () => supervisor.updates !== false && metadata.get().autoUpdateEnabled !== false;
           const enabled = updateEnabled();
           if (input.action === 'status') return json(res, 200, { enabled });
           if (!enabled) throw new Conflict('Canvas auto-update is off.');
           if (input.action === 'check') {
-            if (draining || !idleForUpdate() || await agent.nativeIdleForUpdate() === undefined || draining || !idleForUpdate() || !updateEnabled()) throw new Conflict('Canvas or Codex has active, queued, or unverified work.');
+            if (draining || !idleForUpdate(true) || await agent.nativeIdleForUpdate(true) === undefined || draining || !idleForUpdate(true) || !updateEnabled()) throw new Conflict('Canvas or Codex has active, queued, or unverified work.');
             return json(res, 200, { ready: true });
           }
           if (input.action === 'lock') {
             // Recheck local admission after the native read, before locking.
-            if (draining || !idleForUpdate()) throw new Conflict('Canvas has active or queued work.');
-            const lease = await agent.nativeIdleForUpdate();
-            if (lease === undefined || draining || !idleForUpdate() || !updateEnabled() || !agent.nativeUpdateLeaseValid(lease)) throw new Conflict('Canvas or Codex has active, queued, or unverified work.');
+            if (draining || !idleForUpdate(true)) throw new Conflict('Canvas has active or queued work.');
+            const lease = await agent.nativeIdleForUpdate(true);
+            if (lease === undefined || draining || !idleForUpdate(true) || !updateEnabled() || !agent.nativeUpdateLeaseValid(lease, true)) throw new Conflict('Canvas or Codex has active, queued, or unverified work.');
             draining = true;
+            agent.setUpdateDrain(true);
             return json(res, 200, { locked: true });
           }
           if (input.action === 'shutdown') {
-            if (!draining || !idleForUpdate()) throw new Conflict('Canvas must be locked and idle before restarting.');
-            const lease = await agent.nativeIdleForUpdate();
+            if (!draining || !idleForUpdate(true)) throw new Conflict('Canvas must be locked and idle before restarting.');
+            preparingUpdate = true;
+            let lease: number | undefined;
+            try {
+              if (!await agent.prepareSleepUpdate()) throw new Conflict('Canvas must be idle before restarting.');
+              lease = await agent.nativeIdleForUpdate();
+            } finally { preparingUpdate = false; }
             if (lease === undefined || !draining || !idleForUpdate() || !updateEnabled() || !agent.nativeUpdateLeaseValid(lease)) throw new Conflict('Codex is not confirmed idle.');
             draining = updateStopping = true;
             const shutdown = () => {
@@ -211,6 +226,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
               // an update if native activity crossed the final response.
               if (!agent.nativeUpdateLeaseValid(lease)) {
                 draining = updateStopping = false;
+                agent.setUpdateDrain(false);
                 return;
               }
               supervisor.shutdown('auto-update');
@@ -635,6 +651,8 @@ if (isMainModule(import.meta.url)) {
   const supervisorToken = process.env.CANVAS_SUPERVISOR_TOKEN;
   const launchToken = process.env.CANVAS_LAUNCH_TOKEN;
   const updates = process.env.CANVAS_SUPERVISOR_UPDATES !== '0';
+  const deferRecovery = process.env.CANVAS_SUPERVISOR_DEFER_RECOVERY === '1';
+  delete process.env.CANVAS_SUPERVISOR_DEFER_RECOVERY;
   delete process.env.CANVAS_SHUTDOWN_HOOK;
   delete process.env.CANVAS_SHUTDOWN_HOOK_CONFIG;
   delete process.env.CANVAS_SUPERVISOR_UPDATES;
@@ -643,7 +661,7 @@ if (isMainModule(import.meta.url)) {
   const app = await createCanvasServer({
     dev: process.argv.includes('--dev'), port: launchPort(), dataDir: process.env.CANVAS_DATA_DIR,
     ...(supervisorToken !== undefined || launchToken !== undefined ? {
-      supervisor: { token: supervisorToken ?? '', launchToken: launchToken ?? '', shutdown: reason => stop(reason), updates },
+      supervisor: { token: supervisorToken ?? '', launchToken: launchToken ?? '', shutdown: reason => stop(reason), updates, deferRecovery },
     } : {}),
   });
   if (supervisorToken === undefined) console.log(`\nCanvas · Codex\n${app.url}/#${app.token}\n\nOpen this private launch URL in your browser. Ctrl+C stops Canvas and Codex.\n`);

@@ -26,11 +26,11 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' };
 type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
-export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, toolRendering, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, updateAvailable, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, toolRendering, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
   toolRendering?: ReactNode;
   loadMcpServers: (sessionId: string | undefined, signal?: AbortSignal) => Promise<{ servers: McpServerRow[] }>; saveMcpIcon: (server: string, src: string | null) => Promise<void>;
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
-  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; sessionDiscovery: SessionDiscoveryStatus; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
+  metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; updateAvailable?: boolean; sessionDiscovery: SessionDiscoveryStatus; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
   onNew: (folderId: string) => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
@@ -248,7 +248,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   return <>
     <button className="sidebar-backdrop" aria-label="Close sidebar" tabIndex={-1} onClick={onClose} />
     <aside className="sidebar" ref={sidebar}>
-      <div className="sidebar-header"><div className="sidebar-brand"><strong>Canvas</strong>{__CANVAS_BUILD_VERSION__ && <>{' '}<span className="sidebar-version">{__CANVAS_BUILD_VERSION__}</span></>}</div><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button>
+      <div className="sidebar-header"><div className="sidebar-brand"><strong>Canvas</strong>{__CANVAS_BUILD_VERSION__ && <>{' '}<span className="sidebar-version">{__CANVAS_BUILD_VERSION__}</span></>}{updateAvailable && <span className="sidebar-update-available" role="status">Update available</span>}</div><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button>
         {draggedFolder && <div className="folder-root-drop" data-drop-active={rootTarget || undefined} onDragOver={event => {
           if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
           event.preventDefault(); event.dataTransfer.dropEffect = 'move'; setRootTarget(true); setFolderTarget(undefined);

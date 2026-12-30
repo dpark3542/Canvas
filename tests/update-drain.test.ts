@@ -16,7 +16,9 @@ async function setup(t: TestContext, supervised = true) {
     port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex,
     ...(supervised ? { supervisor: { token: supervisorToken, launchToken, shutdown: () => { ++shutdowns; } } } : {}),
   });
-  t.after(async () => { await app.close(); await fixture.close(); });
+  let closed = false;
+  const close = async (reason?: string) => { if (!closed) { closed = true; await app.close(reason); } };
+  t.after(async () => { await close(); await fixture.close(); });
   const trusted = { Origin: app.url, 'X-Canvas-Request': '1', 'Content-Type': 'application/json' };
   const post = (path: string, data: unknown, headers: Record<string, string> = {}) => fetch(app.url + path, {
     method: 'POST', headers: { ...trusted, ...headers }, body: JSON.stringify(data),
@@ -25,7 +27,7 @@ async function setup(t: TestContext, supervised = true) {
   assert.equal(connected.status, 200);
   const Cookie = connected.headers.get('set-cookie')!.split(';', 1)[0];
   return {
-    fixture, app, Cookie, trusted, post, shutdowns: () => shutdowns,
+    fixture, app, close, Cookie, trusted, post, shutdowns: () => shutdowns,
     control: (action: string) => post('/api/update/drain', { action }, { Authorization: `Bearer ${supervisorToken}` }),
     write: (path: string, data: unknown) => post(path, data, { Cookie }),
   };
@@ -187,4 +189,82 @@ test('a native shutdown lease revoked during the response cancels the automatic 
   app.agent.nativeIdleForUpdate = nativeCheck;
   app.agent.nativeUpdateLeaseValid = leaseCheck;
   assert.equal((await control('check')).status, 200);
+});
+
+test('native sleep-only goal permits draining, journals its deadline, and resumes the same goal after restart', async t => {
+  const { app, fixture, control, shutdowns, close } = await setup(t);
+  const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.command(id, { type: 'goal', action: 'set', objective: 'Continue monitoring' });
+  const original = app.agent.view.goal!;
+  await app.agent.command(id, { type: 'prompt', message: 'native-update-sleep-held' });
+  await waitFor(() => Object.values(app.agent.view.transcript.tools).some(tool => tool.toolName === 'sleep' && tool.running));
+  const sleep = Object.values(app.agent.view.transcript.tools).find(tool => tool.toolName === 'sleep')!;
+  const deadline = sleep.startedAtMs! + 8_000;
+  assert.equal((await control('check')).status, 200);
+  assert.equal((await control('lock')).status, 200);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+  assert.equal((await control('shutdown')).status, 200);
+  assert.equal(shutdowns(), 1);
+  assert.equal(app.agent.view.goal?.status, 'paused');
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 1);
+  // Simulate the supervisor replacing the process; native storage stays owned
+  // by the same fake app-server while the Canvas agent and journal are new.
+  await close('auto-update');
+  const restarted = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+  const goal = () => fixture.codex.request<{ goal: typeof original }>('thread/goal/get', { threadId: original.threadId });
+  assert.equal((await goal()).goal.status, 'paused');
+  await delay(Math.max(0, deadline - Date.now() - 500));
+  assert.equal((await goal()).goal.status, 'paused', 'do not resume before the original native wake deadline');
+  const until = deadline + 4_000;
+  while ((await goal()).goal.status !== 'active' && Date.now() < until) await delay(50);
+  const restored = (await goal()).goal;
+  assert.equal(restored.status, 'active');
+  assert.equal(restored.createdAt, original.createdAt);
+  assert.equal(restored.objective, original.objective);
+  assert.equal(restored.threadId, original.threadId);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/start').length, 1, 'no replay of the original prompt');
+  } finally { await restarted.close(); }
+});
+
+test('sleep alone is insufficient without a goal, and concurrent native work revokes an update', async t => {
+  const { app, fixture, control } = await setup(t);
+  const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.command(id, { type: 'prompt', message: 'native-sleep-held' });
+  await waitFor(() => Object.values(app.agent.view.transcript.tools).some(tool => tool.toolName === 'sleep' && tool.running));
+  assert.equal((await control('check')).status, 409);
+  await app.agent.command(id, { type: 'goal', action: 'set', objective: 'Monitor' });
+  assert.equal((await control('check')).status, 200);
+  assert.equal((await control('lock')).status, 200);
+  fixture.codex.startTerminal(id, 'running-process');
+  assert.equal((await control('shutdown')).status, 409);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+  assert.equal((await control('unlock')).status, 200);
+});
+
+test('a sleep that finishes before shutdown is not interrupted', async t => {
+  const { app, fixture, control } = await setup(t);
+  const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  await app.agent.command(id, { type: 'goal', action: 'set', objective: 'Monitor' });
+  await app.agent.command(id, { type: 'prompt', message: 'native-sleep-held' });
+  await waitFor(() => Object.values(app.agent.view.transcript.tools).some(tool => tool.toolName === 'sleep' && tool.running));
+  assert.equal((await control('lock')).status, 200);
+  fixture.codex.finishNativeSleep();
+  assert.equal((await control('shutdown')).status, 409);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+});
+
+test('another loaded native thread prevents interrupting a sleeping goal', async t => {
+  const { app, fixture, control } = await setup(t);
+  const other = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+  const id = (await app.agent.open({ cwd: fixture.otherCwd })).state!.sessionId;
+  await app.agent.command(id, { type: 'goal', action: 'set', objective: 'Monitor' });
+  await app.agent.command(id, { type: 'prompt', message: 'native-sleep-held' });
+  await waitFor(() => Object.values(app.agent.view.transcript.tools).some(tool => tool.toolName === 'sleep' && tool.running));
+  assert.equal((await control('lock')).status, 200);
+  fixture.codex.startOutsideCanvas(other, 'no-tool-held');
+  assert.equal((await control('shutdown')).status, 409);
+  assert.equal(fixture.requests.filter(r => r.method === 'turn/interrupt').length, 0);
+  assert.equal(app.agent.view.goal?.status, 'active');
+  fixture.releaseThoughts();
 });

@@ -1,4 +1,4 @@
-import { mkdir, readFile, realpath, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, readdir, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { observeProgressCompletions, observeProgressStep, parseProgress, progressPlan, progressDelayMs, type ProgressObservation, type ProgressStepInterval } from '../progress.ts';
 import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -101,6 +101,13 @@ type Run = {
 
 
 
+// Only observed native SleepItems qualify; an MCP tool or shell command named
+// sleep is not proof that its execution is free of side effects.
+type UpdateSleep = { threadId: string; key: string; turnId: string; itemIds: string[]; goal: ThreadGoal; deadline: number };
+function sameUpdateSleep(a: UpdateSleep | undefined, b: UpdateSleep) {
+  return !!a && a.turnId === b.turnId && a.deadline === b.deadline &&
+    a.itemIds.length === b.itemIds.length && a.itemIds.every((id, index) => id === b.itemIds[index]);
+}
 type NativePage = { turns: NativeTurn[]; older?: string };
 type WarmPage = { page: NativePage; preview?: SessionPreview };
 type Preload = { item: SessionItem; expires?: number; preview?: SessionPreview; page?: NativePage; reading?: Promise<WarmPage | undefined> };
@@ -229,6 +236,13 @@ export class Agent {
   private readonly requestedInterrupts = new WeakMap<Run, Set<string>>();
   private readonly lifecycleChecks = new WeakSet<Run>();
   private nativeActivityRevision = 0;
+  private readonly nativeSleeps = new WeakMap<Run, Map<string, number>>();
+  private readonly updateSleeps = new Map<string, UpdateSleep>();
+  private updateDrain = false;
+  private recoveringSleep = false;
+  private sleepRecoveryTimer?: ReturnType<typeof setInterval>;
+  private get sleepJournal() { return resolve(this.attachmentsDir, '..', 'update-sleeps'); }
+  private sleepFile(threadId: string) { return resolve(this.sleepJournal, Buffer.from(threadId).toString('base64url') + '.json'); }
   private transportEpoch = 0;
   private readonly lifecycleTimer: ReturnType<typeof setInterval>;
   private readonly exitChecks = new WeakSet<Run>();
@@ -454,19 +468,40 @@ export class Agent {
     return { ...this.view, usage: this.usage.current(), history, transcript: { ...this.view.transcript, messages, tools }, runningSessions: this.runningSessions(), wakePendingSessions: this.wakePendingSessions() };
   }
   activeNativeThreadId(key?: string) { return key && this.active?.key === key ? this.active.thread.id : undefined; }
-  idleForUpdate() {
-    if (this.changing || this.textWorker.isBusy()) return false;
+  private sleepForUpdate(run: Run): UpdateSleep | undefined {
+    const goal = run.view.goal, turnId = run.activeTurnId, saved = this.updateSleeps.get(run.thread.id);
+    if (!turnId || run.activeTurns.size !== 1 || !run.activeTurns.has(turnId) ||
+        !goal || (goal.status !== 'active' && !(goal.status === 'paused' && saved && saved.turnId === turnId && saved.goal.createdAt === goal.createdAt && saved.goal.objective === goal.objective)) ||
+        run.nativeDetached || run.terminalErrors.size || run.view.transcript.activity.startsWith('Retrying')) return;
+    const deadlines = this.nativeSleeps.get(run);
+    const pending = [...run.itemTurns].filter(([id, turn]) => turn === turnId && !run.completedItems.has(id));
+    if (!pending.length || pending.some(([id]) => !deadlines?.has(id))) return;
+    // A completed command item may still own a live background terminal.
+    // Without proof of its exit, it is not safe to interrupt this turn.
+    if (Object.entries(run.view.transcript.tools).some(([id, tool]) => run.itemTurns.get(id) === turnId && typeof record(tool.result?.details)?.processId === 'string')) return;
+    // Do not race a sleep that is about to wake on its own.
+    const deadline = Math.max(...pending.map(([id]) => deadlines!.get(id)!));
+    if (pending.some(([id]) => deadlines!.get(id)! <= Date.now() + 5_000)) return;
+    const sleep = { threadId: run.thread.id, key: run.key, turnId, itemIds: pending.map(([id]) => id).sort(), goal: { ...goal, threadId: run.thread.id }, deadline };
+    if (goal.status === 'paused' && (!saved || !sameUpdateSleep(sleep, saved))) return;
+    return sleep;
+  }
+  private baseIdleForUpdate(run: Run) {
+    return !run.hydrating && !this.submitting.has(run) && !run.queued.length &&
+      !run.awaitingQueuedTurn && !run.restoring.size && !run.view.goalUnavailable;
+  }
+  idleForUpdate(allowSleep = false) {
+    if (this.changing || this.textWorker.isBusy() || this.recoveringSleep) return false;
     if ([...this.runs.values()].some(run => this.exitNotifications.has(run.thread.id) || this.exitChecks.has(run))) return false;
-    return [...this.runs.values()].every(run => !run.hydrating && !run.view.transcript.busy &&
-      !run.activeTurnId && !run.activeTurns.size && !this.submitting.has(run) &&
-      !run.queued.length && !run.awaitingQueuedTurn && !run.restoring.size &&
-      !run.view.goalUnavailable && run.view.goal?.status !== 'active');
+    return [...this.runs.values()].every(run => this.baseIdleForUpdate(run) &&
+      ((!run.view.transcript.busy && !run.activeTurnId && !run.activeTurns.size && run.view.goal?.status !== 'active') ||
+        (allowSleep && !!this.sleepForUpdate(run))));
   }
   // The browser run map is not a complete inventory of native Codex work.
   // A native queue, goal, or subagent can begin work after its UI run was
   // retired. An automatic update must never shut down on that stale view.
-  async nativeIdleForUpdate(): Promise<number | undefined> {
-    if (!this.idleForUpdate()) return;
+  async nativeIdleForUpdate(allowSleep = false): Promise<number | undefined> {
+    if (!this.idleForUpdate(allowSleep)) return;
     const revision = this.nativeActivityRevision;
     const signal = AbortSignal.timeout(2_500);
     try {
@@ -482,6 +517,7 @@ export class Agent {
         if (cursor && cursors.has(cursor)) return;
         if (cursor) cursors.add(cursor);
       } while (cursor);
+      if (allowSleep && [...this.runs.values()].some(run => this.sleepForUpdate(run) && !ids.has(run.thread.id))) return;
       const list = [...ids];
       for (let offset = 0; offset < list.length; offset += 12) {
         const idle = await Promise.all(list.slice(offset, offset + 12).map(async threadId => {
@@ -499,7 +535,31 @@ export class Agent {
             return !!run && !run.hasStarted && !this.submitting.has(run) && !run.view.transcript.busy &&
               error instanceof Error && /no rollout found/i.test(error.message);
           }
-          if (thread?.id !== threadId || !isInactiveThreadStatus(record(thread.status)?.type)) return false;
+          if (thread?.id !== threadId) return false;
+          const sleep = allowSleep && run && this.sleepForUpdate(run);
+          if (!isInactiveThreadStatus(record(thread.status)?.type)) {
+            if (!sleep || record(thread.status)?.type !== 'active') return false;
+            const [queue, goal, turns] = await Promise.all([
+              boundedCodexRequest<{ data?: unknown[] }>(this.codex, 'thread/queue/list', { threadId, cursor: null }, 2_500, signal),
+              boundedCodexRequest<{ goal?: ThreadGoal | null }>(this.codex, 'thread/goal/get', { threadId }, 2_500, signal),
+              boundedCodexRequest<{ data?: unknown[] }>(this.codex, 'thread/turns/list',
+                { threadId, limit: 1, sortDirection: 'desc', itemsView: 'full' }, 2_500, signal),
+            ]);
+            const turn = nativeTurn(record(turns.data?.[0])?.turn ?? turns.data?.[0]);
+            const items = Array.isArray(turn?.items) ? turn.items : undefined;
+            return Array.isArray(queue.data) && !queue.data.length && goal.goal?.threadId === threadId &&
+              goal.goal.status === sleep.goal.status && goal.goal.createdAt === sleep.goal.createdAt &&
+              goal.goal.objective === sleep.goal.objective && turn?.id === sleep.turnId && isActiveStatus(turn.status) &&
+              !!items && sleep.itemIds.every(id => items.some(raw => {
+                const item = nativeItem(raw);
+                return item?.id === id && item.type === 'sleep' && number(item.completedAtMs) === undefined;
+              })) && items.every(raw => {
+                const item = nativeItem(raw);
+                return !!item && run!.itemTurns.get(item.id) === sleep.turnId &&
+                  (run!.completedItems.has(item.id) || item.type === 'sleep' && this.nativeSleeps.get(run!)?.has(item.id) && number(item.completedAtMs) === undefined);
+              });
+          }
+          if (sleep) return false; // A local sleeping turn must also be natively active.
           // A direct-input thread can have a queued turn or an active goal
           // during an idle handoff, even if Canvas missed its update.
           if ((!run || run.hasStarted) && thread.canAcceptDirectInput !== false && record(thread.status)?.type === 'idle') {
@@ -512,16 +572,144 @@ export class Agent {
           }
           return true;
         }));
-        if (idle.some(value => !value) || signal.aborted || !this.nativeUpdateLeaseValid(revision)) return;
+        if (idle.some(value => !value) || signal.aborted || !this.nativeUpdateLeaseValid(revision, allowSleep)) return;
       }
-      return this.nativeUpdateLeaseValid(revision) ? revision : undefined;
+      return this.nativeUpdateLeaseValid(revision, allowSleep) ? revision : undefined;
     } catch {
       return; // A failed native status lookup must never authorize shutdown.
     }
   }
 
-  nativeUpdateLeaseValid(revision: number) {
-    return this.nativeActivityRevision === revision && this.idleForUpdate();
+  nativeUpdateLeaseValid(revision: number, allowSleep = false) {
+    return this.nativeActivityRevision === revision && this.idleForUpdate(allowSleep);
+  }
+
+  setUpdateDrain(locked: boolean) { this.updateDrain = locked; }
+
+  private async saveUpdateSleep(sleep: UpdateSleep) {
+    await mkdir(this.sleepJournal, { recursive: true, mode: 0o700 });
+    const path = this.sleepFile(sleep.threadId), temp = path + '.tmp';
+    await writeFile(temp, JSON.stringify(sleep), { mode: 0o600 });
+    await rename(temp, path);
+    this.updateSleeps.set(sleep.threadId, sleep);
+  }
+
+  private async forgetUpdateSleep(threadId: string) {
+    await rm(this.sleepFile(threadId), { force: true });
+    this.updateSleeps.delete(threadId);
+  }
+
+  // Called only under the authenticated admission lock. Pause goal continuation
+  // before interrupting its exact native sleeping turn, and journal the original
+  // wake deadline before changing any native state. Never replay a prompt.
+  async prepareSleepUpdate() {
+    if (this.idleForUpdate()) return true;
+    if (!this.updateDrain || !this.idleForUpdate(true)) return false;
+    const candidates = [...this.runs.values()].flatMap(run => {
+      const sleep = this.sleepForUpdate(run);
+      return sleep ? [{ run, sleep }] : [];
+    });
+    try {
+      for (const { run, sleep } of candidates) {
+        const lease = await this.nativeIdleForUpdate(true);
+        if (!this.updateDrain || lease === undefined || !this.nativeUpdateLeaseValid(lease, true)) return false;
+        if (sleep.goal.status === 'paused') continue; // Previously journaled during a cancelled update.
+        await this.saveUpdateSleep(sleep);
+        if (!this.updateDrain || !this.nativeUpdateLeaseValid(lease, true) || !sameUpdateSleep(this.sleepForUpdate(run), sleep)) {
+          await this.forgetUpdateSleep(sleep.threadId);
+          return false;
+        }
+        const version = run.goalVersion;
+        const result = await boundedCodexRequest<{ goal: ThreadGoal }>(this.codex, 'thread/goal/set',
+          { threadId: sleep.threadId, origin: 'user', status: 'paused' }, 2_500);
+        if (result.goal?.status !== 'paused' || result.goal.threadId !== sleep.threadId ||
+            result.goal.createdAt !== sleep.goal.createdAt || result.goal.objective !== sleep.goal.objective) return false;
+        if (run.goalVersion === version) this.applyGoal(run, result.goal);
+      }
+      // Pausing can race the natural wake or a different native turn. Verify
+      // all loaded work again before issuing any interrupt; do not interrupt
+      // a turn which has advanced beyond the observed sleep.
+      const lease = await this.nativeIdleForUpdate(true);
+      if (!this.updateDrain || lease === undefined || !this.nativeUpdateLeaseValid(lease, true)) return false;
+      const sleeping = candidates.filter(({ run, sleep }) =>
+        sameUpdateSleep(this.sleepForUpdate(run), sleep) && run.view.goal?.status === 'paused');
+      if ([...this.runs.values()].some(run => run.activeTurns.size && !sleeping.some(candidate => candidate.run === run))) return false;
+      if (sleeping.length !== candidates.filter(({ run }) => run.activeTurns.size).length) return false;
+      await Promise.all(sleeping.map(({ run, sleep }) => this.interruptTurn(run, sleep.turnId, 2_500)));
+      const until = Date.now() + 1_500;
+      while (!this.idleForUpdate() && Date.now() < until) await delay(20);
+      return this.idleForUpdate();
+    } catch (error) { this.error(error); return false; }
+  }
+
+  async loadUpdateSleeps() {
+    try {
+      for (const name of await readdir(this.sleepJournal)) {
+        if (!name.endsWith('.json')) continue;
+        const value = JSON.parse(await readFile(resolve(this.sleepJournal, name), 'utf8')) as UpdateSleep;
+        if (typeof value.threadId !== 'string' || typeof value.key !== 'string' ||
+            typeof value.turnId !== 'string' || !Array.isArray(value.itemIds) || !value.itemIds.length ||
+            !value.itemIds.every(id => typeof id === 'string') || !Number.isSafeInteger(value.deadline) ||
+            value.goal?.threadId !== value.threadId || value.goal.status !== 'active' ||
+            this.sleepFile(value.threadId) !== resolve(this.sleepJournal, name)) continue;
+        this.updateSleeps.set(value.threadId, value);
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.error(error);
+    }
+    this.sleepRecoveryTimer = setInterval(() => { void this.recoverUpdateSleeps(); }, 1_000);
+    this.sleepRecoveryTimer.unref();
+  }
+
+  private async recoverUpdateSleeps() {
+    if (this.stopped || this.updateDrain || this.changing || this.recoveringSleep) return;
+    const sleep = [...this.updateSleeps.values()].find(value => value.deadline <= Date.now() && !this.runs.get(value.threadId)?.view.transcript.busy);
+    if (!sleep) return;
+    this.recoveringSleep = this.changing = true;
+    try {
+      if (this.sessions.metadata.get().archivedSessions?.includes(sleep.key)) { await this.forgetUpdateSleep(sleep.threadId); return; }
+      let run = this.runs.get(sleep.threadId);
+      if (run && (run.view.transcript.busy || this.submitting.has(run))) return;
+      if (!run) {
+        const target = await this.sessions.requireKnown(sleep.key);
+        if (target.id !== sleep.threadId) { await this.forgetUpdateSleep(sleep.threadId); return; }
+        const developerInstructions = await this.sessionInstructions(target);
+        this.openingNative = { id: target.id, notifications: [] };
+        const response = await this.codex.request<{ thread?: unknown }>('thread/resume',
+          { threadId: target.id, developerInstructions, config: progressToolConfig });
+        const thread = nativeThread(response.thread);
+        if (thread.id !== target.id) throw new Error('Codex returned the wrong conversation.');
+        run = await this.makeRun(thread, await workingDirectory(thread.cwd), developerInstructions, record(response) ?? {}, target.path, true);
+        this.background.set(thread.id, run);
+      }
+      const result = await this.codex.request<{ goal: ThreadGoal | null }>('thread/goal/get', { threadId: sleep.threadId });
+      const goal = result.goal;
+      if (!goal || goal.status !== 'paused' || goal.threadId !== sleep.threadId ||
+          goal.createdAt !== sleep.goal.createdAt || goal.objective !== sleep.goal.objective) {
+        await this.forgetUpdateSleep(sleep.threadId);
+        return;
+      }
+      if (run.view.transcript.busy || run.activeTurns.size || run.queued.length || run.nativeDetached || run.view.goalUnavailable) return;
+      const version = run.goalVersion;
+      const [native, queue] = await Promise.all([
+        this.codex.request<{ thread?: unknown }>('thread/read', { threadId: sleep.threadId, includeTurns: false }),
+        this.loadQueue(sleep.threadId),
+      ]);
+      const thread = record(native.thread);
+      if (thread?.id !== sleep.threadId || record(thread.status)?.type !== 'idle' || queue.length) return;
+      if (this.stopped || run.disposed || run.goalVersion !== version || run.view.transcript.busy || run.activeTurns.size || run.view.goal?.status !== 'paused' ||
+          run.view.goal.createdAt !== goal.createdAt || run.view.goal.objective !== goal.objective) return;
+      const resumed = await this.codex.request<{ goal: ThreadGoal }>('thread/goal/set',
+        { threadId: sleep.threadId, origin: 'user', status: 'active' });
+      if (resumed.goal?.status !== 'active' || resumed.goal.threadId !== sleep.threadId) throw new Error('Could not resume the update-paused goal.');
+      if (run.goalVersion === version) this.applyGoal(run, resumed.goal);
+      await this.forgetUpdateSleep(sleep.threadId);
+    } catch (error) { this.error(error); }
+    finally {
+      this.openingNative = undefined;
+      this.recoveringSleep = false;
+      this.finishChange();
+    }
   }
 
   private runningSessions() {
@@ -764,7 +952,7 @@ export class Agent {
     if (event.type === 'agent_start' || event.type === 'agent_settled' || event.type === 'compaction_start') this.publishRuns();
     if (event.type === 'agent_settled') {
       this.startReview(run);
-      if (active || this.background.has(run.thread.id)) void this.complete(run.key, suppressGoalNotification(run.view.goal?.status), event.aborted ? undefined : run.settledReplyPreview).catch(error => this.error(error));
+      if (active || this.background.has(run.thread.id)) void this.complete(run.key, this.updateSleeps.has(run.thread.id) || suppressGoalNotification(run.view.goal?.status), event.aborted ? undefined : run.settledReplyPreview).catch(error => this.error(error));
       this.refreshState(run, active);
       if (active) {
         void this.usage.refresh();
@@ -1488,6 +1676,7 @@ export class Agent {
   private async changeGoal(run: Run, change: GoalAction) {
     if (run.view.goalUnavailable) throw new Conflict('Goal status is unavailable. Wait for Canvas to reconnect to the goal.');
     const threadId = run.thread.id;
+    if (this.updateSleeps.has(threadId)) await this.forgetUpdateSleep(threadId);
     const version = run.goalVersion;
     const common = { threadId, origin: 'user' };
     if (change.action === 'clear') {
@@ -1538,6 +1727,7 @@ export class Agent {
       case 'goal': return this.changeGoal(run, command);
       case 'cancel_background': return this.cancelBackground(run, command.itemId);
       case 'abort':
+        if (this.updateSleeps.has(run.thread.id)) await this.forgetUpdateSleep(run.thread.id);
         // Do not let a just-completed turn start one more native follow-up while
         // the user is stopping the conversation.
         run.preventQueueStart = true;
@@ -2209,6 +2399,7 @@ export class Agent {
         namedEmptySessions: (value.namedEmptySessions ?? []).filter(entry => entry !== path),
         ...(value.sessionOrder ? { sessionOrder: value.sessionOrder.filter(entry => entry !== path) } : {}),
       })).catch(() => { /* Native deletion has already succeeded. */ });
+      if (this.updateSleeps.has(id)) await this.forgetUpdateSleep(id).catch(error => this.error(error));
       await this.promptStore.remove(path).catch(() => {});
       this.nextTurnSettings.delete(path);
       this.sessions.forget(path);
@@ -2221,7 +2412,7 @@ export class Agent {
 
   private notification(notification: CodexNotification) {
     // Includes native threads that don't currently have a visible Canvas run.
-    if (/^(turn\/(started|completed)|item\/(started|completed)|thread\/(started|closed|deleted|compacted|status\/changed|queue\/changed|goal\/(updated|cleared)))$/.test(notification.method)) this.nativeActivityRevision++;
+    if (/^(turn\/|item\/|error$|thread\/(started|closed|deleted|compacted|status\/changed|queue\/changed|goal\/(updated|cleared))$)/.test(notification.method)) this.nativeActivityRevision++;
     const threadId = text(notification.params.threadId);
     if (!threadId || this.textWorker.owns(threadId)) return;
     if (/^(turn\/|item\/|thread\/(deleted|compacted|settings\/updated))/.test(notification.method)) {
@@ -2386,6 +2577,14 @@ export class Agent {
     const item = nativeItem(params.item), turnId = this.turnId(params);
     if (!item || !turnId) return;
     const startedAtMs = number(params.startedAtMs) ?? number(item.startedAtMs);
+    if (item.type === 'sleep' && !run.seenItems.has(item.id) && run.activeTurns.has(turnId)) {
+      const duration = number(item.durationMs), start = startedAtMs ?? Date.now();
+      if (duration !== undefined && duration > 0 && Number.isSafeInteger(start + duration)) {
+        const sleeps = this.nativeSleeps.get(run) ?? new Map<string, number>();
+        sleeps.set(item.id, start + duration);
+        this.nativeSleeps.set(run, sleeps);
+      }
+    }
     run.itemTurns.set(item.id, turnId); run.itemTimes.set(item.id, startedAtMs ?? itemTime(item));
     if (run.seenItems.has(item.id)) return;
     run.seenItems.add(item.id);
@@ -2448,6 +2647,7 @@ export class Agent {
     run.itemTurns.set(item.id, turnId);
     if (!run.seenItems.has(item.id) && item.type !== 'contextCompaction') this.itemStarted(run, { ...params, item });
     run.completedItems.add(item.id);
+    this.nativeSleeps.get(run)?.delete(item.id);
     if (item.type === 'contextCompaction') {
       this.dispatch(run, { type: 'compaction_end' });
       if (!run.activeTurns.size) void this.reconcileLifecycle(run);
@@ -2883,6 +3083,7 @@ export class Agent {
     this.stopped = true;
     clearTimeout(this.preloadTimer);
     clearInterval(this.lifecycleTimer);
+    clearInterval(this.sleepRecoveryTimer);
     this.stopPreloadWatch();
     this.preloads.clear();
     this.previousPreviews.clear();
@@ -2899,7 +3100,7 @@ export class Agent {
       run.disposed = true;
       this.clearQueuedTurnWait(run);
       await this.deleteExitSubmissions(run, run.queued);
-      if (run.activeTurnId) await this.interruptTurn(run, run.activeTurnId).catch(error => this.error(error));
+      if (_reason !== 'auto-update' && run.activeTurnId) await this.interruptTurn(run, run.activeTurnId).catch(error => this.error(error));
     }));
   }
 }

@@ -645,8 +645,8 @@ export class FakeCodex implements CodexRpc {
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
-    if (prompt === 'native-sleep-held') {
-      const item: Item = { type: 'sleep', id: this.id('sleep'), durationMs: 30_000, startedAtMs: this.now() };
+    if (prompt === 'native-sleep-held' || prompt === 'native-update-sleep-held') {
+      const item: Item = { type: 'sleep', id: this.id('sleep'), durationMs: prompt === 'native-update-sleep-held' ? 8_000 : 30_000, startedAtMs: this.now() };
       turn.items.push(item);
       this.emit('item/started', { threadId: thread.id, turnId: turn.id, startedAtMs: item.startedAtMs, item: copy(item) });
       this.held.set(thread.id, { thread, turn });

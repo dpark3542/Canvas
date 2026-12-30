@@ -7,19 +7,25 @@ import { testPng } from './image.ts';
 test('updater preserves saved prompt drafts while locking typing and reloading the same chat', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
-  let phase = 'idle', revision = 'before';
+  let phase = 'idle', revision = 'before', updateAvailable = false;
   let report: { blocked: boolean; locked?: string } | undefined;
   try {
     const inactive = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
     const previous = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
     await page.route('**/api/update/status', route => {
       report = route.request().postDataJSON();
-      return route.fulfill({ json: { phase, revision, generation: phase === 'idle' ? undefined : 'next' } });
+      return route.fulfill({ json: { phase, revision, updateAvailable, generation: phase === 'idle' ? undefined : 'next' } });
     });
     await page.goto(`${app.url}/#${app.token}`);
     await page.evaluate(id => localStorage.setItem('canvas.draft.' + id, JSON.stringify({ text: 'Draft in another chat', annotations: [] })), inactive);
     const prompt = page.getByRole('textbox', { name: 'Prompt' });
     const overlay = page.getByRole('dialog', { name: 'Updating Canvas' });
+    const indicator = page.locator('.sidebar-brand').getByText('Update available');
+    await expect(indicator).toHaveCount(0);
+    updateAvailable = true;
+    await expect(indicator).toBeVisible();
+    updateAvailable = false;
+    await expect(indicator).toHaveCount(0);
     await prompt.fill('unsent text');
     await expect.poll(() => report?.blocked).toBe(false);
     phase = 'prepare';

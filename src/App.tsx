@@ -61,6 +61,7 @@ const mobileLayout = '(max-width: 760px)';
 const noToolRenderingRules: LoadedToolScript[] = [];
 export function App() {
   const [boot, setBoot] = useState<Bootstrap>();
+  const [updateAvailable, setUpdateAvailable] = useState(false);
   const [metadata, setMetadata] = useState<Metadata>();
   const [vscodeSSHHost, setVSCodeSSHHost] = useState(loadVSCodeSSHHost);
   useEffect(() => {
@@ -801,7 +802,7 @@ export function App() {
       {metadata && <Sidebar metadata={metadata} toolRendering={<ToolRenderingSettings rules={metadata.toolRenderingRules ?? noToolRenderingRules} />} loadMcpServers={loadMcpServers} saveMcpIcon={async (server, src) => {
         const saved = await api<Metadata>('/api/mcp-icon', { server, src });
         setMetadata(current => current && { ...current, mcpIconOverrides: saved.mcpIconOverrides });
-      }} homeDirectory={boot?.homeDirectory ?? ''} vscodeSSHHost={vscodeSSHHost} saveVSCodeSSHHost={saveVSCodeSSHHost} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} sessionDiscovery={sessionDiscovery} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={deleteChat} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
+      }} homeDirectory={boot?.homeDirectory ?? ''} vscodeSSHHost={vscodeSSHHost} saveVSCodeSSHHost={saveVSCodeSSHHost} sessionId={sessionId} loadHooks={loadHooks} changeHook={changeHook} autoUpdateAvailable={boot?.autoUpdateAvailable} updateAvailable={updateAvailable} sessionDiscovery={sessionDiscovery} sessions={allSessions.filter(session => !metadata.archivedSessions?.includes(session.path))} active={active} wakePending={new Set(connected ? view.wakePendingSessions?.map(wake => wake.sessionId) : [])} working={new Set([...view.runningSessions, ...(view.transcript.busy && active ? [active] : [])])} pending={pending || !connected} usage={view.usage} onNew={folderId => perform(async () => { await createChat(folderId); if (narrow) setMobileSidebarOpen(false); })} onResume={resume} onRename={session => setModal({ kind: 'rename', session })} onArchiveChat={session => perform(() => api('/api/archive-chat', { path: session.path }))} onDeleteChat={deleteChat} onDeleteFolder={deleteFolder} onNewFolder={createFolder} onRenameFolder={folder => setModal({ kind: 'folder', folder })} onEditFolderPrompt={folder => setModal({ kind: 'folder-prompt', folder })} onChangeFolderDirectory={(folder, cwd) => api('/api/folder-directory', { folderId: folder.id, cwd })} onSave={value => { void savePreferences(value); }} onClose={toggleSidebarFromButton} />}
     </div>
     {metadata && !narrow && sidebarHidden && <div className="sidebar-rail sidebar-rail-left">
       <button ref={sidebarToggle} className="icon-button" type="button" aria-label="Expand sidebar" aria-expanded={false} aria-controls="session-sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={toggleSidebarFromButton}><Icon name="panel" /></button>
@@ -858,9 +859,9 @@ export function App() {
     {modal?.kind === 'rewrite' && <RewriteDialog initial={modal.text} onClose={() => setModal(undefined)} onSubmit={text => transact(() => api('/api/rewrite', { sessionId: modal.sessionId, revision: modal.revision, position: modal.position, text }))} />}
   </div>
     {searchOpen && <SearchAll sessions={allSessions} metadata={metadata} onClose={() => setSearchOpen(false)} onChoose={openSearchResult} />}
-    <Updater enabled={!!boot} sessionId={sessionId} promptText={draft.text} isBlocked={() =>
+    <Updater enabled={!!boot} sessionId={sessionId} promptText={draft.text} onAvailable={setUpdateAvailable} isBlocked={() =>
     !connected || pending || searchOpen || pendingWrites > 0 || sending.current || restoringRef.current || attachmentReads > 0 || !!modal || !!document.querySelector('.annotation-editor, .session-header-edit, .canvas-settings-dialog[open] .inline-preference-edit, .sidebar-row-context:popover-open .inline-preference-edit') ||
-    view.transcript.busy || view.runningSessions.length > 0 || view.goalUnavailable || view.goal?.status === 'active' ||
+    // Native workload admission is authoritative on the server, including sleep-only goals.
     !!view.state?.pendingMessageCount || hasUnsentNoteDraft(undefined, metadata?.archivedSessions) ||
     !!unconfirmedDraft || Object.values(unconfirmedDrafts).some(Boolean) || hasUnsavedPromptDraft(draftKey, draft, drafts)
   } />

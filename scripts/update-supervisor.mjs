@@ -130,7 +130,14 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
   let revision = randomUUID(), phase = candidate ? 'ready' : 'idle', generation;
   const working = candidate?.stage ?? { root: projectRoot, head: startHead };
   let child;
-  let refused, staged, updateWaitReason, reportedCheckout = false;
+  // A provisional candidate must not resume a paused goal until its release
+  // is committed. If it fails, the restored worker owns the same journal.
+  let claimed = !candidate, recoveryReleased = !candidate;
+  async function releaseRecovery() {
+    if (!claimed || recoveryReleased || !child) return;
+    try { if ((await drain('recover')).ok) recoveryReleased = true; } catch { /* Retry when the backend is reachable. */ }
+  }
+  let refused, staged, availableHead, updateWaitReason, reportedCheckout = false;
   function trusted(req) {
     const host = req.headers.host;
     if (host !== `127.0.0.1:${publicPort}` && host !== `localhost:${publicPort}`) return false;
@@ -146,7 +153,7 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       if (!tab.blocked && Date.now() - tab.seen > tabLeaseMs) tabs.delete(id);
     }
   }
-  const snapshot = () => ({ phase, revision, ...(generation ? { generation } : {}) });
+  const snapshot = () => ({ phase, revision, updateAvailable: !!availableHead, ...(generation ? { generation } : {}) });
   async function handle(req, res) {
     if (!trusted(req)) return write(res, 403, { error: 'Untrusted browser request.' });
     let pathname;
@@ -187,14 +194,14 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
 
   async function drain(action) {
     return fetch(backend + privatePath, {
-      method: 'POST', signal: AbortSignal.timeout(4_000),
+      method: 'POST', signal: AbortSignal.timeout(action === 'shutdown' ? 60_000 : 4_000),
       headers: { Origin: backend, Authorization: `Bearer ${secret}`, 'Content-Type': 'application/json', 'X-Canvas-Request': '1' },
       body: JSON.stringify({ action }),
     });
   }
   function spawnApp(root) {
     const env = { ...process.env, CANVAS_SUPERVISOR_TOKEN: secret, CANVAS_LAUNCH_TOKEN: auth,
-      CANVAS_SUPERVISOR_UPDATES: origin ? '1' : '0' };
+      CANVAS_SUPERVISOR_UPDATES: origin ? '1' : '0', CANVAS_SUPERVISOR_DEFER_RECOVERY: claimed ? '0' : '1' };
     if (dev && process.platform === 'win32' && process.arch === 'x64') {
       const binding = join(root, 'node_modules/@rolldown/binding-win32-x64-msvc/rolldown-binding.win32-x64-msvc.node');
       if (existsSync(binding)) env.NAPI_RS_NATIVE_LIBRARY_PATH ??= binding;
@@ -377,12 +384,14 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
   let lastFetch = candidate ? Date.now() : 0;
   async function tick(startup = false) {
     if (signal.aborted || !origin) return;
+    await releaseRecovery();
     const status = await drain('status');
     if (!status.ok) return;
     const { enabled } = await status.json();
     if (signal.aborted || !origin) return;
     if (enabled !== true) {
       await removeStage(staged); staged = undefined;
+      availableHead = undefined;
       lastFetch = 0;
       return;
     }
@@ -399,11 +408,13 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
       await runGit(startup ? 6_000 : 45_000, 'fetch', '--no-tags', 'origin', '+refs/heads/main:' + tracking);
       const head = await git('rev-parse', tracking);
       if (!hash.test(head) || head === working.head || head === refused) {
+        availableHead = undefined;
         await removeStage(staged); staged = undefined;
         return;
       }
       try { await git('merge-base', '--is-ancestor', working.head, head); }
-      catch { refused = head; await removeStage(staged); staged = undefined; log('Canvas update skipped: local main and origin/main diverged.'); return; }
+      catch { refused = head; availableHead = undefined; await removeStage(staged); staged = undefined; log('Canvas update skipped: local main and origin/main diverged.'); return; }
+      availableHead = head;
       if (staged?.head !== head) {
         await removeStage(staged); staged = undefined;
         updateWaitReason = undefined;
@@ -431,7 +442,7 @@ export async function createUpdateWorker(projectRoot, settings, host, candidate)
     }),
     // Older live launchers call this after handing off to a new worker.
     didAutoStop: () => false,
-    claim: () => { if (candidate) roots.add(candidate.stage); },
+    claim: () => { if (candidate) roots.add(candidate.stage); claimed = true; void releaseRecovery(); },
     async close() {
       await stopChild(child).catch(() => {});
       child = undefined;

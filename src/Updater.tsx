@@ -25,10 +25,10 @@ export function hasUnsavedPromptDraft(key: string, current: Draft, drafts: Recor
     Object.entries(drafts).some(([id, draft]) => id !== key && differsFromStorage(id, draft));
 }
 
-type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'ready'; generation?: string; revision: string };
+type Reply = { phase: 'idle' | 'prepare' | 'updating' | 'ready'; generation?: string; revision: string; updateAvailable?: boolean };
 
-export function Updater({ enabled, isBlocked, sessionId, promptText }: {
-  enabled: boolean; isBlocked: () => boolean; sessionId?: string; promptText: string;
+export function Updater({ enabled, isBlocked, sessionId, promptText, onAvailable }: {
+  enabled: boolean; isBlocked: () => boolean; sessionId?: string; promptText: string; onAvailable: (available: boolean) => void;
 }) {
   const [phase, setPhase] = useState<'update'>();
   const latest = useRef({ isBlocked, sessionId, promptText });
@@ -111,6 +111,7 @@ export function Updater({ enabled, isBlocked, sessionId, promptText }: {
         if (!reply.ok) return;
         const status = await reply.json() as Reply;
         if (stopped || !status || typeof status.revision !== 'string') return;
+        onAvailable(status.updateAvailable === true);
         revision ??= status.revision;
         if ((status.phase === 'ready' || status.phase === 'idle') && revision !== status.revision) {
           // A suspended tab may miss ready; only reload when its draft can be restored.
@@ -151,7 +152,7 @@ export function Updater({ enabled, isBlocked, sessionId, promptText }: {
       document.removeEventListener('compositionend', endComposition, true);
       interactionEvents.forEach(type => window.removeEventListener(type, blockInteraction, true));
     };
-  }, [enabled]);
+  }, [enabled, onAvailable]);
 
   const label = 'Updating Canvas';
   return phase ? <div ref={overlay} className="update-screen" role="dialog" aria-modal="true" aria-label={label} tabIndex={-1}>
