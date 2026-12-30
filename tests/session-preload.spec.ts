@@ -4,7 +4,7 @@ import { createCanvasServer } from '../server/index.ts';
 import { orderedSessions } from '../folders.ts';
 import { createFixture } from './fixture.ts';
 
-test('preloads only the first five chats per folder in bounded pages without opening or acknowledging them', async () => {
+test('preloads only the first twelve chats per folder in bounded pages without opening or acknowledging them', async () => {
   const fixture = await createFixture();
   const codex = fixture.codex;
   const request = codex.request.bind(codex);
@@ -23,8 +23,8 @@ test('preloads only the first five chats per folder in bounded pages without ope
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex });
   try {
     await app.sessions.list();
-    const left = Array.from({ length: 7 }, () => codex.seedHistory(fixture.cwd, 1).id);
-    const right = Array.from({ length: 7 }, () => codex.seedHistory(fixture.cwd, 1).id);
+    const left = Array.from({ length: 14 }, () => codex.seedHistory(fixture.cwd, 1).id);
+    const right = Array.from({ length: 14 }, () => codex.seedHistory(fixture.cwd, 1).id);
     const archived = codex.seedHistory(fixture.cwd, 1).id;
     await app.metadata.update(metadata => ({
       ...metadata,
@@ -34,8 +34,8 @@ test('preloads only the first five chats per folder in bounded pages without ope
       sessionActivity: { [right[0]]: { completed: 10, read: 0 } },
     }));
     const ordered = orderedSessions(await app.sessions.list(), app.metadata.get().sessionOrder);
-    const desired = [...ordered.filter(row => left.includes(row.path)).slice(0, 5), ...ordered.filter(row => right.includes(row.path)).slice(0, 5)];
-    await expect.poll(() => reads.length).toBe(10);
+    const desired = [...ordered.filter(row => left.includes(row.path)).slice(0, 12), ...ordered.filter(row => right.includes(row.path)).slice(0, 12)];
+    await expect.poll(() => reads.length).toBe(24);
     expect(reads.map(read => read.threadId).sort()).toEqual(desired.map(row => row.id).sort());
     expect(reads.every(read => read.limit === 20 && read.sortDirection === 'desc')).toBe(true);
     expect(concurrent).toBeLessThanOrEqual(2);
@@ -106,7 +106,7 @@ test('the open chat fetches all older pages without mounting them before scrolli
     await app.agent.open({ path: old.id });
     const requests = (method: string) => codex.requests.filter(call => call.method === method &&
       (call.params as { threadId?: string }).threadId === target.id);
-    await expect.poll(() => requests('thread/turns/list').length).toBe(1);
+    await expect.poll(() => requests('thread/turns/list').length).toBe(3);
     await page.goto(`${app.url}/#${app.token}`);
     await page.locator(`[data-session-path="${target.id}"]`).click();
     const transcript = page.getByLabel('Conversation', { exact: true });

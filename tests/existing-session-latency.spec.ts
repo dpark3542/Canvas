@@ -28,11 +28,11 @@ test('a cold existing chat paints before metadata-only resume and becomes usable
   try {
     await app.sessions.list();
     const selected = fixture.codex.seedHistory(fixture.cwd, 65).id;
-    const warmer = Array.from({ length: 5 }, () => fixture.codex.seedHistory(fixture.cwd, 1).id);
+    const warmer = Array.from({ length: 12 }, () => fixture.codex.seedHistory(fixture.cwd, 1).id);
     target = selected;
     await app.metadata.update(value => ({ ...value, sessionOrder: [...warmer, target] }));
     await app.sessions.list();
-    await expect.poll(() => warmed.size).toBe(5);
+    await expect.poll(() => warmed.size).toBe(12);
     expect(warmed.has(target)).toBe(false);
 
     await page.goto(`${app.url}/#${app.token}`);

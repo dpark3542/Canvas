@@ -126,7 +126,8 @@ export type UsageReadout = { rows?: UsageRow[]; status?: string };
 export type PendingCommandWake = { sessionId: string; commands: { itemId: string; command?: string; exited: boolean; cancelling?: boolean }[] };
 export type SessionPreview = Pick<Snapshot, 'cwd' | 'transcript' | 'history'> & { path: string };
 export type WarmSessionPreview = { id: string; modified: string; preview: SessionPreview };
-export const browserPreviewLimit = 16;
+export const browserPreviewLimit = 48;
+export const browserPreviewCacheBytes = 48 * 1024 * 1024;
 
 export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: UsageReadout; error?: string;

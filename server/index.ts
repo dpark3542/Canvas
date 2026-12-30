@@ -1,3 +1,4 @@
+import { EventStream } from './event-stream.ts';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { readFile, stat } from 'node:fs/promises';
@@ -127,17 +128,12 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   await metadata.load();
   const codex = options.codex ?? new CodexAppServer({ cwd, command: options.codexCommand });
   const sessions = new Sessions(cwd, metadata, codex, options.homeDirectory);
-  const clients = new Set<ServerResponse>();
+  const clients = new Set<EventStream>();
   const noteRequests = new Set<AbortController>();
   const publish = (event: string, value: unknown) => {
     if (event === 'sessions-changed') { sessions.invalidate(); queueMicrotask(() => sessions.discoverInBackground()); }
     const record = `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`;
-    for (const res of clients) {
-      // A suspended tab must not hold up Codex or buffer unbounded transcript data.
-      if (res.writableEnded || res.destroyed) { clients.delete(res); continue; }
-      if (res.writableLength > 4 * 1024 * 1024) { clients.delete(res); res.destroy(); }
-      else res.write(record);
-    }
+    for (const client of clients) client.send(record);
   };
   const agent = new Agent(sessions, codex, publish, { attachmentsDir: resolve(dataDir, 'attachments') });
   await codex.start();
@@ -405,19 +401,18 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
         if (path === '/api/sessions' && req.method === 'GET') { sessions.discoverInBackground(); return json(res, 200, sessions.cached()); }
         if (path === '/api/events' && req.method === 'GET') {
           res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
-          res.write(`event: snapshot\ndata: ${JSON.stringify(agent.snapshot())}\n\n`);
+          const client = new EventStream(res);
+          clients.add(client);
+          const send = (event: string, value: unknown) => client.send(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`);
+          send('snapshot', agent.snapshot());
           const cached = sessions.cached();
-          if (cached.length || sessions.status() === 'ready') res.write(`event: sessions\ndata: ${JSON.stringify(cached)}\n\n`);
-          res.write(`event: session-discovery\ndata: ${JSON.stringify(sessions.status())}\n\n`);
-          clients.add(res);
-          res.write(`event: metadata\ndata: ${JSON.stringify(metadata.get())}\n\n`);
+          if (cached.length || sessions.status() === 'ready') send('sessions', cached);
+          send('session-discovery', sessions.status());
+          send('metadata', metadata.get());
           const previews = agent.browserPreviews();
-          if (previews.length) res.write(`event: session-warm-cache\ndata: ${JSON.stringify(previews)}\n\n`);
-          const heartbeat = setInterval(() => {
-            if (res.writableEnded || res.destroyed || res.writableLength > 4 * 1024 * 1024) { res.destroy(); return; }
-            res.write('event: heartbeat\ndata: null\n\n');
-          }, 10_000);
-          res.on('close', () => { clearInterval(heartbeat); clients.delete(res); });
+          if (previews.length) send('session-warm-cache', previews);
+          const heartbeat = setInterval(() => client.heartbeat(), 10_000);
+          res.on('close', () => { clearInterval(heartbeat); clients.delete(client); });
           return;
         }
         if (req.method !== 'POST') return json(res, 404, { error: 'Not found.' });

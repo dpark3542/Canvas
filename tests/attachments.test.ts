@@ -31,3 +31,21 @@ test('only opaque Canvas attachment names can open regular image files', async t
     assert.equal(await openCanvasAttachment(dir, linked), undefined);
   }
 });
+
+test('imported inline images are deduplicated and retain exact bytes', async t => {
+  const { importInlineAttachment } = await import('../server/attachments.ts');
+  const dir = await mkdtemp(join(tmpdir(), 'canvas-import-test-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const url = 'data:image/png;base64,' + testPng;
+  const path = await importInlineAttachment(dir, url);
+  assert(path);
+  assert.equal(await importInlineAttachment(dir, url), path);
+  const name = path.slice(dir.length + 1);
+  assert.match(name, /^import-[0-9a-f]{64}\.png$/);
+  const file = await openCanvasAttachment(dir, name);
+  assert(file);
+  try { assert.deepEqual(await file.handle.readFile(), Buffer.from(testPng, 'base64')); }
+  finally { await file.handle.close(); }
+  assert.equal(await importInlineAttachment(dir, 'https://example.test/image.png'), undefined);
+  assert.equal(await importInlineAttachment(dir, 'data:image/svg+xml;base64,AAAA'), undefined);
+});

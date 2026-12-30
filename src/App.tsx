@@ -5,7 +5,7 @@ import { useBoxFocus } from './box-focus.ts';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { browserPreviewLimit, emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionPreview, type WarmSessionPreview, type SessionItem, type SessionDiscoveryStatus, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
+import { browserPreviewCacheBytes, browserPreviewLimit, emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionPreview, type WarmSessionPreview, type SessionItem, type SessionDiscoveryStatus, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -85,6 +85,7 @@ export function App() {
   const view = deletingPath && serverView.state?.sessionFile === deletingPath ? withoutActiveChat(serverView) : serverView;
   const [sessionPreview, setSessionPreview] = useState<SessionPreview>();
   const browserPreviews = useRef(new Map<string, WarmSessionPreview>());
+  const browserPreviewSizes = useRef(new Map<string, number>());
   const openingSession = useRef<object & { path: string }>(undefined);
   const [drafts, setDrafts] = useState<Record<string, Draft>>({});
   const [unconfirmedDrafts, setUnconfirmedDrafts] = useState<Record<string, Draft | null>>({});
@@ -251,6 +252,7 @@ export function App() {
     function markDisconnected() {
       setConnected(false);
       browserPreviews.current.clear();
+      browserPreviewSizes.current.clear();
       setSessionPreview(undefined);
     }
     function cancelRetry() {
@@ -298,6 +300,7 @@ export function App() {
       events?.close();
       receivedSnapshot = false;
       browserPreviews.current.clear();
+      browserPreviewSizes.current.clear();
       const source = new EventSource('/api/events');
       events = source;
       streamOpened = lastLivePacket = Date.now();
@@ -313,13 +316,23 @@ export function App() {
       const rememberPreview = (item: WarmSessionPreview) => {
         const cache = browserPreviews.current;
         cache.delete(item.preview.path);
+        const sizes = browserPreviewSizes.current;
+        const size = new TextEncoder().encode(JSON.stringify(item)).byteLength;
+        if (size > browserPreviewCacheBytes) { sizes.delete(item.preview.path); return; }
         cache.set(item.preview.path, item);
-        while (cache.size > browserPreviewLimit) cache.delete(cache.keys().next().value!);
+        sizes.set(item.preview.path, size);
+        let total = [...sizes.values()].reduce((sum, bytes) => sum + bytes, 0);
+        while (cache.size > browserPreviewLimit || total > browserPreviewCacheBytes) {
+          const oldest = cache.keys().next().value!;
+          total -= sizes.get(oldest) ?? 0;
+          sizes.delete(oldest);
+          cache.delete(oldest);
+        }
       };
       listen<WarmSessionPreview>('session-warmed', rememberPreview);
       listen<WarmSessionPreview[]>('session-warm-cache', items => items.forEach(rememberPreview));
       listen<string[]>('session-previews-invalidated', paths => {
-        for (const path of paths) browserPreviews.current.delete(path);
+        for (const path of paths) { browserPreviews.current.delete(path); browserPreviewSizes.current.delete(path); }
         if (paths.includes(openingSession.current?.path ?? '')) setSessionPreview(undefined);
       });
       listen<SessionPreview>('session-preview', preview => {

@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { deflateSync } from 'node:zlib';
 function crc32(bytes: Buffer) {
   let crc = 0xffffffff;
@@ -13,3 +14,12 @@ const header = Buffer.alloc(13); header.writeUInt32BE(16, 0); header.writeUInt32
 const pixels = Buffer.alloc(16 * (16 * 4 + 1));
 for (let y = 0; y < 16; y++) for (let x = 0; x < 16; x++) { const offset = y * 65 + 1 + x * 4; pixels[offset] = 240; pixels[offset + 1] = 180; pixels[offset + 2] = 60; pixels[offset + 3] = 255; }
 export const testPng = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND')]).toString('base64');
+
+export function noisyPng(size: number) {
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(size, 0); header.writeUInt32BE(size, 4);
+  header[8] = 8; header[9] = 2;
+  const stride = size * 3 + 1, pixels = randomBytes(size * stride);
+  for (let y = 0; y < size; y++) pixels[y * stride] = 0;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND')]);
+}

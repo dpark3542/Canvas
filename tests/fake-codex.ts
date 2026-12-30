@@ -910,5 +910,18 @@ export class FakeCodex implements CodexRpc {
     this.threads.set(thread.id, thread);
     return { id: thread.id, path: thread.id };
   }
+  seedInitialImages(cwd: string, imageUrls: string[]) {
+    const chat = this.seedHistory(cwd, 1);
+    const turn = this.threads.get(chat.id)!.turns[0];
+    const user = turn.items[0];
+    user.content = [...user.content as unknown[], ...imageUrls.map(url => ({ type: 'image', url }))];
+    turn.items.pop();
+    return chat;
+  }
+  seedLongImageLink(cwd: string, url: string) {
+    const chat = this.seedHistory(cwd, 1);
+    this.threads.get(chat.id)!.turns[0].items[1].text = `![Long image link](${url})`;
+    return chat;
+  }
   async close() { this.started = false; }
 }

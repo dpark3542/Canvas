@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { basename, extname, relative, resolve, sep } from 'node:path';
 import {
-  annotatedPrompt, browserPreviewLimit, effectiveReviewLevel, emptyTranscript, isThinkingLevel, messageText, reduceTranscript, visibleMessages,
+  annotatedPrompt, browserPreviewLimit, browserPreviewCacheBytes, effectiveReviewLevel, emptyTranscript, isThinkingLevel, messageText, reduceTranscript, visibleMessages,
   type Assistant, type AssistantMessageEvent, type CanvasCommand, type DisplayBlock, type HistoryPage, type ImageBlock, type SessionItem, type Message,
   type SessionPreview, type WarmSessionPreview, type Preferences, type Model, type NewChatOptions, type NewChatModel, type NewChatSettings, type CanvasAgentEvent, type PromptAnnotation, type PromptImage, type SessionState, type Snapshot, type PendingCommandWake, type TextBlock, type ThinkingLevel, type ToolCallBlock, type ToolExecution, type ToolGroupInfo, type Transcript, type UserMessage,
 } from '../shared.ts';
@@ -22,7 +22,7 @@ import { CodexUsageService } from './usage.ts';
 import { moveCapabilities, type CapabilityTag } from '../capabilities.ts';
 import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
 import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
-import { attachmentType, openCanvasAttachment } from './attachments.ts';
+import { attachmentType, importInlineAttachment, openCanvasAttachment } from './attachments.ts';
 import { reviewResults, reviewSchema, reviewSnapshotLimit } from './review.ts';
 import { notificationPreview } from './notification-preview.ts';
 
@@ -110,11 +110,13 @@ function sameUpdateSleep(a: UpdateSleep | undefined, b: UpdateSleep) {
 }
 type NativePage = { turns: NativeTurn[]; older?: string };
 type WarmPage = { page: NativePage; preview?: SessionPreview };
-type Preload = { item: SessionItem; expires?: number; preview?: SessionPreview; page?: NativePage; reading?: Promise<WarmPage | undefined> };
+type Preload = { item: SessionItem; expires?: number; preview?: SessionPreview; page?: NativePage; olderPages?: Map<string, NativePage>; olderReads?: Map<string, Promise<NativePage | undefined>>; bytes?: number; reading?: Promise<WarmPage | undefined> };
 type OpeningNative = { id: string; notifications: CodexNotification[]; previewInvalidated?: boolean };
-const preloadPerFolder = 5, preloadConcurrency = 2, preloadTurns = 20;
-const preloadTtl = 90_000, preloadRawBytes = 1024 * 1024, preloadPageBytes = 256 * 1024;
-const browserPreviewBytes = 64 * 1024;
+const preloadPerFolder = 12, preloadConcurrency = 2, preloadTurns = 20;
+const preloadHistoryPages = 3;
+const preloadMaxSessions = 64, preloadCacheBytes = 192 * 1024 * 1024;
+const preloadTtl = 15 * 60_000, preloadRawBytes = 48 * 1024 * 1024, preloadPageBytes = 8 * 1024 * 1024;
+const browserPreviewBytes = preloadPageBytes;
 
 type ToolShape = { group?: ToolGroupInfo; name: string; args: unknown; output: string; details: unknown; status?: string; durationMs?: number; isError: boolean };
 
@@ -303,11 +305,12 @@ export class Agent {
     const preview = this.makePreview(item, run.view.transcript, run.historyRevision);
     if (!preview) return;
     this.previousPreviews.delete(item.path);
-    const entry = { item, expires: Date.now() + preloadTtl, preview };
+    const entry = { item, expires: Date.now() + preloadTtl, preview, bytes: Buffer.byteLength(JSON.stringify(preview)) };
     this.previousPreviews.set(item.path, entry);
     this.shareBrowserPreview(entry);
-    // Fallback for older servers. Keep at most eight already opened chats.
-    if (this.previousPreviews.size > 8) this.previousPreviews.delete(this.previousPreviews.keys().next().value!);
+    // Keep recently opened chats within the same bounded server cache.
+    while (this.previousPreviews.size > browserPreviewLimit) this.previousPreviews.delete(this.previousPreviews.keys().next().value!);
+    this.trimPreloads();
   }
   private browserPreview(entry: Preload): WarmSessionPreview | undefined {
     const { preview, item, expires } = entry;
@@ -329,6 +332,7 @@ export class Agent {
   }
   browserPreviews() {
     const result: WarmSessionPreview[] = [];
+    let bytes = 0;
     const seen = new Set<string>();
     const current = new Map(this.sessions.cached().map(item => [item.path, item]));
     for (const [path, entry] of [...this.previousPreviews].reverse().concat([...this.preloads])) {
@@ -337,6 +341,9 @@ export class Agent {
           this.sessions.metadata.get().archivedSessions?.includes(path)) continue;
       const preview = this.browserPreview(entry);
       if (!preview) continue;
+      const size = Buffer.byteLength(JSON.stringify(preview));
+      if (bytes + size > browserPreviewCacheBytes) continue;
+      bytes += size;
       seen.add(path);
       this.rememberBrowserPreview(preview);
       result.push(preview);
@@ -377,7 +384,7 @@ export class Agent {
     }
     // Round-robin so every folder gets a page warmed early.
     const candidates = Array.from({ length: preloadPerFolder }, (_, index) => [...groups.values()].flatMap(rows => rows[index] ? [rows[index]] : []))
-      .flat();
+      .flat().slice(0, preloadMaxSessions);
     const wanted = new Map(candidates.map(item => [item.path, item]));
     const browserWanted = new Set(candidates.slice(0, browserPreviewLimit).map(item => item.path));
     for (const [path, entry] of this.preloads) {
@@ -391,15 +398,80 @@ export class Agent {
       this.preloads.set(item.path, entry);
       this.preloadActive++;
       entry.reading = this.readPreview(item);
-      void entry.reading.then(warm => {
+      void entry.reading.then(async warm => {
         if (this.preloads.get(item.path) === entry && !this.stopped && !this.runs.has(item.id) &&
             !this.sessions.metadata.get().archivedSessions?.includes(item.path)) {
           entry.preview = warm?.preview;
           entry.page = warm?.page;
+          entry.bytes = warm ? Buffer.byteLength(JSON.stringify(warm)) : 0;
+          this.trimPreloads();
           if (browserWanted.has(item.path)) this.shareBrowserPreview(entry);
+          let cursor = entry.page?.older;
+          for (let index = 1; cursor && index < preloadHistoryPages && this.preloads.get(item.path) === entry; index++) {
+            const page = await this.cachedOlderPage(entry, cursor);
+            cursor = page?.older;
+            if (!entry.page) break; // The cache budget was exhausted.
+          }
         }
       }).catch(() => {}).finally(() => { entry.reading = undefined; this.preloadActive--; this.queuePreloads(); });
     }
+  }
+  private trimPreloads() {
+    let bytes = [...this.preloads.values(), ...this.previousPreviews.values()].reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
+    // Prefer recent opened previews and early, round-robin warm candidates.
+    for (const entry of [...this.preloads.values()].reverse().concat([...this.previousPreviews.values()])) {
+      if (bytes <= preloadCacheBytes) break;
+      bytes -= entry.bytes ?? 0;
+      entry.page = undefined;
+      entry.olderPages?.clear();
+      entry.preview = undefined;
+      entry.bytes = 0;
+    }
+  }
+  private cachedOlderPage(entry: Preload, cursor: string): Promise<NativePage | undefined> {
+    const saved = entry.olderPages?.get(cursor);
+    if (saved) return Promise.resolve(saved);
+    entry.olderReads ??= new Map();
+    const pending = entry.olderReads.get(cursor);
+    if (pending) return pending;
+    const read = this.readNativePage(entry.item.id, cursor).then(page => {
+      if (page && this.preloads.get(entry.item.path) === entry && entry.page &&
+          (entry.olderPages?.size ?? 0) < preloadHistoryPages - 1) {
+        const size = Buffer.byteLength(JSON.stringify(page));
+        if (size <= preloadRawBytes) {
+          entry.olderPages ??= new Map();
+          entry.olderPages.set(cursor, page);
+          entry.bytes = (entry.bytes ?? 0) + size;
+          this.trimPreloads();
+        }
+      }
+      return page;
+    }).finally(() => entry.olderReads?.delete(cursor));
+    entry.olderReads.set(cursor, read);
+    return read;
+  }
+  private async compactImageInputs(inputs: unknown[]): Promise<unknown[]> {
+    const result: unknown[] = [];
+    for (const raw of inputs) {
+      const item = record(raw);
+      const path = item?.type === 'image' && typeof item.url === 'string'
+        ? await importInlineAttachment(this.attachmentsDir, item.url) : undefined;
+      result.push(path ? { type: 'localImage', path } : raw);
+    }
+    return result;
+  }
+  private async compactHistoryImages(turns: NativeTurn[]): Promise<NativeTurn[]> {
+    const result: NativeTurn[] = [];
+    for (const turn of turns) {
+      const items: unknown[] = [];
+      for (const raw of array(turn.items)) {
+        const item = nativeItem(raw);
+        items.push(item?.type === 'userMessage'
+          ? { ...item, content: await this.compactImageInputs(array(item.content)) } : raw);
+      }
+      result.push({ ...turn, items });
+    }
+    return result;
   }
   private async readNativePage(threadId: string, cursor?: string): Promise<NativePage | undefined> {
     try {
@@ -410,7 +482,7 @@ export class Agent {
       const turns = result.data.map(value => nativeTurn(record(value)?.turn ?? value)).filter((value): value is NativeTurn => !!value).reverse();
       const older = text(result.nextCursor) || undefined;
       if (older === cursor && cursor) throw new Error('Codex returned a repeated history cursor.');
-      return { turns, older };
+      return { turns: await this.compactHistoryImages(turns), older };
     } catch (error) {
       if (error instanceof Error && /method not found|unknown method|does not implement|unsupported method/i.test(error.message)) {
         this.preloadDisabled = true;
@@ -763,7 +835,9 @@ export class Agent {
     return this.historySlice(run, offset);
   }
   private async prependHistory(run: Run, cursor: string) {
-    const page = await this.readNativePage(run.thread.id, cursor);
+    const entry = this.preloads.get(run.key);
+    const page = entry?.page && entry.item.id === run.thread.id
+      ? await this.cachedOlderPage(entry, cursor) : await this.readNativePage(run.thread.id, cursor);
     if (!page) throw new Error('This Codex version cannot load earlier turns.');
     const older = this.runFromThread(run.thread, run.cwd, run.developerInstructions, {}, run.key);
     const { turns, entries } = this.flattenHistory(page.turns);
@@ -1100,8 +1174,9 @@ export class Agent {
           this.sealAssistant(run, turnId);
           const inputs = array(item.content);
           if (isExitCallback(item.clientId, inputs)) continue;
-          const user = preview ? this.projectUser(this.displayInputs(inputs), timestamp, item.id, inputs)
-            : this.userFromItem(run, item, timestamp);
+          const displayInputs = await this.compactImageInputs(inputs);
+          const user = preview ? this.projectUser(this.displayInputs(displayInputs), timestamp, item.id, inputs)
+            : this.userFromItem(run, { ...item, content: displayInputs }, timestamp);
           user.workStartedAtMs ??= hasUser ? start ?? end ?? undefined : turnTime(turn.startedAt) ?? start ?? end ?? undefined;
           user.workSteered ??= hasUser;
           hasUser = true;
@@ -1382,6 +1457,7 @@ export class Agent {
                 (updated !== undefined && Math.round(updated * 1000) !== Date.parse(target.modified));
               const prefetched = cached ?? (await first)?.page;
               page = !stale() ? prefetched : undefined;
+              if (stale()) this.preloads.delete(target.path);
               if (!page && !this.preloadDisabled) page = await this.readNativePage(target.id).catch(error => {
                 if (error instanceof Error && /no rollout found/i.test(error.message)) return { turns: [] };
                 throw error;
