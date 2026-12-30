@@ -284,3 +284,99 @@ test('no native active step never produces a synthetic checklist item, including
     await verify();
   } finally { await app.close(); await fixture.close(); }
 });
+
+test('plan bullets disclose their own activity, Escape dismisses one level, and tail following survives', async ({ page }) => {
+  const fixture = await createFixture();
+  const chat = fixture.codex.seedHistory(fixture.cwd, 40);
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
+  try {
+    await page.setViewportSize({ width: 1100, height: 650 });
+    await page.goto(`${app.url}/#${app.token}`);
+    await page.locator(`[data-session-path="${chat.id}"]`).click();
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    await prompt.fill('long-progress-checklist');
+    await prompt.press('Enter');
+    const pane = page.getByLabel('Conversation', { exact: true });
+    const log = page.locator('.work-log[data-work-state="working"]');
+    const checklist = log.getByRole('list', { name: 'Progress checklist' });
+    await expect(checklist).toBeVisible();
+    fixture.codex.addProgressCommand('first-step-command');
+    await expect(checklist.locator('.live-work-preview')).toContainText('first-step-command');
+    fixture.codex.updateProgress([
+      { step: 'Review the diff', status: 'completed' },
+      { step: 'Run tests', status: 'inProgress' },
+    ]);
+    for (let i = 0; i < 12; i++) fixture.codex.addProgressCommand(`test-command-${i}`);
+    await expect(checklist.locator('.live-work-preview')).toContainText('test-command-11');
+    const first = checklist.getByRole('button', { name: /Review the diff/ });
+    const second = checklist.getByRole('button', { name: /Run tests/ });
+    const header = log.locator('.work-log-toggle');
+    const distance = () => pane.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop);
+    const settle = async () => {
+      await page.waitForFunction(() => !document.getAnimations().some(animation => animation.id === 'canvas-work-disclosure' && animation.playState === 'running'));
+    };
+    await expect.poll(distance).toBeLessThan(2);
+    await first.click();
+    await expect(first).toHaveAttribute('aria-expanded', 'true');
+    await expect(second).toHaveAttribute('aria-expanded', 'false');
+    await expect(header).toHaveAttribute('aria-expanded', 'false');
+    await expect(first.locator('..').locator('.tool-block').filter({ hasText: 'first-step-command' })).toHaveCount(1);
+    await settle();
+    await expect.poll(distance).toBeLessThan(2);
+    await second.click();
+    await expect(second).toHaveAttribute('aria-expanded', 'true');
+    await expect(first).toHaveAttribute('aria-expanded', 'true');
+    await expect(second.locator('..').locator('.tool-block')).toHaveCount(12);
+    await settle();
+    await expect.poll(distance).toBeLessThan(2);
+    await second.locator('..').locator('.tool-block > summary').last().click();
+    const fullscreen = page.getByRole('dialog', { name: 'Expanded tool call' });
+    await expect(fullscreen).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(fullscreen).toBeHidden();
+    await expect(second).toHaveAttribute('aria-expanded', 'true');
+    await expect.poll(distance).toBeLessThan(2);
+    await page.keyboard.press('Escape');
+    await expect(second).toHaveAttribute('aria-expanded', 'false');
+    await expect(first).toHaveAttribute('aria-expanded', 'true');
+    await settle();
+    await expect.poll(distance).toBeLessThan(2);
+    await page.keyboard.press('Escape');
+    await expect(first).toHaveAttribute('aria-expanded', 'false');
+    await settle();
+    await expect.poll(distance).toBeLessThan(2);
+    await header.click();
+    await expect(header).toHaveAttribute('aria-expanded', 'true');
+    await settle();
+    await expect.poll(distance).toBeLessThan(2);
+    // A reader who has deliberately moved away from the tail must stay there.
+    await pane.evaluate(el => { el.scrollTop -= 350; });
+    await expect.poll(distance).toBeGreaterThan(250);
+    await second.click();
+    await expect(second).toHaveAttribute('aria-expanded', 'false');
+    await settle();
+    // The collapse may clamp to the bottom when there is insufficient content
+    // below the reader, but reopening must not start following the tail.
+    await second.click();
+    await expect(second).toHaveAttribute('aria-expanded', 'true');
+    await settle();
+    await expect.poll(distance).toBeGreaterThan(100);
+
+    // Grouped tool disclosures inside a plan bullet use the same tail policy.
+    for (const operation of ['lookup', 'fetch', 'verify']) fixture.codex.startProgressMcpTool('fixture', operation)();
+    const cluster = second.locator('..').locator('details.tool-cluster');
+    await expect(cluster).toHaveCount(1);
+    await page.getByRole('button', { name: 'Jump to latest' }).click();
+    await expect.poll(distance).toBeLessThan(2);
+    await cluster.locator(':scope > summary').click();
+    await expect(cluster).toHaveAttribute('open', '');
+    await expect(cluster.locator('.tool-block > summary').last()).toBeVisible();
+    await expect.poll(distance).toBeLessThan(2);
+    await cluster.locator(':scope > summary').click();
+    await expect(cluster).not.toHaveAttribute('open', '');
+    await expect.poll(distance).toBeLessThan(2);
+    expect(app.agent.view.transcript.busy).toBe(true);
+    expect(fixture.requests.filter(request => request.method === 'turn/interrupt')).toHaveLength(0);
+    fixture.releaseThoughts();
+  } finally { await page.close(); await app.close(); await fixture.close(); }
+});

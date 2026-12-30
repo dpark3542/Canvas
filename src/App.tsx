@@ -420,11 +420,12 @@ export function App() {
         // focused editors and pickers must not also change the work log.
         if (event.repeat || document.querySelector(':popover-open, .annotation-editor, .capability-picker') ||
             target?.closest('select, .session-header-edit')) return;
-        const open = [...document.querySelectorAll<HTMLButtonElement>('.conversation .work-log-toggle[aria-expanded="true"]')];
+        const open = [...document.querySelectorAll<HTMLButtonElement>('.conversation :is(.work-log-toggle, .progress-step-toggle[data-step-disclosed])[aria-expanded="true"]')];
         const focusedLog = focused?.closest('.work-log');
-        const control = open.find(button => button.closest('.work-log') === focusedLog) ??
-          open.reduce<HTMLButtonElement | undefined>((latest, button) =>
-            !latest || Number(button.dataset.workOpenedAt ?? 0) >= Number(latest.dataset.workOpenedAt ?? 0) ? button : latest, undefined);
+        const mostRecent = (buttons: HTMLButtonElement[]) => buttons.reduce<HTMLButtonElement | undefined>((latest, button) =>
+          !latest || Number(button.dataset.workOpenedAt ?? 0) >= Number(latest.dataset.workOpenedAt ?? 0) ? button : latest, undefined);
+        const control = open.find(button => focused?.closest('.progress-step-toggle') === button) ??
+          mostRecent(open.filter(button => button.closest('.work-log') === focusedLog)) ?? mostRecent(open);
         if (control) {
           event.preventDefault();
           control.click();

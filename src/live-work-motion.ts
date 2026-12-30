@@ -80,7 +80,7 @@ export function useLiveToolTransition(id: string | undefined) {
 
 // Use tool identity, not the rendered label or elapsed time. Opening a
 // disclosure, streaming output or revisiting a turn isn't a new call.
-export function useLiveWorkMotion(live: boolean, toolIds: string[], disclosed: boolean) {
+export function useLiveWorkMotion(live: boolean, toolIds: string[], disclosureKey: string, restorePosition: () => void) {
   const root = useRef<HTMLElement>(null);
   const known = useRef<Set<string> | undefined>(undefined);
   const toolsKey = JSON.stringify(toolIds);
@@ -100,11 +100,12 @@ export function useLiveWorkMotion(live: boolean, toolIds: string[], disclosed: b
     if (from === undefined || !element) return;
     disclosureMotion.current?.cancel();
     disclosureMotion.current = undefined;
-    if (reducedMotion()) return;
+    if (reducedMotion()) { restorePosition(); return; }
     const to = element.getBoundingClientRect().height;
     if (Math.abs(from - to) < 1) {
       const body = element.querySelector<HTMLElement>('.work-log-details, .live-work-preview, .progress-checklist');
       if (body) animateActivityArrival(body);
+      restorePosition();
       return;
     }
     const motion = element.animate([
@@ -113,7 +114,11 @@ export function useLiveWorkMotion(live: boolean, toolIds: string[], disclosed: b
     ], { duration: 180, easing });
     motion.id = 'canvas-work-disclosure';
     disclosureMotion.current = motion;
-  }, [disclosed]);
+    // The brief intrinsic-layout change can clamp scrollTop before the animation
+    // restores the original height. Correct it before a scroll event mistakes
+    // that clamp for an intentional departure from the tail.
+    restorePosition();
+  }, [disclosureKey]);
 
 
   useLayoutEffect(() => {

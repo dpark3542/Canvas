@@ -249,6 +249,9 @@ button.work-log-toggle:hover { background: none; color: var(--text); }
 .progress-checklist { list-style: none; padding-inline-start: 16px; }
 .progress-checklist > li { min-width: 0; overflow-wrap: anywhere; }
 .progress-step-row { display: flex; align-items: center; gap: 8px; }
+button.progress-step-toggle { color: inherit; font: inherit; text-align: left; padding-inline: 0; width: 100%; }
+button.progress-step-toggle:hover { background: none; color: var(--text); }
+.progress-step-toggle[aria-expanded="true"] .disclosure-chevron { transform: rotate(90deg); }
 .progress-step-duration { font-variant-numeric: tabular-nums; color: var(--muted); white-space: nowrap; }
 .activity-surface .progress-step-activity { margin-block: var(--activity-row-gap) 0; padding-inline-start: 30px; }
 .live-work-preview { display: flex; align-items: center; min-width: 0; }

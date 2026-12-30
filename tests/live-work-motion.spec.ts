@@ -207,7 +207,13 @@ test('one-call Working and Worked disclosures transition from their actual curre
       const low = Math.min(before.height, after.height), high = Math.max(before.height, after.height);
       expect(Math.min(...frames.map(f => f.height))).toBeGreaterThanOrEqual(low - 1);
       expect(Math.max(...frames.map(f => f.height))).toBeLessThanOrEqual(high + 1);
-      expect(Math.max(...frames.map(f => Math.abs(f.top - before.top)))).toBeLessThanOrEqual(1);
+      // At the tail, the bottom edge stays fixed after ResizeObserver corrects
+      // the scroll position. rAF samples precede that correction in each frame.
+      expect(Math.abs(after.top + after.height - before.top - before.height)).toBeLessThanOrEqual(1);
+      await expect.poll(() => log.evaluate(el => {
+        const scroller = el.closest('.conversation')!;
+        return scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop;
+      })).toBeLessThan(2);
       if (high - low > 10) {
         expect(frames.some(f => f.height > low + 2 && f.height < high - 2)).toBe(true);
       }

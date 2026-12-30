@@ -556,13 +556,23 @@ function groupActivity(steps: ActivityStep[], messages: Message[], tools: Transc
   return clusters;
 }
 
+// Explicit disclosures share the conversation's current reading/following policy.
+const WorkDisclosure = createContext<{
+  prepare: (control: HTMLElement) => void; restore: () => void; clearPins: (steps: ActivityStep[]) => void;
+}>({ prepare: () => {}, restore: () => {}, clearPins: () => {} });
+
 function WorkLog({ group, state, messages, offset, tools, argumentText, now, expanded, pins, onToggle, onInspect }: {
   group: ActivityGroup; state: WorkState; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText'];
-  now: number; expanded: boolean; pins: Set<string>; onToggle: (control: HTMLElement) => void; onInspect: (key: string) => void;
+  now: number; expanded: boolean; pins: Set<string>; onToggle: (control: HTMLElement, close: boolean) => void; onInspect: (key: string) => void;
 }) {
+  const { prepare: prepareDisclosure, restore: restoreDisclosure, clearPins } = useContext(WorkDisclosure);
+  const [stepOverrides, setStepOverrides] = useState(new Map<string, boolean>());
   const steps = visibleActivitySteps(group.steps, messages);
   const checklist = group.checklist;
-  const disclosed = (steps.length > 0 || !!checklist?.length) && (expanded || steps.some(step => pins.has(step.key)));
+  const orderedChecklist = group.checklistActivity?.rows ?? [];
+  const ordinary = group.checklistActivity?.ordinary ?? [];
+  const pinned = (activity: ActivityStep[]) => activity.some(step => pins.has(step.key));
+  const disclosed = (steps.length > 0 || !!checklist?.length) && (expanded || pinned(checklist?.length ? ordinary : steps));
   const live = state.kind === 'working';
   const latest = live ? steps.at(-1) : undefined;
   const note = state.kind === 'working' ? state.note : undefined;
@@ -584,29 +594,42 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
         {() => <ActivityStack className="activity-children" inset>{cluster.steps.map(row)}</ActivityStack>}
       </Disclosure>;
   });
-  const orderedChecklist = group.checklistActivity?.rows ?? [];
-  const ordinary = group.checklistActivity?.ordinary ?? [];
   const ordinaryPreview = group.checklistActivity?.preview;
   const rootTools = new Set(steps.flatMap(step => {
     const block = activityBlock(step, messages);
     return block?.type === 'toolCall' ? [block.id] : [];
   }));
   const nestedTools = live ? Object.keys(tools).filter(id => id.includes('/') && rootTools.has(id.split('/', 1)[0])) : [];
-  const workMotion = useLiveWorkMotion(live, [...rootTools, ...nestedTools].sort(), disclosed);
+  const stepKey = (item: typeof orderedChecklist[number]) => JSON.stringify([item.index, item.names]);
+  const stepOpen = (item: typeof orderedChecklist[number]) => pinned(item.activity) || (stepOverrides.get(stepKey(item)) ?? disclosed);
+  const showChecklist = live || disclosed || orderedChecklist.some(item => item.activity.length && stepOpen(item));
+  const workMotion = useLiveWorkMotion(live, [...rootTools, ...nestedTools].sort(), JSON.stringify([disclosed, orderedChecklist.map(item => [stepKey(item), stepOpen(item)])]), restoreDisclosure);
   const preview = !note && latest && !disclosed ? <LiveActivityPreview step={latest} messages={messages} tools={tools} offset={offset} /> : undefined;
-  const checklistView = (live || disclosed) && <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
+  const checklistView = showChecklist && <ul className="activity-stack progress-checklist" role="list" aria-label="Progress checklist">
     {orderedChecklist.map(item => {
-      const { names, status, index, activity: rows, shared } = item;
+      const { names, status, activity: rows, shared } = item;
       const active = status === 'inProgress' && live;
       const duration = formatDuration(checklistRowDuration(item, now));
-      const nestedPreview = item.preview && !disclosed && !note ? <LiveActivityPreview step={item.preview} messages={messages} tools={tools} offset={offset} /> : undefined;
-      return <li key={index} data-step-status={status}>
-        <div className="activity-row progress-step-row" title={shared ? 'Shared activity; individual step attribution unavailable' : undefined}>
-          <StatusBadge state={status === 'completed' ? 'read' : active ? 'working' : 'open'} />
-          <span><span className="sr-only">{status === 'completed' ? 'Completed: ' : active ? 'In progress: ' : 'Not completed: '}</span>{names.join('; ')}</span>
-          {duration && <span className="progress-step-duration" title={item.durationKind === 'window' ? 'Observed group window' : 'Time on step'} aria-label={`${item.durationKind === 'window' ? 'Observed batch window' : 'Time on step'}: ${duration}`}>{duration}</span>}
-        </div>
-        {disclosed && rows.length ? <ActivityStack className="progress-step-activity">{activityRows(rows)}</ActivityStack> :
+      const open = rows.length > 0 && stepOpen(item);
+      const individuallyOpen = open && (!disclosed || stepOverrides.get(stepKey(item)) === true);
+      const nestedPreview = item.preview && !open && !note ? <LiveActivityPreview step={item.preview} messages={messages} tools={tools} offset={offset} /> : undefined;
+      const label = <>
+        <StatusBadge state={status === 'completed' ? 'read' : active ? 'working' : 'open'} />
+        <span><span className="sr-only">{status === 'completed' ? 'Completed: ' : active ? 'In progress: ' : 'Not completed: '}</span>{names.join('; ')}</span>
+        {duration && <span className="progress-step-duration" title={item.durationKind === 'window' ? 'Observed group window' : 'Time on step'} aria-label={`${item.durationKind === 'window' ? 'Observed batch window' : 'Time on step'}: ${duration}`}>{duration}</span>}
+      </>;
+      const title = shared ? 'Shared activity; individual step attribution unavailable' : undefined;
+      return <li key={stepKey(item)} data-step-status={status}>
+        {rows.length ? <button type="button" className="activity-row progress-step-row progress-step-toggle" title={title}
+          aria-expanded={open} data-step-disclosed={individuallyOpen || undefined} onClick={event => {
+            if (!open) event.currentTarget.dataset.workOpenedAt = String(performance.now());
+            prepareDisclosure(event.currentTarget);
+            workMotion.prepareDisclosure();
+            if (open) clearPins(rows);
+            setStepOverrides(old => new Map(old).set(stepKey(item), !open));
+          }}>{label}<span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></button> :
+          <div className="activity-row progress-step-row" title={title}>{label}</div>}
+        {open ? <ActivityStack className="progress-step-activity">{activityRows(rows)}</ActivityStack> :
           nestedPreview ? <ActivityStack className="progress-step-activity">{nestedPreview}</ActivityStack> : null}
       </li>;
     })}
@@ -614,14 +637,14 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   return <ActivityStack as="section" ref={workMotion.root} className="activity-surface work-log" data-work-id={group.id} data-work-state={state.kind}>
     {(steps.length || checklist?.length) ? <button type="button" className="work-log-toggle activity-row" aria-expanded={disclosed} onClick={event => {
       if (!disclosed) event.currentTarget.dataset.workOpenedAt = String(performance.now());
-      workMotion.prepareDisclosure(); onToggle(event.currentTarget);
+      workMotion.prepareDisclosure(); setStepOverrides(new Map()); onToggle(event.currentTarget, disclosed);
     }} title={disclosed ? 'Hide activity' : 'Show activity'}>
       <span>{label}</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span>
     </button> : <div className="work-log-toggle activity-row" role="status">{label}</div>}
     {checklist?.length ? <>
       {!disclosed && !note && ordinaryPreview && <LiveActivityPreview step={ordinaryPreview} messages={messages} tools={tools} offset={offset} />}
       {disclosed && ordinary.length > 0 && <ActivityStack className="work-log-details">{activityRows(ordinary)}</ActivityStack>}
-      {(live || disclosed) && checklistView}
+      {checklistView}
       {note && <div className="activity-row live-work-preview" role="status">{note}</div>}
     </> : <>
       {note && !disclosed && <div className="activity-row live-work-preview" role="status">{note}</div>}
@@ -634,7 +657,7 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
 const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, eagerImages, now, canRewrite, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
   sessionId?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
   busy: boolean; eagerImages: boolean; now: number; canRewrite: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void; bookmark?: BookmarkControl;
-  onExpand: (group: ActivityGroup, anchor: HTMLElement) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit, rect: DOMRect) => void;
+  onExpand: (group: ActivityGroup, anchor: HTMLElement, close: boolean) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit, rect: DOMRect) => void;
 }) {
   const key = messageKey(message, position);
   const label = message.role === 'user' ? 'You' : message.role === 'assistant' ? 'Codex' : message.role;
@@ -668,7 +691,7 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
     </ul>}
     {message.role === 'assistant' ? <>
       {entries.map(entry => entry.kind === 'work'
-        ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
+        ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={(anchor, close) => onExpand(entry.group, anchor, close)} onInspect={onInspect} />
         : (() => {
           const block = assistant?.content[entry.block];
           // Phase-less native replies are already displayed as answer prose.
@@ -784,7 +807,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     if (messageJumpFrame.current !== undefined) cancelAnimationFrame(messageJumpFrame.current);
     messageJumpFrame.current = undefined;
   }
-  function restorePosition() {
+  function restorePosition(fromDisclosure = false) {
     const element = scroller.current;
     if (!element) return;
     // Keyboard navigation owns the scroll position until its animation
@@ -793,7 +816,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     const previousTop = element.scrollTop;
     // A programmatic/user scroll can arrive between browser paint and React's
     // onScroll callback. Detect it before deciding whether to follow new output.
-    if (Math.abs(previousTop - lastScroll.current) > 1) {
+    if (!fromDisclosure && Math.abs(previousTop - Math.min(lastScroll.current, Math.max(0, element.scrollHeight - element.clientHeight))) > 1) {
       const remaining = element.scrollHeight - previousTop - element.clientHeight;
       sticking.current = remaining < 80;
       if (!sticking.current) rememberAnchor();
@@ -806,7 +829,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     else if (previous) {
       element.scrollTop = previous.top + inner.current!.offsetHeight - previous.height;
     } else if (anchor.current?.node.isConnected) element.scrollTop += anchor.current.node.getBoundingClientRect().top - element.getBoundingClientRect().top - anchor.current.top;
-    if (Math.abs(element.scrollTop - previousTop) > .5) restoredScrollTop.current = element.scrollTop;
+    if (fromDisclosure || Math.abs(element.scrollTop - previousTop) > .5 || Math.abs(previousTop - lastScroll.current) > .5) restoredScrollTop.current = element.scrollTop;
     const remaining = element.scrollHeight - element.scrollTop - element.clientHeight;
     setCanJumpToLatest(remaining > 96);
     reading.current(remaining < 2);
@@ -836,14 +859,14 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     followedSend.current = followSent;
     jumpToLatest();
   }, [followSent, jumpToLatest]);
-  useLayoutEffect(restorePosition, [offset, transcript.messages, transcript.tools, transcript.busy, expanded, pins, reviewIndex]);
+  useLayoutEffect(() => restorePosition(), [offset, transcript.messages, transcript.tools, transcript.busy, expanded, pins, reviewIndex]);
   useEffect(() => {
     const element = scroller.current!;
     if (sticking.current) {
       element.scrollTop = element.scrollHeight; lastScroll.current = element.scrollTop;
       reading.current(true);
     }
-    const observer = new ResizeObserver(restorePosition);
+    const observer = new ResizeObserver(() => restorePosition());
     observer.observe(inner.current!); observer.observe(scroller.current!);
     return () => observer.disconnect();
   }, []);
@@ -1035,7 +1058,8 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     const turn = plan.byMessage.get(index);
     if (!turn) return;
     // A deliberate text selection must remain stationary while output grows.
-    if (window.getSelection()?.anchorNode && scroller.current?.contains(window.getSelection()!.anchorNode)) { sticking.current = false; rememberAnchor(); }
+    const selection = window.getSelection();
+    if (selection && !selection.isCollapsed && selection.anchorNode && scroller.current?.contains(selection.anchorNode)) { sticking.current = false; rememberAnchor(); }
     const toolId = sourceKey.split('|tool:')[1]?.split('|')[0];
     const activityKey = toolId ? turn.steps.find(step => {
       const message = visible[step.message];
@@ -1092,17 +1116,27 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     const anchored = note.anchor ? source + note.anchor.sourceKey.slice(key!.length) : undefined;
     return { source, anchored, ready: prepare(anchored ?? source) };
   }
-  function toggleWork(group: ActivityGroup, control: HTMLElement) {
+  const prepareWorkDisclosure = useCallback((control: HTMLElement) => {
     const element = scroller.current;
-    // Expanding activity is an explicit reading action: keep its control in
-    // place instead of treating the newly mounted content as live output.
-    if (element) {
-      sticking.current = false;
-      restoredScrollTop.current = undefined;
-      anchor.current = { node: control, top: control.getBoundingClientRect().top - element.getBoundingClientRect().top };
+    if (!element) return;
+    // Honor a scroll that has occurred before its scroll event is delivered.
+    if (Math.abs(element.scrollTop - lastScroll.current) > 1) {
+      sticking.current = element.scrollHeight - element.scrollTop - element.clientHeight < 80;
+      lastScroll.current = element.scrollTop;
     }
-    const close = expanded.has(group.id) || group.steps.some(step => pins.has(step.key));
-    if (close) setPins(old => new Set([...old].filter(key => !group.steps.some(step => key === step.key || key.startsWith(`${step.key}|`)))));
+    if (!sticking.current) anchor.current = { node: control, top: control.getBoundingClientRect().top - element.getBoundingClientRect().top };
+  }, []);
+  const restoreWorkDisclosure = useCallback(() => restorePosition(true), [offset]);
+  const clearWorkPins = useCallback((steps: ActivityStep[]) => {
+    setPins(old => {
+      const next = new Set([...old].filter(key => !steps.some(step => key === step.key || key.startsWith(`${step.key}|`))));
+      return next.size === old.size ? old : next;
+    });
+  }, []);
+  const workDisclosure = useMemo(() => ({ prepare: prepareWorkDisclosure, restore: restoreWorkDisclosure, clearPins: clearWorkPins }), [prepareWorkDisclosure, restoreWorkDisclosure, clearWorkPins]);
+  function toggleWork(group: ActivityGroup, control: HTMLElement, close: boolean) {
+    prepareWorkDisclosure(control);
+    if (close) clearWorkPins(group.steps);
     setExpanded(old => {
       const next = new Set(old);
       if (close) next.delete(group.id); else next.add(group.id);
@@ -1110,12 +1144,14 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     });
   }
   const linkScope = useMemo(() => ({ cwd, sshHost: vscodeSSHHost }), [cwd, vscodeSSHHost]);
-  return <LocalFileLinkScope.Provider value={linkScope}><McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><LiveToolInspection.Provider value={setLiveInspector}><div className="conversation-region"><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
+  return <LocalFileLinkScope.Provider value={linkScope}><McpIconScope sessionId={sessionId} overrides={mcpIconOverrides}><LiveToolInspection.Provider value={setLiveInspector}><WorkDisclosure.Provider value={workDisclosure}><div className="conversation-region"><div ref={scroller} className="conversation" tabIndex={0} aria-label="Conversation" onScroll={() => {
     const element = scroller.current!;
     setCanJumpToLatest(element.scrollHeight - element.scrollTop - element.clientHeight > 96);
     // A delayed scroll event from our prepend/resize correction must not replace
     // the retained anchor after an intervening intrinsic-size change.
     if (restoredScrollTop.current !== undefined && Math.abs(element.scrollTop - restoredScrollTop.current) < 1) return;
+    // A shrinking disclosure can clamp scrollTop without a user scroll.
+    if (lastScroll.current > element.scrollHeight - element.clientHeight && element.scrollTop === Math.max(0, element.scrollHeight - element.clientHeight)) return;
     stopMessageAnimation();
     restoredScrollTop.current = undefined;
     messageJump.current = undefined;
@@ -1149,10 +1185,10 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         const isCurrent = turn === current;
         const preceding = plan.beforeUser.get(index);
         return <Fragment key={messageKey(message, offset + index)}>
-          {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
+          {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={expanded.has(preceding.id)} pins={pins} onToggle={(control, close) => toggleWork(preceding, control, close)} onInspect={inspect} />}
           <MessageView sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} eagerImages={isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
       })}
-      {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={false} pins={pins} onToggle={() => {}} onInspect={inspect} />}
+      {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={expanded.has(plan.work.group.id)} pins={pins} onToggle={(control, close) => { if (plan.work.kind === 'footer') toggleWork(plan.work.group, control, close); }} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}
       {transcript.queued.followUp.map(({ id, text }) => <QueuedMessage key={id} text={text} disabled={dequeueDisabled} onDequeue={() => onDequeue(id)} />)}
     </div>
@@ -1162,5 +1198,5 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
     {sessionId && <button type="button" className="jump-to-latest" data-visible={canJumpToLatest} aria-label="Jump to latest"
       aria-hidden={!canJumpToLatest || undefined} tabIndex={canJumpToLatest ? 0 : -1} title="Jump to latest"
       onClick={() => jumpToLatest(true)}><Icon name="arrow" size={19} style={{ transform: 'rotate(180deg)' }} /></button>}
-  </div></LiveToolInspection.Provider></McpIconScope></LocalFileLinkScope.Provider>;
+  </div></WorkDisclosure.Provider></LiveToolInspection.Provider></McpIconScope></LocalFileLinkScope.Provider>;
 }
