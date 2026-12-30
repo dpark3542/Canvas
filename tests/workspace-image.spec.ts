@@ -141,3 +141,50 @@ test('final reply starts complete image loads during streaming and displays the 
     release(); fixture.releaseThoughts(); await page.close(); await app.close(); await fixture.close();
   }
 });
+
+
+test('phase-less replies render each unfinished image stage without raw Markdown or premature requests', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'image-unphased'), dev: true, codex: fixture.codex });
+  const requested: string[] = [];
+  try {
+    await writeFile(join(fixture.cwd, 'plot(1).png'), testPng);
+    await page.route('**/api/chat-image?*', route => {
+      requested.push(new URL(route.request().url()).searchParams.get('path')!);
+      return route.continue();
+    });
+    await page.goto(`${app.url}/#${app.token}`);
+    await newUnsortedChat(page);
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill('stream-image-unphased-fixture');
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    const answer = page.locator('article.assistant').last();
+    const image = answer.locator('.embedded-image-block[data-image-label="Phase-less image"]');
+    const pending = async () => {
+      await expect(image.getByRole('status')).toHaveText('Loading image…');
+      await expect(image.locator('img')).toHaveCount(0);
+      await expect(answer).not.toContainText('![Phase-less image]');
+      expect(requested).toEqual([]);
+      expect(app.agent.view.transcript.busy).toBe(true);
+    };
+    await pending();
+    await image.evaluate(el => { el.setAttribute('data-test-original-box', 'true'); });
+    for (const delta of ['(', './plot(', '1)', '.png']) {
+      fixture.codex.extendHeldMessage(delta);
+      // Keep each intermediate chunk on screen rather than coalescing
+      // all four updates before React gets a chance to commit it.
+      await page.waitForTimeout(100);
+      await pending();
+    }
+    fixture.codex.extendHeldMessage(')');
+    await expect(image).toHaveAttribute('data-image-state', 'loaded');
+    await expect(image).toHaveAttribute('data-test-original-box', 'true');
+    await expect.poll(() => requested).toEqual(['./plot(1).png']);
+    expect(app.agent.view.transcript.busy).toBe(true);
+    fixture.releaseThoughts();
+    await expect.poll(() => app.agent.view.transcript.busy).toBe(false);
+    await expect(image).toHaveAttribute('data-image-state', 'loaded');
+    expect(requested).toEqual(['./plot(1).png']);
+  } finally {
+    fixture.releaseThoughts(); await page.close(); await app.close(); await fixture.close();
+  }
+});

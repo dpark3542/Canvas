@@ -688,15 +688,15 @@ export class FakeCodex implements CodexRpc {
       if (this.releaseRequested.delete(thread.id)) this.release();
       return;
     }
-    if (prompt === 'stream-image-fixture') {
+    if (prompt === 'stream-image-fixture' || prompt === 'stream-image-unphased-fixture') {
       const commentary: Item = { type: 'agentMessage', id: this.id('message'), text: '![Commentary](./commentary.png)', phase: 'commentary' };
       turn.items.push(commentary);
       this.emit('item/started', { threadId: thread.id, turnId: turn.id, item: copy(commentary) });
       this.emit('item/completed', { threadId: thread.id, turnId: turn.id, item: copy(commentary) });
-      const agent: Item = { type: 'agentMessage', id: this.id('message'), text: '', phase: 'final_answer' };
+      const agent: Item = { type: 'agentMessage', id: this.id('message'), text: '', ...(prompt === 'stream-image-fixture' ? { phase: 'final_answer' } : {}) };
       turn.items.push(agent);
       this.emit('item/started', { threadId: thread.id, turnId: turn.id, item: copy(agent) });
-      agent.text = '![Delayed image](./slow.png)\n\n![Second image](./second';
+      agent.text = prompt === 'stream-image-fixture' ? '![Delayed image](./slow.png)\n\n![Second image](./second' : 'Before image.\n\n![Phase-less image]';
       this.emit('item/agentMessage/delta', { threadId: thread.id, turnId: turn.id, itemId: agent.id, delta: agent.text });
       this.held.set(thread.id, { thread, turn, agent });
       return;

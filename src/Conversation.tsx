@@ -3,7 +3,7 @@ import { reasoningSummaryRows } from './reasoning.ts';
 import { workspaceFileLink } from './workspaceFileLink';
 import { createContext, useContext, Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { createPortal } from 'react-dom';
-import { Streamdown, defaultComponents, defaultRehypePlugins, extractTableDataFromElement, tableDataToMarkdown, useIsCodeFenceIncomplete, StreamdownContext, type Components } from 'streamdown';
+import { Streamdown, defaultComponents, defaultRehypePlugins, defaultRemarkPlugins, extractTableDataFromElement, tableDataToMarkdown, useIsCodeFenceIncomplete, StreamdownContext, type Components } from 'streamdown';
 import type { Root, RootContent } from 'hast';
 import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
@@ -24,6 +24,7 @@ import { McpIconScope, McpServerIcon, useMcpToolTitle } from './McpServerIcon.ts
 import { useLiveToolTransition, useLiveWorkMotion } from './live-work-motion.ts';
 import { focusLiveTool } from './box-focus.ts';
 import { CopyButton } from './CopyButton.tsx';
+import { remarkPendingImages } from './streaming-images.ts';
 import { EmbeddedImage } from './EmbeddedImage.tsx';
 import { EmbeddedVideo, isWorkspaceVideoPath, WorkspaceVideo } from './WorkspaceVideo.tsx';
 import { Tikz } from './Tikz.tsx';
@@ -229,6 +230,8 @@ function imageSourceError(src?: string): keyof typeof imageErrors {
   return /^data:/i.test(source) ? 'data' : /^http:\/\//i.test(source) ? 'http' : 'source';
 }
 const standardRehype = Object.values(defaultRehypePlugins);
+const standardRemark = Object.values(defaultRemarkPlugins);
+const streamingRemark = [...standardRemark, remarkPendingImages];
 // Resolve Markdown destinations before Streamdown normalizes relative URLs to
 // browser-root paths. Workspace paths are not browser URLs.
 function embedWorkspaceReferences(session?: string, cwd?: string) {
@@ -260,21 +263,21 @@ function embedWorkspaceReferences(session?: string, cwd?: string) {
     visit(tree);
   };
 }
-const ImageScope = createContext<{ imageSession?: string; mediaSession?: string; eagerImages: boolean; streaming: boolean } | undefined>(undefined);
+const ImageScope = createContext<{ imageSession?: string; eagerImages: boolean; streaming: boolean } | undefined>(undefined);
 function MarkdownImage({ src, alt, title }: ComponentProps<typeof defaultComponents.img>) {
-  const { imageSession, mediaSession, eagerImages, streaming } = useContext(ImageScope) ?? { eagerImages: false, streaming: false };
-  if (mediaSession && src?.startsWith(chatVideoEndpoint)) {
+  const { imageSession, eagerImages, streaming } = useContext(ImageScope) ?? { eagerImages: false, streaming: false };
+  if (imageSession && src?.startsWith(chatVideoEndpoint)) {
     const query = new URLSearchParams(src.slice(chatVideoEndpoint.length));
     const path = query.get('path');
-    if (query.get('session') === mediaSession && path && isWorkspaceVideoPath(path)) {
-      return <WorkspaceVideo key={src} thread={mediaSession} path={path} title={alt || title} />;
+    if (query.get('session') === imageSession && path && isWorkspaceVideoPath(path)) {
+      return <WorkspaceVideo key={src} thread={imageSession} path={path} title={alt || title} />;
     }
   }
-  if (imageSession && (!mediaSession || src === pendingImageMarker || src === 'streamdown:incomplete-image')) {
+  if (imageSession && (src === pendingImageMarker || src === 'streamdown:incomplete-image')) {
     return streaming ? <EmbeddedImage alt={alt ?? ''} title={title} />
       : <span className="image-unavailable image-embed-error" title={alt || title}>Incomplete image link.</span>;
   }
-  if (mediaSession) {
+  if (imageSession) {
     const remote = remoteMedia(src);
     if (remote && /\.(?:mp4|webm)$/i.test(remote.pathname)) {
       return <EmbeddedVideo key={remote.href} src={remote.href} title={alt || title} />;
@@ -330,7 +333,7 @@ function MarkdownTable({ node: _node, children, ...props }: ComponentProps<typeo
       text={() => table.current ? tableDataToMarkdown(extractTableDataFromElement(table.current)) : ''} />
   </div>;
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, streamImages = false, eagerImages = false, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; streamImages?: boolean; eagerImages?: boolean; diagrams?: boolean; userAuthored?: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, eagerImages = false, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; eagerImages?: boolean; diagrams?: boolean; userAuthored?: boolean }) {
   const { cwd: fileCwd, sshHost: vscodeSSHHost } = useContext(LocalFileLinkScope) ?? {};
   const source = useMemo(() => {
     let value = text;
@@ -340,10 +343,9 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     }
     return normalizeMarkdownSource(value, userAuthored);
   }, [capabilities, text, userAuthored]);
-  const mediaSession = !streaming || streamImages ? imageSession : undefined;
   const linkCwd = streaming ? undefined : fileCwd;
-  const rehypePlugins = useMemo(() => (mediaSession || linkCwd)
-    ? [embedWorkspaceReferences(mediaSession, linkCwd), ...standardRehype] : standardRehype, [mediaSession, linkCwd]);
+  const rehypePlugins = useMemo(() => (imageSession || linkCwd)
+    ? [embedWorkspaceReferences(imageSession, linkCwd), ...standardRehype] : standardRehype, [imageSession, linkCwd]);
   const components = useMemo<Components>(() => ({
     pre: MarkdownPre,
     table: MarkdownTable,
@@ -365,8 +367,8 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
       if (!url) return <>{children}</>;
       return <a href={url.href} title={title ?? url.href} target={url.protocol === 'mailto:' ? undefined : '_blank'} rel="noopener noreferrer">{children}</a>;
     },
-  }), [capabilities, imageSession, mediaSession, eagerImages, fileCwd, vscodeSSHHost, streaming, text]);
-  const imageScope = useMemo(() => ({ imageSession, mediaSession, eagerImages: eagerImages || streaming, streaming }), [imageSession, mediaSession, eagerImages, streaming]);
+  }), [capabilities, imageSession, eagerImages, fileCwd, vscodeSSHHost, streaming, text]);
+  const imageScope = useMemo(() => ({ imageSession, eagerImages: eagerImages || streaming, streaming }), [imageSession, eagerImages, streaming]);
   const root = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (!bookmark || !root.current) return;
@@ -417,7 +419,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     addButtons();
     return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
   }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} codeBlockMaxHeight="var(--canvas-code-max-height, 400px)" lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
+  return <div ref={root} data-bookmark-source={bookmark?.source}><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} remarkPlugins={streaming && imageSession ? streamingRemark : standardRemark} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} codeBlockMaxHeight="var(--canvas-code-max-height, 400px)" lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 export type AnnotationEdit = { position: number; index: number };
@@ -669,6 +671,9 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
         ? <WorkLog key={entry.group.id} group={entry.group} state={workState(entry.group, work)} messages={messages} offset={offset} tools={tools} argumentText={argumentText} now={now} expanded={expanded.has(entry.group.id)} pins={pins} onToggle={anchor => onExpand(entry.group, anchor)} onInspect={onInspect} />
         : (() => {
           const block = assistant?.content[entry.block];
+          // Phase-less native replies are already displayed as answer prose.
+          // Use the same media policy while streaming and after completion;
+          // explicitly identified commentary never gets an image session.
           const itemId = block?.type === 'text' ? block.itemId : undefined;
           const sourceKey = `${key}|${entry.block}`;
           const notes = itemId ? (reviewIndex.get(itemId) ?? []).filter(note => {
@@ -677,7 +682,7 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
           }) : noReviewAnnotations;
           return <Fragment key={entry.block}>
             <div className="answer-block" data-annotation-source={sourceKey}><Markdown text={entry.text} streaming={streaming} imageSession={block?.type === 'text' && block.phase === 'commentary' ? undefined : sessionId}
-              streamImages={block?.type === 'text' && ['final_answer', 'finalAnswer'].includes(block.phase ?? '')} eagerImages={eagerImages} bookmark={bookmarkFor(`assistant:${entry.block}`, itemId)} />
+              eagerImages={eagerImages} bookmark={bookmarkFor(`assistant:${entry.block}`, itemId)} />
               {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
             </div>
             {!!notes.length && <ul className="sent-annotations reviewer-annotations" aria-label="Reviewer annotations" data-selection-ignore>{notes.map(note => {
