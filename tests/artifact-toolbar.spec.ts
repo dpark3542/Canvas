@@ -37,11 +37,10 @@ test('inline artifacts are centered and borderless with hover and keyboard-only 
     await expect(diagram).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
     await expect(reply.locator('.block-bookmark')).toHaveCount(0);
     await page.mouse.move(5, 5);
-    for (const box of [imageBox, code, diagram, table]) {
+    for (const [box, content] of [[imageBox, 'img'], [code, '[data-streamdown="code-block-body"]'], [diagram, '.mermaid-stage'], [table, '.table-stage']] as const) {
       const expand = box.getByRole('button', { name: /^Expand / });
       await expect(expand).toHaveCSS('opacity', '0');
       await expect(box).toHaveCSS('border-top-width', '0px');
-      await expect(box).toHaveCSS('padding-top', '0px');
       const before = await box.boundingBox();
       const center = await box.evaluate(el => {
         const box = el.getBoundingClientRect(), markdown = el.closest('.markdown')!.getBoundingClientRect();
@@ -50,6 +49,11 @@ test('inline artifacts are centered and borderless with hover and keyboard-only 
       expect(center).toBeLessThan(2);
       await box.hover();
       await expect(expand).toHaveCSS('opacity', '1');
+      const contentBounds = await box.locator(content).boundingBox();
+      for (const action of await box.locator('.canvas-box-expand, .block-copy, .mermaid-controls').all()) {
+        const actionBounds = await action.boundingBox();
+        expect(actionBounds!.y + actionBounds!.height).toBeLessThanOrEqual(contentBounds!.y);
+      }
       const after = await box.boundingBox();
       expect(after?.width).toBe(before?.width);
       expect(after?.height).toBe(before?.height);

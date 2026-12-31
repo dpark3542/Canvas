@@ -4,8 +4,7 @@
   line-height: 1; box-shadow: 0 1px 4px #0001; cursor: pointer;
 }
 .canvas-box-expand:hover, .canvas-box-close:hover { color: var(--text); background: var(--hover); }
-/* Each existing action stays owned by its renderer. Adjacent slots make one
-   continuous floating toolbar without moving React or native controls. */
+/* Reserve a strip above each inline artifact so its actions never cover content. */
 :is([data-focus-box], [data-streamdown="code-block"],
     [data-streamdown="table-wrapper"], [data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram) {
   --artifact-action: 30px;
@@ -16,12 +15,22 @@
 }
 :has(> .canvas-box-expand) { --artifact-expand-width: var(--artifact-action); }
 :has(> .block-copy) { --artifact-copy-width: var(--artifact-action); }
+[data-focus-box]:not([data-box-expanded]):not(.tool-block) {
+  padding-block-start: calc(var(--artifact-action) + 4px);
+  min-width: min(100%, calc(var(--artifact-action) + 8px));
+}
+[data-streamdown="mermaid-block"][data-focus-box]:not([data-box-expanded]) {
+  min-width: min(100%, calc(5 * var(--artifact-action) + 8px));
+}
+[data-focus-box]:not([data-box-expanded]) > .image-loading {
+  inset-block-start: calc(var(--artifact-action) + 4px);
+}
 :is([data-focus-box], [data-streamdown="code-block"],
     [data-streamdown="table-wrapper"], [data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram):is(:hover, :has(:focus-visible), [data-box-expanded]) {
   --artifact-visibility: 1;
 }
 :is(.block-copy, .canvas-box-expand) {
-  position: absolute; z-index: 3; inset-block-start: 4px;
+  position: absolute; z-index: 3; inset-block-start: 0;
   display: grid; place-items: center; width: var(--artifact-action); height: var(--artifact-action); padding: 0;
   color: var(--text); background: var(--bubble); border: 0; border-radius: 0; box-shadow: none;
   line-height: 1; opacity: var(--artifact-visibility); font-size: 18px;
@@ -35,7 +44,7 @@
 .block-copy:disabled { color: var(--muted); opacity: var(--artifact-visibility); }
 :is(.block-copy, .canvas-box-expand):focus-visible { z-index: 4; outline-offset: -2px; }
 .markdown [data-streamdown="mermaid-block"]:not([data-box-expanded]) .mermaid-controls {
-  position: absolute; z-index: 3; inset-block-start: 4px;
+  position: absolute; z-index: 3; inset-block-start: 0;
   inset-inline-end: calc(var(--artifact-end) + var(--artifact-expand-width) + var(--artifact-copy-width));
   gap: 0; padding: 0; border: 0; border-radius: 8px 0 0 8px; background: var(--bubble); opacity: var(--artifact-visibility);
 }
