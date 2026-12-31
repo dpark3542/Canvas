@@ -9,7 +9,7 @@ import { UNSORTED } from '../folders.ts';
 import { goalObjectiveLimit } from '../goals.ts';
 import { Agent, Conflict, PromptAdmissionUncertain } from './agent.ts';
 import { boundedCodexRequest, CodexAppServer, type CodexRpc } from './codex.ts';
-import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, validateSessionBookmarks, workingDirectory } from './sessions.ts';
+import { expandPath, MetadataStore, Sessions, validateFolderPrompt, validateRightPaneWidth, workingDirectory } from './sessions.ts';
 import { listCapabilities } from './capabilities.ts';
 import { openLocalImage } from './images.ts';
 import { openCanvasAttachment } from './attachments.ts';
@@ -564,28 +564,6 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
               } as const;
               return json(res, failures[code][0], { code, error: failures[code][1] });
             } finally { res.off('close', abort); noteRequests.delete(controller); }
-          }
-          case '/api/bookmarks': {
-            const path = text(input.path, 'conversation id');
-            await sessions.requireKnown(path);
-            const operation = input.operation;
-            const next = await metadata.update(m => {
-              const current = m.sessionBookmarks[path] ?? [];
-              let bookmarks;
-              if (operation && typeof operation === 'object' && !Array.isArray(operation)) {
-                const op = operation as Record<string, unknown>;
-                if (op.type === 'add') {
-                  const bookmark = validateSessionBookmarks({ [path]: [op.bookmark] })[path][0];
-                  bookmarks = current.some(value => value.id === bookmark.id) ? current : [...current, bookmark];
-                } else if (op.type === 'remove') {
-                  const id = text(op.id, 'bookmark id');
-                  bookmarks = current.filter(value => value.id !== id);
-                } else throw new Error('Invalid bookmark operation.');
-              } else bookmarks = validateSessionBookmarks({ [path]: input.bookmarks })[path];
-              return { ...m, sessionBookmarks: { ...m.sessionBookmarks, [path]: bookmarks } };
-            });
-            publish('metadata', next);
-            return json(res, 200, next);
           }
           default: return json(res, 404, { error: 'Not found.' });
         }

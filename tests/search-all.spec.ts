@@ -76,7 +76,7 @@ test('Double Shift previews only messages and jumps to a match in an earlier pag
   } finally { await app.close(); await fixture.close(); }
 });
 
-test('Search All includes saved notes and bookmark labels without sending note contents', async ({ page }) => {
+test('Search All includes saved notes without sending note contents', async ({ page }) => {
   const fixture = await createFixture();
   const first = fixture.codex.seedHistory(fixture.cwd, 1);
   const target = fixture.codex.seedHistory(fixture.otherCwd, 1);
@@ -84,10 +84,8 @@ test('Search All includes saved notes and bookmark labels without sending note c
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     const privateText = 'Notebook needle: private payload';
-    const bookmarkText = 'Needle diagram';
     await app.metadata.update(metadata => ({
       ...metadata, archivedSessions: [archived.path],
-      sessionBookmarks: { [target.path]: [{ id: 'diagram-key', kind: 'diagram', label: bookmarkText, updated: 1, source: 'opaque-marker' }] },
     }));
     await app.agent.rename(target.path, 'Research thread');
     await app.agent.open({ path: first.path });
@@ -112,34 +110,27 @@ test('Search All includes saved notes and bookmark labels without sending note c
     }
     await search('nEeDlE');
     const results = dialog.getByRole('option');
-    await expect(results).toHaveCount(2);
-    await expect(results.locator('mark')).toHaveText(['needle', 'Needle']);
+    await expect(results).toHaveCount(1);
+    await expect(results.locator('mark')).toHaveText(['needle']);
     await expect(results.filter({ hasText: privateText })).toContainText('Note');
-    await expect(results.filter({ hasText: bookmarkText })).toContainText('Bookmark');
-    await expect(results.filter({ hasText: 'Research thread' })).toHaveCount(2);
+    await expect(results.filter({ hasText: 'Research thread' })).toHaveCount(1);
     await expect.poll(() => searchRequests.length).toBeGreaterThan(0);
     expect(searchRequests.join('\n')).not.toContain('private');
     expect(app.agent.view.state?.sessionId).toBe(first.id);
 
     const preview = dialog.getByRole('region', { name: 'Result preview' });
     const go = preview.getByRole('button', { name: 'Go to source' });
-    // Preview the bookmark without changing chats, then navigate to its source.
-    await dialog.getByRole('combobox').press('ArrowDown');
+    // Preview the note without changing chats, then navigate to its source.
     await dialog.getByRole('combobox').press('Enter');
-    await expect(preview.getByText(bookmarkText, { exact: true })).toBeVisible();
+    await expect(preview.getByText(privateText, { exact: true })).toBeVisible();
     expect(app.agent.view.state?.sessionId).toBe(first.id);
     await go.click();
     await expect(dialog).toHaveCount(0);
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
-    await expect(pane.locator('[data-detail-kind="bookmark"]')).toHaveJSProperty('open', true);
-    await expect(pane.locator('[data-detail-id="diagram-key"]')).toBeFocused();
+    await expect(pane.locator('[data-detail-kind="note"]')).toHaveJSProperty('open', true);
+    await expect(pane.locator('[data-detail-id="saved"]')).toBeFocused();
     expect(app.agent.view.state?.sessionId).toBe(target.id);
 
-    await search('needle diagram');
-    await results.getByText(bookmarkText, { exact: true }).click();
-    await expect(preview.getByText(bookmarkText, { exact: true })).toBeVisible();
-    await go.click();
-    await expect(pane.locator('[data-detail-id="diagram-key"]')).toBeFocused();
 
     // A native rewrite creates a new thread ID, but the note belongs to the
     // stable Canvas chat. Search from another chat so the active row can't mask it.

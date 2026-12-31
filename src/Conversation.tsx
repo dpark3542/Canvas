@@ -8,7 +8,7 @@ import type { Root, RootContent } from 'hast';
 import { code } from '@streamdown/code';
 import { createMathPlugin } from '@streamdown/math';
 import 'katex/dist/katex.min.css';
-import { messageText, visibleMessages, type Bookmark, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type ReviewAnnotation, type TextBlock, type Transcript } from '../shared.ts';
+import { messageText, visibleMessages, type HistoryPage, type HistoryPosition, type Message, type PromptAnnotation, type ReviewAnnotation, type TextBlock, type Transcript } from '../shared.ts';
 import { ActivityStack, Disclosure, ToolHeadline, ToolBlock, ToolCallDuration, ToolOutput, ToolIcon, useLiveToolPresentation } from './ToolActivity.tsx';
 import { activityDuration, shellCommandLabel, integrationFor, integrationLabel, toolIntegration, toolArguments, toolState, type ToolCall } from './activity.ts';
 import { formatDuration } from './duration.ts';
@@ -34,7 +34,6 @@ import { MermaidDiagram } from './Mermaid.tsx';
 const textPlugins = { code, math: createMathPlugin({ singleDollarTextMath: true }) };
 const plugins = { ...textPlugins, renderers: [{ language: 'mermaid', component: MermaidDiagram }, { language: 'tikz', component: Tikz }, { language: 'jsxgraph', component: JsxGraph }] };
 const markdownControls = { code: { copy: false, download: false }, table: false, image: false, mermaid: { copy: false, download: false, fullscreen: false, panZoom: true } } as const;
-export type BookmarkControl = { source: string; legacySource?: string; marked: Set<string>; onToggle: (bookmark: Bookmark) => void };
 
 function escaped(value: string, index: number) {
   let count = 0;
@@ -163,28 +162,6 @@ function normalizeMarkdownSource(value: string, userAuthored: boolean) {
   }
   if (pastedFence) result += (result.endsWith('\n') ? '' : '\n') + fence;
   return result + normalizeMathSegment(plain);
-}
-const bookmarkNames: Record<Bookmark['kind'], string> = { code: 'code block', diagram: 'diagram', image: 'image', table: 'table' };
-const bookmarkBlocks = '[data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"], .embedded-image-block, .tikz-diagram, .jsxgraph-diagram';
-function bookmarkKind(block: HTMLElement): Bookmark['kind'] {
-  if (block.matches('.tikz-diagram, .jsxgraph-diagram')) return 'diagram';
-  switch (block.dataset.streamdown) {
-    case 'code-block': return 'code';
-    case 'mermaid-block': return 'diagram';
-    case 'table-wrapper': return 'table';
-    default: return 'image';
-  }
-}
-function bookmarkLabel(node: HTMLElement, kind: Bookmark['kind']) {
-  if (kind === 'diagram') return node.classList.contains('tikz-diagram') ? 'TikZ diagram' : node.classList.contains('jsxgraph-diagram') ? 'JSXGraph diagram' : 'Diagram';
-  if (kind === 'image') return node.dataset.imageLabel?.trim().slice(0, 90) || 'Image';
-  if (kind === 'table') {
-    const headers = [...node.querySelectorAll('thead th')].slice(0, 3).map(cell => cell.textContent?.trim()).filter(Boolean).join(' / ');
-    return headers ? `Table · ${headers.slice(0, 90)}` : 'Table';
-  }
-  const language = node.querySelector<HTMLElement>('[data-streamdown="code-block-header"]')?.textContent?.trim();
-  const firstLine = node.querySelector<HTMLElement>('[data-streamdown="code-block-body"]')?.textContent?.trim().split(/\n/, 1)[0]?.trim();
-  return language || (firstLine ? `Code · ${firstLine.slice(0, 90)}` : 'Code block');
 }
 // A transcript can include local paths, partial URLs, and untrusted output.
 function transcriptLink(href?: string): URL | undefined {
@@ -333,7 +310,7 @@ function MarkdownTable({ node: _node, children, ...props }: ComponentProps<typeo
       text={() => table.current ? tableDataToMarkdown(extractTableDataFromElement(table.current)) : ''} />
   </div>;
 }
-export const Markdown = memo(function Markdown({ text, streaming = false, bookmark, capabilities, imageSession, eagerImages = false, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; bookmark?: BookmarkControl; capabilities?: CapabilityTag[]; imageSession?: string; eagerImages?: boolean; diagrams?: boolean; userAuthored?: boolean }) {
+export const Markdown = memo(function Markdown({ text, streaming = false, capabilities, imageSession, eagerImages = false, diagrams = true, userAuthored = false }: { text: string; streaming?: boolean; capabilities?: CapabilityTag[]; imageSession?: string; eagerImages?: boolean; diagrams?: boolean; userAuthored?: boolean }) {
   const { cwd: fileCwd, sshHost: vscodeSSHHost } = useContext(LocalFileLinkScope) ?? {};
   const source = useMemo(() => {
     let value = text;
@@ -369,64 +346,13 @@ export const Markdown = memo(function Markdown({ text, streaming = false, bookma
     },
   }), [capabilities, imageSession, eagerImages, fileCwd, vscodeSSHHost, streaming, text]);
   const imageScope = useMemo(() => ({ imageSession, eagerImages: eagerImages || streaming, streaming }), [imageSession, eagerImages, streaming]);
-  const root = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => {
-    if (!bookmark || !root.current) return;
-    const element = root.current;
-    const buttons = new Set<HTMLButtonElement>();
-    let frame = 0;
-    const addButtons = () => {
-      frame = 0;
-      // Preserve the shared legacy ordinal for code and diagram bookmarks.
-      let legacyIndex = 0, imageIndex = 0, tableIndex = 0;
-      const blocks = element.querySelectorAll<HTMLElement>(bookmarkBlocks);
-      blocks.forEach(block => {
-        const kind = bookmarkKind(block);
-        const index = kind === 'image' ? imageIndex++ : kind === 'table' ? tableIndex++ : legacyIndex++;
-        const suffix = `|bookmark:${kind}:${index}`;
-        const legacy = bookmark.legacySource && bookmark.legacySource + suffix;
-        const useLegacy = legacy && bookmark.marked.has(legacy);
-        const id = useLegacy ? legacy : bookmark.source + suffix;
-        block.dataset.bookmarkId = id;
-        const existing = block.querySelector<HTMLButtonElement>(':scope > .block-bookmark');
-        const marked = bookmark.marked.has(id);
-        if (existing) {
-          const ariaLabel = `${marked ? 'Remove' : 'Bookmark'} ${bookmarkNames[kind]}`;
-          const title = marked ? 'Remove bookmark' : 'Bookmark';
-          const symbol = marked ? '★' : '☆';
-          if (existing.getAttribute('aria-label') !== ariaLabel) existing.setAttribute('aria-label', ariaLabel);
-          if (existing.getAttribute('title') !== title) existing.setAttribute('title', title);
-          // Assigning textContent creates a child mutation even when the glyph
-          // is unchanged, which would otherwise keep the observer alive.
-          if (existing.textContent !== symbol) existing.textContent = symbol;
-          return;
-        }
-        const button = document.createElement('button');
-        button.type = 'button'; button.className = 'block-bookmark'; button.dataset.selectionIgnore = '';
-        button.setAttribute('aria-label', `${marked ? 'Remove' : 'Bookmark'} ${bookmarkNames[kind]}`);
-        button.title = marked ? 'Remove bookmark' : 'Bookmark'; button.textContent = marked ? '★' : '☆';
-        button.addEventListener('click', event => {
-          event.preventDefault(); event.stopPropagation();
-          const currentId = block.dataset.bookmarkId ?? id;
-          bookmark.onToggle({ id: currentId, source: currentId.slice(0, currentId.lastIndexOf('|bookmark:')), kind, label: bookmarkLabel(block, kind), updated: Date.now() });
-        });
-        block.append(button); buttons.add(button);
-      });
-    };
-    const schedule = () => { if (!frame) frame = requestAnimationFrame(addButtons); };
-    const observer = new MutationObserver(schedule);
-    observer.observe(element, { childList: true, subtree: true });
-    addButtons();
-    return () => { observer.disconnect(); if (frame) cancelAnimationFrame(frame); for (const button of buttons) button.remove(); };
-  }, [bookmark, text]);
-  return <div ref={root} data-bookmark-source={bookmark?.source}><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} remarkPlugins={streaming && imageSession ? streamingRemark : standardRemark} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} codeBlockMaxHeight="var(--canvas-code-max-height, 400px)" lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
+  return <div><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} remarkPlugins={streaming && imageSession ? streamingRemark : standardRemark} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} codeBlockMaxHeight="var(--canvas-code-max-height, 400px)" lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 export type AnnotationEdit = { position: number; index: number };
 const noAnnotations: Annotation[] = [];
 const noReviewAnnotations: ReviewAnnotation[] = [];
 const noReviewIndex = new Map<string, ReviewAnnotation[]>();
-const noBookmarks: Bookmark[] = [];
 const noEntries: AssistantEntry[] = [];
 
 type ActivityProps = {
@@ -654,9 +580,9 @@ function WorkLog({ group, state, messages, offset, tools, argumentText, now, exp
   </ActivityStack>;
 }
 
-const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, eagerImages, now, canRewrite, reviewIndex, onJumpReview, bookmark, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
+const MessageView = memo(function MessageView({ sessionId, message, position, messages, offset, tools, argumentText, entries, work, expanded, pins, busy, eagerImages, now, canRewrite, reviewIndex, onJumpReview, onExpand, onInspect, onRewrite, onJumpAnnotation, onEditAnnotation }: {
   sessionId?: string; message: Message; position: number; messages: Message[]; offset: number; tools: Transcript['tools']; argumentText: Transcript['argumentText']; entries: AssistantEntry[]; work: ConversationWork; expanded: Set<string>; pins: Set<string>;
-  busy: boolean; eagerImages: boolean; now: number; canRewrite: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void; bookmark?: BookmarkControl;
+  busy: boolean; eagerImages: boolean; now: number; canRewrite: boolean; reviewIndex: ReadonlyMap<string, ReviewAnnotation[]>; onJumpReview: (note: PromptAnnotation) => void;
   onExpand: (group: ActivityGroup, anchor: HTMLElement, close: boolean) => void; onInspect: (key: string) => void; onRewrite: (request: RewriteRequest) => void; onJumpAnnotation: (note: PromptAnnotation) => void; onEditAnnotation?: (note: PromptAnnotation, edit: AnnotationEdit, rect: DOMRect) => void;
 }) {
   const key = messageKey(message, position);
@@ -669,14 +595,6 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
   const finalText = assistant ? entries.flatMap(entry => entry.kind === 'prose' ? [entry.text] : []).join('\n\n') : '';
   const lastAnswer = entries.findLast(entry => entry.kind === 'prose');
   const activityOnly = (assistant && !finalText) || ['branchSummary', 'compactionSummary', 'bashExecution'].includes(message.role);
-  const legacySource = `message:${message.role}:${message.timestamp}`;
-  function bookmarkFor(source: string, itemId?: string): BookmarkControl | undefined {
-    if (!bookmark || (!message.entryId && !itemId)) return;
-    // Native item identity survives replay, absent timestamps, and changes to
-    // the grouping or index of the surrounding assistant activity.
-    const stableSource = itemId ? `item:${encodeURIComponent(itemId)}` : `message:${key}|${source}`;
-    return { ...bookmark, source: stableSource, legacySource: `${legacySource}|${source}` };
-  }
   if ((assistant && !entries.length && !status) || (message.role === 'toolResult' && !rendersToolResult(message))) return null;
   return <article data-message data-message-key={key} data-position={position} className={`message ${message.role}${activityOnly ? ' activity-only' : ''}${sentNotes?.length ? ' has-annotations' : ''}`} aria-label={`${label} message`}>
     {!!sentNotes?.length && <ul className="sent-annotations" role="list" aria-label="Sent annotations">
@@ -705,7 +623,7 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
           }) : noReviewAnnotations;
           return <Fragment key={entry.block}>
             <div className="answer-block" data-annotation-source={sourceKey}><Markdown text={entry.text} streaming={streaming} imageSession={block?.type === 'text' && block.phase === 'commentary' ? undefined : sessionId}
-              eagerImages={eagerImages} bookmark={bookmarkFor(`assistant:${entry.block}`, itemId)} />
+              eagerImages={eagerImages} />
               {entry === lastAnswer && finalText && <div className="message-actions" data-selection-ignore><CopyButton text={finalText} /></div>}
             </div>
             {!!notes.length && <ul className="sent-annotations reviewer-annotations" aria-label="Reviewer annotations" data-selection-ignore>{notes.map(note => {
@@ -721,12 +639,12 @@ const MessageView = memo(function MessageView({ sessionId, message, position, me
       {status && <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">{status}</div></ActivityStack>}
     </> : message.role === 'bashExecution' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|shell`}><Disclosure summaryClassName="activity-row" className={`tool-block ${message.exitCode ? 'tool-error' : ''}`} summary={<><Icon name="terminal" size={16} /><ToolHeadline label={message.cancelled ? 'Command interrupted' : message.exitCode ? 'Command failed' : 'Ran'} hint={shellCommandLabel(message.command)} command /></>}>{() => <ActivityStack inset><pre className="tool-output">{message.output}</pre></ActivityStack>}</Disclosure></ActivityStack>
       : message.role === 'compactionSummary' ? <ActivityStack className="activity-surface"><div className="activity-row live-work-preview" role="status">Context compacted</div></ActivityStack>
-      : message.role === 'branchSummary' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|summary`}><Disclosure className="activity-group status-disclosure" summaryClassName="activity-row" summary={<><span>Branch summary</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><Markdown text={message.summary} bookmark={bookmarkFor('summary')} /></ActivityStack>}</Disclosure></ActivityStack>
-      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} userAuthored={message.role === 'user'} capabilities={capabilities} bookmark={bookmarkFor('content')} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} userAuthored={message.role === 'user'} capabilities={index === 0 ? capabilities : undefined} bookmark={bookmarkFor(`content:${index}`)} /> : <ToolOutput key={index} content={[block]} />)}</div>
+      : message.role === 'branchSummary' ? <ActivityStack className="activity-surface" data-annotation-source={`${key}|summary`}><Disclosure className="activity-group status-disclosure" summaryClassName="activity-row" summary={<><span>Branch summary</span><span className="disclosure-chevron"><Icon name="chevron" size={12} /></span></>}>{() => <ActivityStack inset><Markdown text={message.summary} /></ActivityStack>}</Disclosure></ActivityStack>
+      : 'content' in message && (message.content !== '' || !sentNotes?.length) ? <div className={sentNotes?.length ? 'annotated-message-body' : undefined} data-annotation-source={`${key}|content`}>{typeof message.content === 'string' ? <Markdown text={message.content} userAuthored={message.role === 'user'} capabilities={capabilities} /> : message.content.map((block, index) => block.type === 'text' ? <Markdown key={index} text={block.text} userAuthored={message.role === 'user'} capabilities={index === 0 ? capabilities : undefined} /> : <ToolOutput key={index} content={[block]} />)}</div>
       : null}
     {message.role === 'user' && (!sentNotes?.length || messageText(message).trim() || (Array.isArray(message.content) && message.content.some(block => block.type === 'image'))) && <div className="message-actions" data-selection-ignore><button type="button" aria-label="Rewrite message" title="Edit message" disabled={!canRewrite} onClick={() => onRewrite({ position, text: messageText(message) })}><Icon name="edit" size={18} /></button></div>}
   </article>;
-}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.reviewIndex === next.reviewIndex && previous.onJumpReview === next.onJumpReview && previous.bookmark === next.bookmark && previous.onEditAnnotation === next.onEditAnnotation);
+}, (previous, next) => previous.sessionId === next.sessionId && previous.message === next.message && previous.position === next.position && previous.messages === next.messages && previous.offset === next.offset && previous.tools === next.tools && previous.argumentText === next.argumentText && previous.entries === next.entries && previous.work === next.work && previous.expanded === next.expanded && previous.pins === next.pins && previous.busy === next.busy && previous.now === next.now && previous.canRewrite === next.canRewrite && previous.reviewIndex === next.reviewIndex && previous.onJumpReview === next.onJumpReview && previous.onEditAnnotation === next.onEditAnnotation);
 
 function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?: string; onDequeue: () => void }) {
   return <button type="button" className="message user queued-message" aria-label="Restore pending follow-up message" title={disabled ?? 'Return this follow-up to the composer'} disabled={!!disabled} onClick={onDequeue}>
@@ -734,11 +652,10 @@ function QueuedMessage({ text, disabled, onDequeue }: { text: string; disabled?:
   </button>;
 }
 
-export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, mcpIconOverrides, history, onLoadEarlier, annotations = noAnnotations, reviewAnnotations = noReviewAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, onSaveAnnotation, bookmarks = noBookmarks, onToggleBookmark, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
+export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSHHost, mcpIconOverrides, history, onLoadEarlier, annotations = noAnnotations, reviewAnnotations = noReviewAnnotations, annotationFocus, searchFocus, onSearchFocusDone, onAddAnnotation, onSaveAnnotation, canRewrite = false, onRewrite, onReadingChange, onAnnotationUnavailable, onDequeue, dequeueDisabled }: {
   transcript: Transcript; sessionId?: string; followSent?: number; cwd: string; vscodeSSHHost?: string; mcpIconOverrides?: Record<string, string>; history: HistoryPosition; onLoadEarlier: (before: string, signal: AbortSignal) => Promise<HistoryPage>;
   searchFocus?: string; onSearchFocusDone?: (found: boolean) => void;
   annotations?: Annotation[]; reviewAnnotations?: ReviewAnnotation[]; annotationFocus?: { id: string; request: number }; onAddAnnotation: (annotation: Annotation) => void; onSaveAnnotation?: (edit: AnnotationEdit, comment: string) => Promise<unknown>;
-  bookmarks?: Bookmark[]; onToggleBookmark?: (bookmark: Bookmark) => void;
   canRewrite?: boolean; onRewrite: (request: RewriteRequest) => void; onReadingChange: (atBottom: boolean) => void; onAnnotationUnavailable: (sent?: boolean) => void; onDequeue: (submissionId: string) => void; dequeueDisabled?: string;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -789,7 +706,6 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
   const visible = useMemo(() => visibleMessages([...pages.flatMap(page => page.messages), ...transcript.messages]), [pages, transcript.messages]);
   const tools = useMemo(() => Object.fromEntries([...pages.flatMap(page => Object.entries(page.tools)), ...Object.entries(transcript.tools)]), [pages, transcript.tools]);
   const plan = useMemo(() => conversationTurns(visible, offset, { busy: transcript.busy, activity: transcript.activity, tools, runStartedAt: transcript.runStartedAt }, membership.current), [visible, offset, transcript.busy, transcript.activity, tools, transcript.runStartedAt]);
-  const bookmarkControl = useMemo<BookmarkControl | undefined>(() => onToggleBookmark ? { source: '', marked: new Set(bookmarks.map(bookmark => bookmark.id)), onToggle: onToggleBookmark } : undefined, [bookmarks, onToggleBookmark]);
   useLayoutEffect(() => { membership.current = plan.membership; }, [plan]);
   const current = plan.turns.at(-1);
   useEffect(() => {
@@ -1186,7 +1102,7 @@ export function Conversation({ transcript, sessionId, followSent, cwd, vscodeSSH
         const preceding = plan.beforeUser.get(index);
         return <Fragment key={messageKey(message, offset + index)}>
           {preceding && <WorkLog group={preceding} state={{ kind: 'worked' }} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={0} expanded={expanded.has(preceding.id)} pins={pins} onToggle={(control, close) => toggleWork(preceding, control, close)} onInspect={inspect} />}
-          <MessageView sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} eagerImages={isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} reviewIndex={reviewIndex} onJumpReview={jumpReview} bookmark={bookmarkControl} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
+          <MessageView sessionId={sessionId} message={message} position={offset + index} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} entries={plan.assistantEntries.get(index) ?? noEntries} work={plan.work} expanded={expanded} pins={pins} busy={transcript.busy && isCurrent} eagerImages={isCurrent} now={isCurrent ? now : 0} canRewrite={canRewrite} reviewIndex={reviewIndex} onJumpReview={jumpReview} onExpand={toggleWork} onInspect={inspect} onRewrite={onRewrite} onJumpAnnotation={jumpAnnotation} onEditAnnotation={onSaveAnnotation ? editAnnotation : undefined} /></Fragment>;
       })}
       {plan.work.kind === 'footer' && <WorkLog key={plan.work.group.id} group={plan.work.group} state={plan.work.state} messages={visible} offset={offset} tools={tools} argumentText={transcript.argumentText} now={now} expanded={expanded.has(plan.work.group.id)} pins={pins} onToggle={(control, close) => { if (plan.work.kind === 'footer') toggleWork(plan.work.group, control, close); }} onInspect={inspect} />}
       {transcript.queued.steering.map((text, index) => <div className="message user queued-message" key={index}>{text}</div>)}

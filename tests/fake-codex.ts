@@ -910,6 +910,15 @@ export class FakeCodex implements CodexRpc {
     this.threads.set(thread.id, thread);
     return { id: thread.id, path: thread.id };
   }
+  seedConversation(cwd: string, prompt: string, reply: string, earlierReply?: string) {
+    const chat = this.seedHistory(cwd, earlierReply ? 50 : 1);
+    const turns = this.threads.get(chat.id)!.turns;
+    if (earlierReply) turns[0].items[1].text = earlierReply;
+    const [user, answer] = turns.at(-1)!.items;
+    user.content = [{ type: 'text', text: prompt, text_elements: [] }];
+    answer.text = reply;
+    return chat;
+  }
   seedInitialImages(cwd: string, imageUrls: string[]) {
     const chat = this.seedHistory(cwd, 1);
     const turn = this.threads.get(chat.id)!.turns[0];

@@ -25,7 +25,7 @@ test('legacy Context is absent from Settings, Details and Search All while Notes
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
-    await expect(pane.locator('details > summary')).toHaveText(['Notes', 'Bookmarks']);
+    await expect(pane.locator('details > summary')).toHaveText(['Notes', 'Outputs']);
     const note = pane.getByRole('textbox', { name: 'Private notes' });
     await note.fill('A saved private note');
     await note.press('Enter');

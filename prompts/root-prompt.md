@@ -48,8 +48,6 @@ Write in Markdown. Do not wrap the entire reply in a code fence.
 - **Code:** Use language-tagged fences and inline backticks for short identifiers and commands.
 - **Links:** Make known file, folder, source, and resource references clickable using explicit Markdown links. Never invent destinations. Use `[main.ts](./src/main.ts:42)` for VS Code line links and `[Source](./src/)` for folders. Absolute and relative paths are supported.
 
-Code blocks, diagrams, images, and tables require no special bookmark syntax.
-
 ## Visual medium selection
 
 - **JSXGraph:** Default medium for interactive diagrams, draggable geometry, adjustable parameters, functions, and algorithm playback.

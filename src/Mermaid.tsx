@@ -87,8 +87,7 @@ export function MermaidDiagram({ code, isIncomplete }: CustomRendererProps) {
   const end = (event: PointerEvent<HTMLDivElement>) => {
     if (drag.current?.id === event.pointerId) drag.current = undefined;
   };
-  return <div ref={frame} data-streamdown="mermaid-block">
-    <div className="mermaid-header">mermaid</div>
+  return <div ref={frame} data-streamdown="mermaid-block" style={diagram ? { '--diagram-width': `${diagram.width}px` } as CSSProperties : undefined}>
     <CopyButton text={code} label="Copy Mermaid source" className="block-copy" disabled={isIncomplete} />
     <div className="mermaid-content" data-streamdown="mermaid">
       {diagram ? <>

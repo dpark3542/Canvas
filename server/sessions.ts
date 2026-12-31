@@ -2,7 +2,7 @@ import { mkdir, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, resolve } from 'node:path';
-import { isThinkingLevel, sidebarSizes, type Bookmark, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
+import { isThinkingLevel, sidebarSizes, type Folder, type Metadata, type Preferences, type SessionDiscoveryStatus, type SessionItem, type SessionReview } from '../shared.ts';
 import { folderPromptLimit, inheritFolderDirectories, UNSORTED, unsortedFolder } from '../folders.ts';
 import { readBuiltinToolScripts, readToolRenderingFiles } from './tool-rendering-files.ts';
 import { readToolIcon, toolIconRevision } from './tool-icon-files.ts';
@@ -84,28 +84,6 @@ export function validateRightPaneWidth(value: unknown): number {
   return value;
 }
 
-export function validateSessionBookmarks(value: unknown): Record<string, Bookmark[]> {
-  if (value === undefined) return {};
-  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid session bookmarks.');
-  const result: Record<string, Bookmark[]> = {};
-  let count = 0;
-  for (const [path, entries] of Object.entries(value)) {
-    if (!path || !Array.isArray(entries) || entries.length > 500) throw new Error('Invalid session bookmarks.');
-    result[path] = entries.map(entry => {
-      if (!entry || typeof entry !== 'object') throw new Error('Invalid session bookmark.');
-      const bookmark = entry as { id: unknown; source: unknown; kind: unknown; label: unknown; updated: unknown };
-      const updated = bookmark.updated;
-      if (typeof bookmark.id !== 'string' || !bookmark.id || bookmark.id.length > 800 || typeof bookmark.source !== 'string' || !bookmark.source || bookmark.source.length > 800 ||
-          (bookmark.kind !== 'code' && bookmark.kind !== 'diagram' && bookmark.kind !== 'image' && bookmark.kind !== 'table') || typeof bookmark.label !== 'string' || !bookmark.label.trim() || bookmark.label.length > 300 ||
-          typeof updated !== 'number' || !Number.isSafeInteger(updated) || updated < 0) throw new Error('Invalid session bookmark.');
-      return { id: bookmark.id, source: bookmark.source, kind: bookmark.kind, label: bookmark.label.trim(), updated };
-    });
-    count += result[path].length;
-    if (count > 10_000) throw new Error('Too many session bookmarks.');
-  }
-  return result;
-}
-
 // Each edit has one stable Canvas key and an ordered set of native versions.
 function validateSessionVersions(value: unknown): Record<string, string[]> {
   if (value === undefined) return {};
@@ -165,7 +143,7 @@ function validateSessionReviews(value: unknown): Record<string, SessionReview> {
 
 export class MetadataStore {
   private value: Metadata = {
-    version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {}, sessionBookmarks: {},
+    version: 1, groups: [unsortedFolder()], sessionGroups: {}, sidebarCollapsed: false, ungroupedCollapsed: false, sessionDirs: [], sessionActivity: {},
   };
   private fileToolRenderingRules: NonNullable<Metadata['toolRenderingRules']> = [];
   private builtinToolScripts: NonNullable<Metadata['toolRenderingRules']> = [];
@@ -182,7 +160,7 @@ export class MetadataStore {
       if (!activity || typeof activity !== 'object' || Array.isArray(activity) || Object.values(activity).some(value => !value || !Number.isSafeInteger(value.completed) || !Number.isSafeInteger(value.read) || value.read < 0 || value.completed < 0)) throw new Error('Invalid session activity.');
       const preferences = validatePreferences(stored);
       this.value = { ...preferences, version: 1, lastSession: stored.lastSession, sessionDirs: stored.sessionDirs, sessionActivity: activity,
-        sessionReviews: validateSessionReviews(stored.sessionReviews), sessionBookmarks: validateSessionBookmarks(stored.sessionBookmarks), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
+        sessionReviews: validateSessionReviews(stored.sessionReviews), sessionVersions: validateSessionVersions(stored.sessionVersions), archivedSessions: validateSessionIds(stored.archivedSessions, 'archived conversations'),
         namedEmptySessions: validateSessionIds(stored.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(stored.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(stored.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(stored.folderPromptSessions, 'folder prompt delivery records'),
@@ -223,7 +201,7 @@ export class MetadataStore {
       delete changed.toolRenderingRules;
       const preferences = validatePreferences(changed);
       const next = { ...changed, ...preferences,
-        sessionReviews: validateSessionReviews(changed.sessionReviews), sessionBookmarks: validateSessionBookmarks(changed.sessionBookmarks), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
+        sessionReviews: validateSessionReviews(changed.sessionReviews), sessionVersions: validateSessionVersions(changed.sessionVersions), archivedSessions: validateSessionIds(changed.archivedSessions, 'archived conversations'),
         namedEmptySessions: validateSessionIds(changed.namedEmptySessions, 'named empty conversations'),
         outputGuideSessions: validateSessionIds(changed.outputGuideSessions, 'output guide delivery records'),
         folderPrompts: validateFolderPrompts(changed.folderPrompts, preferences.groups), folderPromptSessions: validateSessionIds(changed.folderPromptSessions, 'folder prompt delivery records'),

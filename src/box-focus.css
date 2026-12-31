@@ -1,16 +1,52 @@
-[data-focus-box]:not([data-box-expanded]):is([data-streamdown="table-wrapper"], .embedded-image-block, .embedded-video-block) {
-  padding-top: 39px;
-}
-[data-focus-box]:not([data-box-expanded]):is(.embedded-image-block, .embedded-video-block) { min-width: 43px; }
-[data-focus-box]:not([data-box-expanded]).embedded-image-block:has(> .block-bookmark) { min-width: 70px; }
 .canvas-box-expand, .canvas-box-close {
   display: grid; place-items: center; width: 25px; height: 25px; padding: 0;
   border: 1px solid var(--border); border-radius: 6px; color: var(--muted); background: var(--surface);
   line-height: 1; box-shadow: 0 1px 4px #0001; cursor: pointer;
 }
 .canvas-box-expand:hover, .canvas-box-close:hover { color: var(--text); background: var(--hover); }
-[data-focus-box] > .canvas-box-expand { position: absolute; inset-block-start: 7px; inset-inline-end: 7px; z-index: 2; }
-[data-focus-box]:has(> .block-bookmark) > .canvas-box-expand { inset-inline-end: 37px; }
+/* Each existing action stays owned by its renderer. Adjacent slots make one
+   continuous floating toolbar without moving React or native controls. */
+:is([data-focus-box], [data-streamdown="code-block"],
+    [data-streamdown="table-wrapper"], [data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram) {
+  --artifact-action: 30px;
+  --artifact-end: 4px;
+  --artifact-expand-width: 0px;
+  --artifact-copy-width: 0px;
+  --artifact-visibility: 0;
+}
+:has(> .canvas-box-expand) { --artifact-expand-width: var(--artifact-action); }
+:has(> .block-copy) { --artifact-copy-width: var(--artifact-action); }
+:is([data-focus-box], [data-streamdown="code-block"],
+    [data-streamdown="table-wrapper"], [data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram):is(:hover, :has(:focus-visible), [data-box-expanded]) {
+  --artifact-visibility: 1;
+}
+:is(.block-copy, .canvas-box-expand) {
+  position: absolute; z-index: 3; inset-block-start: 4px;
+  display: grid; place-items: center; width: var(--artifact-action); height: var(--artifact-action); padding: 0;
+  color: var(--text); background: var(--bubble); border: 0; border-radius: 0; box-shadow: none;
+  line-height: 1; opacity: var(--artifact-visibility); font-size: 18px;
+}
+.canvas-box-expand { inset-inline-end: var(--artifact-end); border-start-end-radius: 8px; border-end-end-radius: 8px; }
+.block-copy { inset-inline-end: calc(var(--artifact-end) + var(--artifact-expand-width)); }
+:not(:has(> .canvas-box-expand)) > .block-copy { border-start-end-radius: 8px; border-end-end-radius: 8px; }
+:not(:has(.mermaid-controls)) > .block-copy,
+:not(:has(> .block-copy)) > .canvas-box-expand { border-start-start-radius: 8px; border-end-start-radius: 8px; }
+:is(.block-copy, .canvas-box-expand):hover { background: var(--hover); }
+.block-copy:disabled { color: var(--muted); opacity: var(--artifact-visibility); }
+:is(.block-copy, .canvas-box-expand):focus-visible { z-index: 4; outline-offset: -2px; }
+.markdown [data-streamdown="mermaid-block"]:not([data-box-expanded]) .mermaid-controls {
+  position: absolute; z-index: 3; inset-block-start: 4px;
+  inset-inline-end: calc(var(--artifact-end) + var(--artifact-expand-width) + var(--artifact-copy-width));
+  gap: 0; padding: 0; border: 0; border-radius: 8px 0 0 8px; background: var(--bubble); opacity: var(--artifact-visibility);
+}
+.markdown [data-streamdown="mermaid-block"]:not([data-box-expanded]) .mermaid-controls button {
+  width: var(--artifact-action); height: var(--artifact-action); border-radius: 0;
+}
+.markdown [data-streamdown="mermaid-block"]:not([data-box-expanded]) .mermaid-controls button:first-child { border-radius: 8px 0 0 8px; }
+@media (hover: none), (pointer: coarse) {
+  :is([data-focus-box], [data-streamdown="code-block"], [data-streamdown="table-wrapper"],
+      [data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram) { --artifact-action: 36px; --artifact-visibility: 1; }
+}
 .canvas-box-space { pointer-events: none; }
 [data-focus-box][data-box-expanded][popover] {
   --focus-gutter: clamp(12px, 2vw, 24px);
@@ -31,8 +67,7 @@
   [data-focus-box][data-box-expanded][popover]:popover-open { opacity: 0; transform: translateY(8px) scale(.985); }
   [data-focus-box][data-box-expanded][popover]:popover-open::backdrop { opacity: 0; }
 }
-[data-focus-box][data-box-expanded] .canvas-box-expand,
-[data-focus-box][data-box-expanded] > .block-bookmark { display: none; }
+[data-focus-box][data-box-expanded] .canvas-box-expand { display: none; }
 [data-focus-box][data-box-expanded] > .canvas-box-close {
   position: sticky; inset-block-start: 2px; float: inline-end; z-index: 5; margin-block-end: -30px;
   width: 29px; height: 29px;
@@ -57,7 +92,7 @@
 [data-focus-box][data-box-expanded]:is([data-visual-focus], [data-streamdown="table-wrapper"], [data-streamdown="code-block"]) > .canvas-box-close {
   position: absolute; inset: 14px 14px auto auto; float: none; margin: 0;
 }
-[data-focus-box][data-box-expanded]:is([data-visual-focus], [data-streamdown="table-wrapper"]):not([data-streamdown="mermaid-block"]) { padding-top: 48px; }
+[data-focus-box][data-box-expanded]:is([data-visual-focus], [data-streamdown="table-wrapper"], [data-streamdown="code-block"]) { padding-top: 48px; }
 /* A table or code block gets one full-height scroll stage, never the
    thumbnail limit. The panel controls stay stationary outside the stage. */
 [data-focus-box][data-box-expanded][popover]:is([data-streamdown="table-wrapper"], [data-streamdown="code-block"]) {
@@ -67,7 +102,7 @@
 [data-focus-box][data-box-expanded] > :is([data-scroll-stage], [data-streamdown="code-block-body"]) {
   flex: 1 1 0; min-width: 0; min-height: 0; max-height: none; overflow: auto;
 }
-[data-focus-box][data-box-expanded] > [data-streamdown="code-block-header"] { flex: none; }
+[data-focus-box][data-box-expanded] > .block-copy { inset: 14px 53px auto auto; border-radius: 6px; }
 [data-focus-box][data-box-expanded][data-streamdown="table-wrapper"] > .table-stage {
   display: flex; flex-direction: column; overflow-wrap: break-word;
 }
@@ -85,7 +120,6 @@
   flex: 1 1 0; width: 100%; height: auto; min-height: 96px;
 }
 [data-visual-focus][data-box-expanded] > :is(.jsxgraph-sliders, .jsxgraph-steps) { flex: none; }
-[data-visual-focus][data-box-expanded] > .mermaid-header { flex: none; }
 [data-visual-focus][data-box-expanded] > .mermaid-content {
   flex: 1 1 0; min-height: 0; max-height: none;
 }

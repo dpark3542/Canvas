@@ -158,15 +158,16 @@ main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; m
 .right-pane-body { padding: 3px 1px 12px; }
 .right-pane-status { color: var(--muted); font-size: 12px; line-height: 1.55; margin: 4px 0; }
 .private-notes { display: block; width: 100%; min-height: 72px; resize: vertical; border: 1px solid var(--border); border-radius: 8px; padding: 8px; background: var(--surface); font-size: 13px; line-height: 1.5; }
-.bookmark-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 5px; }
-.bookmark-list li { display: flex; align-items: flex-start; gap: 7px; min-width: 0; padding: 7px; border-radius: 7px; color: var(--activity-text); font-size: 13px; line-height: 1.45; }
-.bookmark-list li:hover { background: var(--hover); }
-.bookmark-target { min-width: 0; flex: 1; overflow-wrap: anywhere; }
-.bookmark-target { display: flex; align-items: flex-start; gap: 6px; padding: 0; text-align: left; color: inherit; }
-.bookmark-target:hover { color: var(--text); }
-.bookmark-list li svg { flex-shrink: 0; margin-top: 2px; }
-.bookmark-list li > button:not(.bookmark-target) { flex: 0 0 auto; display: grid; place-items: center; width: 24px; height: 24px; padding: 3px; color: var(--muted); }
-.bookmark-list li > button:not(.bookmark-target) { color: var(--text); }
+.output-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 2px; }
+.output-row { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; padding: 9px 7px; text-align: left; color: var(--activity-text); font-size: 13px; line-height: 1.45; }
+.output-row:hover { color: var(--text); background: var(--hover); }
+.output-row svg { flex: none; color: #6479a3; }
+.output-row[data-output-kind="image"] svg { color: #c65a85; }
+.output-row[data-output-kind="diagram"] svg { color: #9474bb; }
+.output-row[data-output-kind="table"] svg { color: #579487; }
+.output-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.output-row-type { flex: none; color: var(--muted); font-size: 12px; }
+.output-earlier { color: var(--muted); font-size: 12px; padding: 8px 7px; width: 100%; text-align: left; }
 .session-header { display: flex; align-items: center; padding: 10px 20px; gap: 8px; min-height: 52px; font-size: 14px; flex-shrink: 0; }
 .session-header > strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-header-title { min-width: 0; margin-left: -6px; padding: 3px 6px; text-align: left; font-size: inherit; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -320,34 +321,26 @@ button.progress-step-toggle:hover { background: none; color: var(--text); }
 .markdown hr { border: 0; border-top: 1px solid var(--border); margin: 24px 0; }
 pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .86em; }
 .markdown :not(pre) > code { background: var(--bubble); border-radius: 4px; padding: 2px 5px; }
-.markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], [data-streamdown="table-wrapper"]), :is(.embedded-image-block, .embedded-video-block) { position: relative; margin: 18px 0; border: 1px solid var(--border); border-radius: 11px; overflow: hidden; background: var(--code); color: var(--text); }
-.block-bookmark { position: absolute; z-index: 2; top: 7px; right: 7px; display: grid; place-items: center; width: 25px; height: 25px; padding: 0; border: 1px solid var(--border); border-radius: 6px; background: color-mix(in srgb, var(--surface), transparent 8%); color: var(--muted); font-size: 18px; line-height: 1; box-shadow: 0 1px 4px #0001; }
-.block-bookmark:hover { background: var(--surface); color: var(--text); }
-/* Keep copy separate from message actions and give it its own slot beside
-   expand/bookmark. All boxes share the same Canvas clipboard control. */
-.markdown :is([data-streamdown="code-block"], [data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram, [data-streamdown="table-wrapper"]) {
-  --block-copy-end: 7px;
+/* Inline artifacts have no surrounding chrome. Their own content determines
+   the width; code and table content retains its leading-edge alignment. */
+:is(.markdown [data-streamdown="code-block"], .markdown [data-streamdown="mermaid-block"],
+    .markdown [data-streamdown="table-wrapper"], .tikz-diagram, .jsxgraph-diagram,
+    .embedded-image-block, .embedded-video-block):not([data-box-expanded]) {
+  position: relative; margin: 18px auto; max-width: 100%; padding: 0;
+  border: 0; border-radius: 0; box-shadow: none; background: transparent; color: var(--text);
 }
-.markdown [data-focus-box] { --block-copy-end: 37px; }
-.markdown :has(> .block-bookmark) { --block-copy-end: 37px; }
-.markdown [data-focus-box]:has(> .block-bookmark) { --block-copy-end: 67px; }
-.markdown [data-box-expanded][data-focus-box] { --block-copy-end: 53px; }
+.markdown [data-streamdown="code-block"]:not([data-box-expanded]) {
+  width: fit-content; min-width: min(100%, 100px); background: var(--surface);
+  border-radius: 0; text-align: left;
+}
+.markdown [data-streamdown="table-wrapper"]:not([data-box-expanded]) { width: fit-content; }
+.markdown [data-streamdown="mermaid-block"]:not([data-box-expanded]) { width: min(100%, var(--diagram-width, 100%)); }
+.markdown [data-streamdown="code-block-header"] { display: none; }
 .markdown :is([data-streamdown="code-block-actions"], [data-streamdown="mermaid-block-actions"]) { display: contents; }
-.markdown :is(.block-copy, [data-streamdown="code-block-copy-button"]) {
-  position: absolute; z-index: 2; top: 7px; inset-inline-end: var(--block-copy-end, 7px);
-  display: grid; place-items: center; width: 25px; height: 25px; padding: 0; line-height: 1;
-  border: 1px solid var(--border); border-radius: 6px; color: var(--muted); background: var(--surface);
-  box-shadow: 0 1px 4px #0001; cursor: pointer;
-}
-.markdown :is(.block-copy, [data-streamdown="code-block-copy-button"]):hover { color: var(--text); background: var(--hover); }
-.markdown :is(.block-copy, [data-streamdown="code-block-copy-button"]):disabled { opacity: .45; cursor: default; }
-.markdown [data-box-expanded] :is(.block-copy, [data-streamdown="code-block-copy-button"]) { top: 14px; }
-.markdown :is(.tikz-diagram, .jsxgraph-diagram):has(> .block-copy):not([data-box-expanded]) { padding-top: 39px; }
-.markdown :is([data-streamdown="code-block-header"], [data-streamdown="mermaid-block"] > div:first-of-type),
 .tool-block[data-box-expanded] .tool-card-section > .tool-section-label { min-height: 39px; display: flex; align-items: center; padding: 8px 14px; font-size: 11px; color: var(--muted); border-bottom: 1px solid var(--border); user-select: none; }
 .markdown [data-streamdown="code-block-body"],
 .tool-block[data-box-expanded] pre { font-size: 14px; line-height: 1.7; tab-size: 2; }
-.markdown [data-streamdown="code-block-body"] { margin: 0; padding: 14px; overflow-x: auto; background: transparent; white-space: pre; }
+.markdown [data-streamdown="code-block-body"] { margin: 0; padding: 8px 10px; overflow-x: auto; background: transparent; white-space: pre; }
 .markdown [data-streamdown="code-block-body"] pre { margin: 0; font-size: inherit; color: var(--sdm-fg, inherit); }
 .markdown [data-streamdown="code-block-body"] span[style] { color: var(--sdm-c, inherit); }
 .markdown [data-streamdown="code-block-body"] code { display: block; font-size: inherit; }
@@ -355,7 +348,7 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 /* The stage is the sole owner of fitted diagram geometry. An SVG viewBox
    handles aspect ratio/centering; explicit user zoom and pan are relative
    to that fitted view, not the size of the inline thumbnail. */
-.markdown .mermaid-content { display: flex; flex-direction: column; min-width: 0; padding: 12px; gap: 6px; }
+.markdown .mermaid-content { display: flex; flex-direction: column; min-width: 0; padding: 0; gap: 6px; }
 .markdown .mermaid-stage { position: relative; width: 100%; min-height: 100px; max-height: min(65vh, 560px, var(--diagram-height)); overflow: hidden; }
 .markdown .mermaid-transform { position: absolute; inset: 0; min-width: 0; min-height: 0; cursor: grab; transform-origin: center; touch-action: none; user-select: none; }
 .markdown .mermaid-transform:active { cursor: grabbing; }
@@ -366,8 +359,6 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown .mermaid-controls button:disabled { opacity: .45; }
 .mermaid-loading { min-height: 100px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); }
 .markdown .table-stage { overflow: auto; max-height: 300px; }
-.markdown [data-streamdown="table-wrapper"]:has(> .block-copy):not([data-box-expanded]) { padding-top: 39px; }
-.markdown [data-streamdown="table-wrapper"]:is([data-bookmark-id], [data-focus-box]):not([data-box-expanded]) > .table-stage { border-top: 1px solid var(--border); }
 .markdown table { width: 100%; border-collapse: separate; border-spacing: 0; text-align: left; font-size: 16px; }
 /* The same native header stays in the table’s own scroll stage in both views.
    Separate borders keep the header divider attached while rows pass beneath. */
@@ -375,9 +366,9 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown :is(th, td) { border-bottom: 1px solid var(--border); padding: 8px 12px; }
 .markdown [data-streamdown="table-wrapper"] tbody > tr:nth-child(even) { background-color: color-mix(in srgb, var(--code) 94%, var(--link)); }
 .markdown [data-streamdown="table-wrapper"] tbody tr:last-child td { border-bottom: 0; }
-.tikz-diagram { position: relative; margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); overflow: auto; }
+.tikz-diagram:not([data-box-expanded]) { width: fit-content; }
 .tikz-diagram img { display: block; max-width: 100%; max-height: min(65dvh, 38rem); width: auto; height: auto; margin-inline: auto; }
-.tikz-diagram pre { margin: 0; }
+.tikz-diagram pre { margin: 0; overflow: auto; }
 .markdown .katex-display { display: block; overflow-x: auto; padding-block: 2px; }
 .markdown .katex-display > .katex { display: inline-block; min-width: 100%; }
 .thinking, .activity-group { margin: 14px 0 18px; color: var(--activity-text); font-size: inherit; line-height: inherit; }
@@ -564,14 +555,12 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
   .composer-status-meta { display: none; }
 }
 
-:is(.embedded-image-block, .embedded-video-block) { display: inline-block; max-width: 100%; vertical-align: top; margin: 0; padding: 8px; }
-.embedded-image-block[data-image-state="loading"], .markdown .embedded-image-block[data-bookmark-id][data-image-state="loading"] { min-width: min(240px, 100%); min-height: 112px; }
+:is(.embedded-image-block, .embedded-video-block):not([data-box-expanded]) { display: block; width: fit-content; margin-block: 0; }
+.embedded-image-block[data-image-state="loading"] { min-width: min(240px, 100%); min-height: 112px; }
 .embedded-image-block[data-image-state="loading"] > img { visibility: hidden; }
 .image-loading { position: absolute; inset: 8px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-size: 13px; }
 .image-loading > .update-spinner { flex: none; }
 .embedded-image-block > .message-image { margin: 0; }
-.markdown .embedded-image-block[data-bookmark-id] { min-width: 34px; min-height: 34px; }
-.markdown .embedded-image-block[data-bookmark-id] > .image-unavailable { padding-right: 38px; }
 .markdown .embedded-image { display: block; max-width: 100%; max-height: 65vh; width: auto; height: auto; object-fit: contain; border-radius: 8px; }
 .markdown .image-unavailable { color: var(--muted); display: inline-block; }
 .markdown .image-embed-error { padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; background: var(--code); }
@@ -604,7 +593,7 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 .update-spinner { width: 13px; height: 13px; border: 1.5px solid #d4d4d8; border-top-color: #292929; border-radius: 50%; }
 @media (prefers-reduced-motion: no-preference) { .update-spinner { animation: status-spin .85s linear infinite; } }
 
-.jsxgraph-diagram { position: relative; margin: 12px 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--surface); }
+
 .jsxgraph-diagram pre { margin: 0; overflow: auto; }
 .jsxgraph-board { position: relative; overflow: hidden; width: 100%; height: clamp(235px, 57vw, 365px); }
 .jsxgraph-board svg { display: block; user-select: none; }

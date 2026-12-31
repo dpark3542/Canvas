@@ -29,11 +29,13 @@ test('Mermaid shares the code-block frame and supports wheel zoom, drag and rese
     const code = assistant.locator('[data-streamdown="code-block"]');
     const chart = diagram.getByRole('img', { name: 'Mermaid chart' });
     await expect(chart.locator('svg')).toBeVisible();
-    for (const property of ['background-color', 'border-top-color', 'border-top-width', 'border-radius']) {
+    for (const property of ['border-top-width']) {
       expect(await diagram.evaluate((element, name) => getComputedStyle(element).getPropertyValue(name), property))
         .toEqual(await code.evaluate((element, name) => getComputedStyle(element).getPropertyValue(name), property));
     }
-    await expect(diagram.getByRole('button', { name: 'Bookmark diagram' })).toBeVisible();
+    await expect(diagram.getByRole('button', { name: 'Expand Mermaid diagram' })).toHaveCSS('opacity', '0');
+    await diagram.hover();
+    await expect(diagram.getByRole('button', { name: 'Expand Mermaid diagram' })).toHaveCSS('opacity', '1');
     const viewport = diagram.getByRole('application');
     const transform = () => viewport.evaluate((el: HTMLElement) => el.style.transform);
     await expect.poll(transform).toMatch(/^translate\(0px(?:, 0px)?\) scale\(/);

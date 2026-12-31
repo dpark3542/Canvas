@@ -319,13 +319,13 @@ test('copy and edit actions share hover and focus visibility', async ({ page }) 
   }
 });
 
-test('bookmarks images and tables without changing code bookmark IDs', async ({ page }) => {
-  await writeFile(join(fixture.cwd, 'bookmarked.png'), testPng);
+test('outputs list includes renders automatically, newest first, and reopens from history', async ({ page }) => {
+  await writeFile(join(fixture.cwd, 'output.png'), testPng);
   await connect(page);
   await createChat(page);
   const id = app.agent.view.state!.sessionId;
   await page.getByRole('textbox', { name: 'Prompt', exact: true }).fill([
-    '![Dependency graph](./bookmarked.png)',
+    '![Dependency graph](./output.png)',
     '| Package | Version |\n| --- | --- |\n| Canvas | 1.2 |',
     '```js\nconsole.log(42);\n```',
   ].join('\n\n'));
@@ -333,29 +333,25 @@ test('bookmarks images and tables without changing code bookmark IDs', async ({ 
   const reply = page.getByRole('article', { name: 'Codex message' }).last();
   await expect.poll(() => reply.getByRole('img', { name: 'Dependency graph' }).evaluate(el => (el as HTMLImageElement).naturalWidth)).toBe(1);
   await expect(reply.getByRole('table')).toContainText('Canvas');
-  for (const [kind, label] of [['image', 'image'], ['table', 'table'], ['code', 'code block']]) {
-    await reply.getByRole('button', { name: `Bookmark ${label}`, exact: true }).click();
-    await expect.poll(() => app.metadata.get().sessionBookmarks[id]?.find(bookmark => bookmark.kind === kind)?.id).toMatch(new RegExp(`bookmark:${kind}:0$`));
-  }
-  const savedIds = app.metadata.get().sessionBookmarks[id].map(bookmark => bookmark.id);
+  await expect(reply.locator('.block-bookmark')).toHaveCount(0);
   fixture.codex.omitHistoryItemTimes = true;
   await app.agent.open({ cwd: fixture.otherCwd });
   await app.agent.open({ path: id });
-  for (const savedId of savedIds) {
-    await expect(reply.locator(`[data-bookmark-id="${savedId}"] .block-bookmark`)).toHaveText('★');
-  }
   await page.reload();
   await page.getByRole('button', { name: 'Open conversation details' }).click();
   const details = page.getByRole('complementary', { name: 'Conversation details' });
-  for (const [label, kind] of [['Dependency graph', 'image'], ['Table · Package / Version', 'table']]) {
-    const target = reply.locator(`[data-bookmark-id$="bookmark:${kind}:0"]`);
-    await expect(target.getByRole('button', { name: `Remove ${kind}`, exact: true })).toBeVisible();
-    await details.getByRole('button', { name: label, exact: true }).click();
-    await expect(target).toBeInViewport();
-    await expect(page.getByRole('alert')).toHaveCount(0);
-    await details.getByRole('button', { name: `Remove bookmark: ${label}`, exact: true }).click();
-    await expect.poll(() => app.metadata.get().sessionBookmarks[id]?.some(bookmark => bookmark.kind === kind)).toBe(false);
+  const rows = details.locator('.output-row-label');
+  await expect(rows).toHaveText(['console.log(42);', 'Package / Version', 'Dependency graph']);
+  for (const [label, kind] of [['Dependency graph', 'image'], ['Package / Version', 'table'], ['console.log(42);', 'code block']]) {
+    const row = details.getByTitle(label, { exact: true });
+    const scroll = await page.locator('.conversation').evaluate(el => el.scrollTop);
+    await row.click();
+    const expanded = page.getByRole('dialog', { name: 'Expanded ' + kind });
+    await expect(expanded).toBeVisible();
+    await expanded.getByRole('button', { name: 'Close expanded view' }).click();
+    await expect(expanded).toHaveCount(0);
+    await expect(row).toBeFocused();
+    expect(await page.locator('.conversation').evaluate(el => el.scrollTop)).toBeCloseTo(scroll, 0);
   }
-  await expect(reply.getByRole('button', { name: 'Remove code block', exact: true })).toBeVisible();
   fixture.codex.omitHistoryItemTimes = false;
 });

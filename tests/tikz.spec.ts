@@ -29,7 +29,7 @@ test('renders a static TikZ drawing inline in chat, not in notes', async ({ page
     const image = assistant.getByRole('img', { name: 'TikZ diagram' });
     await expect(image).toBeVisible({ timeout: 15_000 });
     await expect.poll(() => image.evaluate(node => (node as HTMLImageElement).naturalWidth)).toBeGreaterThan(80);
-    await expect(assistant.getByRole('button', { name: 'Bookmark diagram' })).toBeVisible();
+    await expect(assistant.getByRole('button', { name: 'Expand TikZ diagram' })).toBeVisible();
 
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const note = page.getByRole('textbox', { name: 'Private notes' });

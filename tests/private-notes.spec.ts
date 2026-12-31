@@ -15,12 +15,12 @@ test('submitted notes and drafts stay local and follow their chat across reload'
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
     const draft = pane.getByRole('textbox', { name: 'Private notes' });
     const notes = pane.getByRole('list', { name: 'Saved notes' }).getByRole('listitem');
-    await expect(pane.locator('details > summary')).toHaveText(['Notes', 'Bookmarks']);
+    await expect(pane.locator('details > summary')).toHaveText(['Notes', 'Outputs']);
     const sections = pane.locator('details');
     await expect(sections.nth(0)).toHaveJSProperty('open', true);
     await expect(sections.nth(1)).toHaveJSProperty('open', true);
     await expect(draft).not.toHaveAttribute('placeholder');
-    await expect(pane.locator('details').nth(1)).toHaveText('Bookmarks');
+    await expect(pane.locator('details').nth(1)).toHaveText('Outputs');
     await expect(notes).toHaveText([legacy]);
     await expect(draft).toHaveValue('');
     const privateText = 'Private fixture note\nDo not edit any files.';
@@ -89,7 +89,7 @@ test('empty Details sections show headings without instructional copy', async ({
     await page.goto(`${app.url}/#${app.token}`);
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
-    await expect(pane.locator('details')).toHaveText(['Notes', 'Bookmarks']);
+    await expect(pane.locator('details')).toHaveText(['Notes', 'Outputs']);
     await expect(pane.getByRole('textbox')).toHaveCount(0);
   } finally {
     await app.close();

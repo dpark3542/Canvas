@@ -37,14 +37,13 @@ test('selecting a chat dismisses the narrow sidebar without changing desktop pre
   await expect(page.getByRole('navigation', { name: 'Sessions' })).toBeVisible();
 });
 
-test('narrow Details opens and lets a saved bookmark return to the conversation', async ({ page }) => {
-  const id = (await app.agent.open({ cwd: fixture.cwd })).state!.sessionId;
+test('narrow Details opens fullscreen outputs without jumping to the conversation', async ({ page }) => {
+  await app.agent.open({ cwd: fixture.cwd });
   await page.goto(`${app.url}/#${app.token}`);
   await page.getByRole('textbox', { name: 'Prompt' }).fill('Example:\n\n```js\nconsole.log(42);\n```');
   await page.getByRole('button', { name: 'Send prompt' }).click();
   const response = page.getByRole('article', { name: 'Codex message' });
-  await response.getByRole('button', { name: 'Bookmark code block', exact: true }).click();
-  await expect.poll(() => app.metadata.get().sessionBookmarks[id]?.length).toBe(1);
+  await expect(response.locator('[data-streamdown=code-block-body]')).toContainText('console.log(42);');
 
   const open = page.getByRole('button', { name: 'Open conversation details' });
   await open.click();
@@ -56,8 +55,13 @@ test('narrow Details opens and lets a saved bookmark return to the conversation'
   await expect(open).toBeFocused();
 
   await open.click();
-  await details.getByTitle('Show in conversation', { exact: true }).click();
+  await details.locator('.output-row').click();
   await expect(details).toBeHidden();
+  const expanded = page.getByRole('dialog', { name: 'Expanded code block' });
+  await expect(expanded).toBeVisible();
+  await expanded.getByRole('button', { name: 'Close expanded view' }).click();
+  await expect(expanded).toHaveCount(0);
+  await expect(open).toBeFocused();
   await expect(response.locator('[data-streamdown=code-block-body]')).toContainText('console.log(42);');
   await expect(page.getByRole('alert')).toHaveCount(0);
 });

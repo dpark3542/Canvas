@@ -1,11 +1,12 @@
 import { ToolRenderingSettings } from './ToolRenderingSettings.tsx';
 import { ToolRenderingScope } from './ToolRenderingScope.tsx';
 import type { LoadedToolScript } from '../tool-scripts.ts';
-import { useBoxFocus } from './box-focus.ts';
+import { focusOutput, useBoxFocus } from './box-focus.ts';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
+import { flushSync } from 'react-dom';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { browserPreviewCacheBytes, browserPreviewLimit, emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bookmark, type Bootstrap, type CanvasCommand, type Snapshot, type SessionPreview, type WarmSessionPreview, type SessionItem, type SessionDiscoveryStatus, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
+import { browserPreviewCacheBytes, browserPreviewLimit, emptyTranscript, reduceTranscript, sidebarSizes, visibleMessages, type Bootstrap, type CanvasCommand, type Snapshot, type SessionPreview, type WarmSessionPreview, type SessionItem, type SessionDiscoveryStatus, type Metadata, type Preferences, type CanvasAgentEvent, type Model, type NewChatOptions, type NewChatSettings, type UsageReadout, type Folder, type SessionState, type HistoryPage, type PendingCommandWake, type PromptImage } from '../shared.ts';
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -760,26 +761,6 @@ export function App() {
   const title = previewSession ? sessionTitle(previewSession) : view.state?.sessionName || (selected ? sessionTitle(selected) : 'New chat');
   const hasMessages = visibleMessages(view.transcript.messages).length > 0;
   const sessionReview = sessionId ? metadata?.sessionReviews?.[sessionId] : undefined;
-  const sessionBookmarks = active ? metadata?.sessionBookmarks[active] ?? [] : [];
-  const toggleBookmark = useCallback((bookmark: Bookmark) => {
-    if (!active || !metadata) return;
-    const existing = metadata.sessionBookmarks[active]?.find(value => value.id === bookmark.id);
-    const operation = existing ? { type: 'remove', id: bookmark.id } : { type: 'add', bookmark };
-    const change = (current: Metadata | undefined, remove: boolean, entry: Bookmark) => {
-      if (!current) return current;
-      const list = current.sessionBookmarks[active] ?? [];
-      const bookmarks = remove ? list.filter(value => value.id !== entry.id) : list.some(value => value.id === entry.id) ? list : [...list, entry];
-      return { ...current, sessionBookmarks: { ...current.sessionBookmarks, [active]: bookmarks } };
-    };
-    setMetadata(current => change(current, !!existing, bookmark));
-    // The server applies one operation to its latest durable list. SSE sends
-    // authoritative metadata in write order; don't overwrite it with an older
-    // full API response or roll back unrelated saves on failure.
-    void api<Metadata>('/api/bookmarks', { path: active, operation }).catch(error => {
-      setMetadata(current => change(current, !existing, existing ?? bookmark));
-      report(error);
-    });
-  }, [active, metadata]);
   function openSearchResult(result: SearchResult) {
     setSearchOpen(false);
     const { target, path } = result;
@@ -796,13 +777,14 @@ export function App() {
       catch (error) { setSearchFocus(undefined); setDetailSearchFocus(undefined); throw error; }
     });
   }
-  const openBookmark = useCallback((bookmark: Bookmark) => {
-    if (narrow) setRightPaneOpen(false);
-    const target = document.querySelector<HTMLElement>(`[data-bookmark-id="${CSS.escape(bookmark.id)}"]`) ??
-      [...document.querySelectorAll<HTMLElement>('[data-bookmark-source]')].find(node => node.dataset.bookmarkSource === bookmark.source);
-    if (!target) { setNotice('This bookmarked block is not loaded in the current history view.'); return; }
-    target.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-  }, [narrow]);
+  function openOutput(box: HTMLElement, trigger: HTMLButtonElement) {
+    if (narrow) {
+      // A mobile drawer makes main inert. Release it before lifting the
+      // original render into the top layer; restore focus to the drawer toggle.
+      flushSync(() => setRightPaneOpen(false));
+      focusOutput(box, detailsToggle.current ?? trigger);
+    } else focusOutput(box, trigger);
+  }
   const width = sidebarWidth ?? metadata?.sidebarWidth ?? sidebarSizes.left;
   // Leave room for the conversation on narrower desktops without changing the
   // left sidebar limits or overwriting the saved width when the window shrinks.
@@ -834,7 +816,7 @@ export function App() {
       <ToolRenderingScope rules={metadata?.toolRenderingRules ?? noToolRenderingRules}>{sessionPreview
         ? <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={sessionPreview.history.revision} transcript={sessionPreview.transcript} history={sessionPreview.history} cwd={sessionPreview.cwd}
           onLoadEarlier={async () => { throw new Error('Wait for the conversation to finish loading.'); }} onAddAnnotation={() => {}} onRewrite={() => {}} onReadingChange={() => {}} onAnnotationUnavailable={() => {}} onDequeue={() => {}} />
-        : <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} reviewAnnotations={sessionReview?.annotations} followSent={followSent?.sessionId === sessionId ? followSent?.turn : undefined} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} searchFocus={searchFocus?.path === active ? searchFocus?.key : undefined} onSearchFocusDone={finishSearchJump} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} onSaveAnnotation={(edit, comment) => transact(() => api('/api/rewrite', { sessionId, revision: view.history.revision, position: edit.position, annotation: { index: edit.index, comment } }))} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}</ToolRenderingScope>
+        : <Conversation mcpIconOverrides={metadata?.mcpIconOverrides} vscodeSSHHost={vscodeSSHHost} key={`${sessionId}:${view.history.revision}:${view.history.offset}`} sessionId={sessionId} reviewAnnotations={sessionReview?.annotations} followSent={followSent?.sessionId === sessionId ? followSent?.turn : undefined} transcript={view.transcript} history={view.history} onLoadEarlier={loadEarlier} cwd={view.cwd || boot?.cwd || ''} annotations={draft.annotations} annotationFocus={annotationFocus} searchFocus={searchFocus?.path === active ? searchFocus?.key : undefined} onSearchFocusDone={finishSearchJump} onAddAnnotation={note => { if (!restoringRef.current) updateDraft(old => ({ ...old, annotations: old.annotations.length < 32 ? [...old.annotations, note] : old.annotations })); }} onSaveAnnotation={(edit, comment) => transact(() => api('/api/rewrite', { sessionId, revision: view.history.revision, position: edit.position, annotation: { index: edit.index, comment } }))} onReadingChange={bottom => { if (bottom) queueMicrotask(() => readLatest.current()); }} onAnnotationUnavailable={sent => setNotice(sent ? 'The original excerpt is no longer available in this conversation.' : 'The original excerpt is not retained in this view. Your annotation still includes it and will be sent.')} canRewrite={connected && !pending && !!sessionId} onRewrite={request => { if (sessionId) setModal({ kind: 'rewrite', sessionId, revision: view.history.revision, ...request }); }} onDequeue={dequeue} dequeueDisabled={dequeueDisabled} />}</ToolRenderingScope>
       <div className="composer-area" hidden={!!sessionPreview}>
         {(notice || view.error) && <div className="notice" role="alert"><span>{notice || view.error}</span><button className="icon-button" aria-label="Dismiss notice" onClick={() => { setNotice(''); setView(v => ({ ...v, error: undefined })); }}><Icon name="close" size={16} /></button></div>}
         {unconfirmedDraft && <div className="notice" role="alert">
@@ -857,7 +839,7 @@ export function App() {
     </div>}
     {metadata && rightPaneOpen && !narrow && <SidebarResize side="right" width={rightWidth} max={rightMax} onResize={previewDetailsWidth} onCommit={saveDetailsWidth} />}
     {drawer === 'details' && <button className="details-backdrop" aria-label="Dismiss conversation details" tabIndex={-1} onClick={() => setRightPaneOpen(false)} />}
-    {metadata && rightPaneOpen && !sessionPreview && <RightPane searchFocus={detailSearchFocus?.path === active ? detailSearchFocus?.target : undefined} onSearchFocusDone={finishDetailSearch} sessionId={sessionId} notePolishEnabled={metadata.notePolishEnabled === true} bookmarks={sessionBookmarks} onToggleBookmark={toggleBookmark} onOpenBookmark={openBookmark} onClose={toggleDetailsPane} />}
+    {metadata && rightPaneOpen && !sessionPreview && <RightPane key={sessionId} searchFocus={detailSearchFocus?.path === active ? detailSearchFocus?.target : undefined} onSearchFocusDone={finishDetailSearch} sessionId={sessionId} notePolishEnabled={metadata.notePolishEnabled === true} onOpenOutput={openOutput} onClose={toggleDetailsPane} />}
     {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
     {modal?.kind === 'folder' && metadata && <FolderDialog folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async name => {

@@ -88,7 +88,6 @@ export type SessionItem = {
 };
 export type Folder = { id: string; name: string; collapsed: boolean; parentId?: string; cwd?: string };
 export type SessionActivity = { completed: number; read: number; notificationSuppressed?: boolean };
-export type Bookmark = { id: string; source: string; kind: 'code' | 'diagram' | 'image' | 'table'; label: string; updated: number };
 export const sidebarSizes = { min: 220, max: 480, left: 284, right: 276 } as const;
 export type Preferences = {
   groups: Folder[]; sessionGroups: Record<string, string>; sessionOrder?: string[]; sidebarCollapsed: boolean; sidebarWidth?: number; ungroupedCollapsed: boolean; notePolishEnabled?: boolean; autoUpdateEnabled?: boolean;
@@ -98,7 +97,6 @@ export type SessionReview = { thinkingLevel?: ThinkingLevel; annotations: Review
 export type Metadata = Preferences & {
   sessionReviews?: Record<string, SessionReview>;
   version: 1; lastSession?: string; sessionDirs: string[]; sessionActivity?: Record<string, SessionActivity>;
-  sessionBookmarks: Record<string, Bookmark[]>;
   sessionVersions?: Record<string, string[]>;
   archivedSessions?: string[];
   namedEmptySessions?: string[];

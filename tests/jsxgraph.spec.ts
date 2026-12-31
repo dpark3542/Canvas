@@ -27,7 +27,7 @@ test('JSXGraph draws linked geometry, plays frames, updates plots, and does not 
     const point = geometrySvg.locator('ellipse').first();
     const segment = geometrySvg.locator('line').first();
     await expect(point).toBeVisible();
-    await expect(geometry.getByRole('button', { name: 'Bookmark diagram' })).toBeVisible();
+    await expect(geometry.getByRole('button', { name: 'Expand JSXGraph diagram' })).toBeVisible();
     const firstX = await segment.getAttribute('x1') ?? '';
     await point.scrollIntoViewIfNeeded();
     const at = await point.boundingBox();

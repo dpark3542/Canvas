@@ -1,6 +1,6 @@
 import { useLayoutEffect, type RefObject } from 'react';
 
-const boxes = [
+export const outputBoxes = [
   ['[data-streamdown="code-block"]', 'code block'],
   ['[data-streamdown="mermaid-block"]', 'Mermaid diagram'],
   ['[data-streamdown="table-wrapper"]', 'table'],
@@ -8,8 +8,9 @@ const boxes = [
   ['.jsxgraph-diagram', 'JSXGraph diagram'],
   ['.embedded-image-block:has(img)', 'image'],
   ['.embedded-video-block:has(video)', 'video'],
-  ['details.tool-block', 'tool call'],
 ] as const;
+const boxes = [...outputBoxes, ['details.tool-block', 'tool call']] as const;
+export const outputSelector = outputBoxes.map(([selector]) => selector).join(', ');
 // A visual stage is sized by the fullscreen frame; text/data stay in the
 // scrollable document layout. The same contract applies to every visual type.
 const visualSelector = '[data-streamdown="mermaid-block"], .tikz-diagram, .jsxgraph-diagram, .embedded-image-block, .embedded-video-block';
@@ -17,6 +18,11 @@ const selector = boxes.map(([selector]) => selector).join(', ');
 const svgNS = 'http://www.w3.org/2000/svg';
 const exitTime = 180;
 const inspectEvent = 'canvas:inspect-live-tool';
+const outputEvent = 'canvas:focus-output';
+
+export function focusOutput(box: HTMLElement, trigger: HTMLElement) {
+  box.dispatchEvent(new CustomEvent(outputEvent, { bubbles: true, detail: trigger }));
+}
 type StandaloneInspection = { trigger: HTMLElement; close: () => void };
 
 // A live preview can disappear when another tool starts; its inspector
@@ -71,7 +77,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       const priorScroll = scrollStage && { top: scrollStage.scrollTop, left: scrollStage.scrollLeft };
       Object.assign(spacer.style, {
         height: `${bounds.height}px`, margin: layout.margin,
-        ...(layout.display === 'inline-block' ? { display: 'inline-block', width: `${bounds.width}px`, verticalAlign: layout.verticalAlign } : { display: 'block' }),
+        ...(layout.display === 'inline-block' ? { display: 'inline-block', width: `${bounds.width}px`, verticalAlign: layout.verticalAlign } : { display: 'block', width: `${bounds.width}px`, maxWidth: '100%' }),
       });
       if (!standalone) box.before(spacer);
       const restoreClosed = box instanceof HTMLDetailsElement && !box.open;
@@ -200,6 +206,18 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
       box.dataset.focusBox = '';
       expand(box, detail.trigger, 'tool call', detail);
     }
+    function onOutput(event: Event) {
+      const box = event.target;
+      const trigger = (event as CustomEvent<HTMLElement>).detail;
+      if (!(box instanceof HTMLElement) || !trigger || !box.matches(outputSelector) || !box.closest('.answer-block')) return;
+      const label = outputBoxes.find(([selector]) => box.matches(selector))?.[1];
+      if (label && !box.matches(':popover-open')) {
+        // A render may have appeared between the catalog's scan and our RAF.
+        if (!controls.has(box)) refresh();
+        expand(box, trigger, label);
+      }
+    }
+    app.addEventListener(outputEvent, onOutput);
     app.addEventListener(inspectEvent, onInspect);
     window.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('click', onClick, true);
@@ -213,6 +231,7 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
     return () => {
       observer.disconnect();
       app.removeEventListener(inspectEvent, onInspect);
+      app.removeEventListener(outputEvent, onOutput);
       window.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('click', onClick, true);
       cancelAnimationFrame(frame);

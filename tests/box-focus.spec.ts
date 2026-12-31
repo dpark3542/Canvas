@@ -102,7 +102,7 @@ test('content boxes open in a translucent focus view and close by Escape, button
       const button = reply.getByRole('button', { name: `Expand ${kind}`, exact: true });
       const box = button.locator('..');
       const code = reply.locator('[data-streamdown="code-block"]');
-      for (const property of ['border-top-style', 'border-top-width', 'border-top-left-radius', 'background-color']) {
+      for (const property of ['border-top-style', 'border-top-width']) {
         const style = await code.evaluate((el, property) => getComputedStyle(el).getPropertyValue(property), property);
         await expect(box).toHaveCSS(property, style);
       }
@@ -263,7 +263,7 @@ test('sent code fences preserve all opening text without treating it as a langua
     await expect(blocks.last().locator('pre')).toContainText('  arbitrary first line with `backticks`');
     await expect(blocks.last().locator('pre')).toContainText('next line');
     await expect(plain).toHaveCSS('color', 'rgb(38, 38, 38)');
-    await expect(blocks.first()).toHaveCSS('background-color', 'rgb(250, 250, 250)');
+    await expect(blocks.first()).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     const reply = page.getByRole('article', { name: 'Codex message', exact: true }).last();
     const tagged = reply.locator('[data-streamdown="code-block"]').filter({ hasText: 'const answer = 42;' });
     await expect(tagged.locator('[data-streamdown="code-block-header"]')).toContainText(/javascript/i);
@@ -313,8 +313,8 @@ test('expanded Python matches regular code blocks and copies the original shell 
     const regularCode = regular.locator('pre');
     await expectSameStyle(python, regularCode, typography);
     await expectSameStyle(output.locator('pre'), regularCode, typography);
-    await expectSameStyle(overlay.locator('.tool-detail-card'), regular, ['background-color', 'border-top-color', 'border-top-left-radius']);
-    await expectSameStyle(overlay.locator('.tool-section-label').filter({ hasText: /^Python$/ }), regular.locator('[data-streamdown="code-block-header"]'), ['color', 'font-size', 'min-height', 'padding-inline-start', 'border-bottom-width']);
+    await expect(regular.locator('[data-streamdown="code-block-header"]')).toBeHidden();
+    await expect(overlay.locator('.tool-section-label').filter({ hasText: /^Python$/ })).toBeVisible();
     await expect(output.locator('pre')).toHaveCSS('white-space', 'pre-wrap');
     await overlay.getByRole('button', { name: 'Copy command', exact: true }).click();
     await expect(page.locator('html')).toHaveAttribute('data-clipboard', "python3 - <<PY\n" + source + '\nPY');

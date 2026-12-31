@@ -355,7 +355,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
   }
   const box = expandedBox((draft ?? selected)?.range) ?? (hover?.box?.matches(':popover-open') ? hover.box : undefined);
   // The transient Comment action must not intercept permanent controls (for
-  // example Copy/Bookmark above a selected code block). Find the closest free
+  // example Copy/Expand above a selected code block). Find the closest free
   // position using their actual viewport rectangles, not assumed header sizes.
   useLayoutEffect(() => {
     const button = commentButton.current;
@@ -393,14 +393,14 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
     let frame = 0;
     // Child layout can shift after the selection event, for example when a
     // highlighted block or an image finishes loading. Refresh on resize and
-    // after newly mounted copy/bookmark/expand controls change their geometry.
+    // after newly mounted copy/expand controls change their geometry.
     const schedule = () => { if (!frame) frame = requestAnimationFrame(() => { frame = 0; position(); }); };
     const resize = new ResizeObserver(schedule);
     resize.observe(pane); resize.observe(button);
     const content = pane.querySelector('.conversation-inner');
     if (content) resize.observe(content);
     const observer = new MutationObserver(schedule);
-    observer.observe(pane, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-focus-box', 'data-bookmark-id', 'open'] });
+    observer.observe(pane, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-focus-box', 'open'] });
     position();
     pane.addEventListener('scroll', position, { passive: true, capture: true });
     window.addEventListener('resize', position);
