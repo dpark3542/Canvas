@@ -24,6 +24,7 @@ import { resolveCapabilities, restoreCapabilities } from './capabilities.ts';
 import { IMAGE_BYTES, IMAGE_TOTAL_BYTES, promptImages, splitAnnotatedPrompt } from './input.ts';
 import { attachmentType, importInlineAttachment, openCanvasAttachment } from './attachments.ts';
 import { reviewResults, reviewSchema, reviewSnapshotLimit } from './review.ts';
+import { extractOutputs, OutputStore } from './outputs.ts';
 import { notificationPreview } from './notification-preview.ts';
 
 // Codex 0.172+ does not register update_plan by default. Opt in for Canvas
@@ -232,6 +233,7 @@ export class Agent {
   private readonly publish: (event: string, value: unknown) => void;
   private readonly codex: CodexRpc;
   private readonly attachmentsDir: string;
+  readonly outputs: OutputStore;
   private readonly promptStore: SessionPromptStore;
   private readonly textWorker: CanvasBackground;
   private readonly exitNotifications = new ExitNotifications();
@@ -274,6 +276,7 @@ export class Agent {
     this.codex = codex;
     this.publish = publish;
     this.attachmentsDir = options.attachmentsDir;
+    this.outputs = new OutputStore(resolve(options.attachmentsDir, '..', 'outputs'));
     this.promptStore = new SessionPromptStore(resolve(options.attachmentsDir, '..', 'session-prompts'));
     this.textWorker = new CanvasBackground(codex);
     this.stopExitTool = codex.onExitTool?.(params => this.registerExit(text(params.threadId), params));
@@ -2477,6 +2480,7 @@ export class Agent {
       })).catch(() => { /* Native deletion has already succeeded. */ });
       if (this.updateSleeps.has(id)) await this.forgetUpdateSleep(id).catch(error => this.error(error));
       await this.promptStore.remove(path).catch(() => {});
+      await this.outputs.remove(path).catch(error => this.error(error));
       this.nextTurnSettings.delete(path);
       this.sessions.forget(path);
       this.publish('sessions-changed', null);
@@ -2585,6 +2589,16 @@ export class Agent {
           if (run.activeTurns.has(turnId) && typeof item.processId === 'string') this.exitNotifications.begin(run.thread.id);
           this.exitNotifications.completed(run.thread.id, turnId, item);
           this.checkExit(run);
+        }
+        // Record only a new native completion event, never hydrated history.
+        if (item?.type === 'agentMessage' && !run.completedItems.has(item.id)) {
+          try {
+            const phase = text(item.phase) ?? run.replyPhases?.get(item.id);
+            const outputs = extractOutputs(item.id, text(item.text) ?? '', phase);
+            void this.outputs.add(run.key, outputs).then(changed => {
+              if (changed) this.publish('outputs-changed', run.key);
+            }).catch(error => this.error(error));
+          } catch (error) { this.error(error); }
         }
         this.itemCompleted(run, params);
         if (item?.type === 'commandExecution' && this.exitNotifications.has(run.thread.id)) this.publishWakes();

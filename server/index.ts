@@ -257,6 +257,14 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
             ? agent.unreadNotificationPreview(url.searchParams.get('chat') ?? '', completed) : undefined;
           return json(res, 200, { preview });
         }
+        if (path === '/api/outputs' && req.method === 'GET') {
+          const session = agent.view.state?.sessionId;
+          if (!session || url.searchParams.get('session') !== session) return json(res, 404, { error: 'Outputs not available.' });
+          const id = url.searchParams.get('id');
+          const result = id ? await agent.outputs.get(session, id) : await agent.outputs.list(session);
+          if (agent.view.state?.sessionId !== session || !result) return json(res, 404, { error: 'Output not available.' });
+          return json(res, 200, result);
+        }
         if (path === '/api/chat-attachment' && req.method === 'GET') {
           const file = await openCanvasAttachment(resolve(dataDir, 'attachments'), url.searchParams.get('name') ?? '');
           if (!file) return json(res, 404, { error: 'Image not available.' });

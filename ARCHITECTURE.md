@@ -39,3 +39,7 @@ Codex built-in command, file-change, MCP, dynamic-tool, web-search, image-view, 
 ## Dependencies
 
 Dependencies are intentionally narrow: native Node APIs, React/React DOM, Streamdown code/math/Mermaid, KaTeX, Vite, TypeScript, and project-local Playwright. No database, state library, component framework, or copied Codex runtime is shipped.
+
+## Outputs
+
+Completed native assistant items are parsed with the existing Markdown grammar and indexed in a versioned, per-session JSON file under `outputs/` in Canvas data storage. The index stores only artifact source and display metadata, is written atomically, and is independent of transcript hydration and pane visibility. Missing or malformed indexes are treated as empty. Authenticated, session-scoped reads return lightweight summaries and a single selected source. Fullscreen uses the same Markdown and media restrictions as the transcript.

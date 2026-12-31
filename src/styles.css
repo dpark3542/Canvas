@@ -167,7 +167,6 @@ main { grid-area: 1 / 2; min-height: 0; display: flex; flex-direction: column; m
 .output-row[data-output-kind="table"] svg { color: #579487; }
 .output-row-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .output-row-type { flex: none; color: var(--muted); font-size: 12px; }
-.output-earlier { color: var(--muted); font-size: 12px; padding: 8px 7px; width: 100%; text-align: left; }
 .session-header { display: flex; align-items: center; padding: 10px 20px; gap: 8px; min-height: 52px; font-size: 14px; flex-shrink: 0; }
 .session-header > strong { font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .session-header-title { min-width: 0; margin-left: -6px; padding: 3px 6px; text-align: left; font-size: inherit; font-weight: 550; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -637,3 +636,7 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 @media (hover: none) {
   .sent-annotations > li > .sent-annotation-edit:not(:disabled) { opacity: 1; pointer-events: auto; }
 }
+
+/* An indexed artifact is mounted only while explicitly opened. Its actual
+   render is lifted into the same fullscreen top layer as inline artifacts. */
+.indexed-output-host { position: fixed; left: -200vw; top: 0; width: min(900px, 90vw); }

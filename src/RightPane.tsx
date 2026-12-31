@@ -1,13 +1,14 @@
 import { useEffect, useRef } from 'react';
+import type { OutputSummary } from '../shared.ts';
 import type { SearchDetail } from '../search.ts';
 import { Outputs } from './Outputs.tsx';
 import { Icon } from './Icon.tsx';
 import { Notes } from './Notes.tsx';
 
-export function RightPane({ sessionId, notePolishEnabled, onOpenOutput, searchFocus, onSearchFocusDone, onClose }: {
-  sessionId?: string; notePolishEnabled: boolean;
+export function RightPane({ sessionId, outputRevision, notePolishEnabled, onOpenOutput, searchFocus, onSearchFocusDone, onClose }: {
+  sessionId?: string; outputRevision: number; notePolishEnabled: boolean;
   searchFocus?: SearchDetail; onSearchFocusDone: (found: boolean) => void;
-  onOpenOutput: (box: HTMLElement, trigger: HTMLButtonElement) => void; onClose: () => void;
+  onOpenOutput: (output: OutputSummary, trigger: HTMLButtonElement) => void; onClose: () => void;
 }) {
   const pane = useRef<HTMLElement>(null);
   useEffect(() => {
@@ -24,6 +25,6 @@ export function RightPane({ sessionId, notePolishEnabled, onOpenOutput, searchFo
   return <aside ref={pane} className="right-pane" aria-label="Conversation details">
     <div className="right-pane-header"><button className="icon-button" type="button" aria-label="Close conversation details" title="Close details" onClick={onClose}><Icon name="panelRight" /></button><strong>Details</strong></div>
     <Notes sessionId={sessionId} autoPolish={notePolishEnabled} />
-    <Outputs onOpen={onOpenOutput} />
+    <Outputs sessionId={sessionId} revision={outputRevision} onOpen={onOpenOutput} />
   </aside>;
 }

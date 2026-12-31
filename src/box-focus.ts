@@ -20,8 +20,8 @@ const exitTime = 180;
 const inspectEvent = 'canvas:inspect-live-tool';
 const outputEvent = 'canvas:focus-output';
 
-export function focusOutput(box: HTMLElement, trigger: HTMLElement) {
-  box.dispatchEvent(new CustomEvent(outputEvent, { bubbles: true, detail: trigger }));
+export function focusOutput(box: HTMLElement, trigger: HTMLElement, close?: () => void) {
+  box.dispatchEvent(new CustomEvent(outputEvent, { bubbles: true, detail: { trigger, close } }));
 }
 type StandaloneInspection = { trigger: HTMLElement; close: () => void };
 
@@ -129,7 +129,20 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
         else timer = setTimeout(finish, exitTime);
       }
       function onKey(event: KeyboardEvent) {
-        if (event.key !== 'Escape' || !box.matches(':popover-open') || (event.target instanceof Element && event.target.closest('.annotation-editor'))) return;
+        if (event.defaultPrevented || event.key !== 'Escape' || !box.matches(':popover-open') ||
+            document.querySelector('dialog[open], .capability-picker') ||
+            (event.target instanceof Element && event.target.closest('.annotation-editor'))) return;
+        if ([...document.querySelectorAll(':popover-open')].some(other => other !== box)) return;
+        if (event.repeat) { event.preventDefault(); event.stopPropagation(); return; }
+        const selection = window.getSelection();
+        if (selection && !selection.isCollapsed && box.contains(selection.anchorNode) && box.contains(selection.focusNode)) {
+          // Inline selections belong to the conversation annotation controller.
+          // A separately mounted indexed output has no annotation controller.
+          if (box.closest('.indexed-output-host')) {
+            event.preventDefault(); event.stopPropagation(); selection.removeAllRanges();
+          }
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         dismiss();
@@ -208,13 +221,13 @@ export function useBoxFocus(root: RefObject<HTMLElement | null>) {
     }
     function onOutput(event: Event) {
       const box = event.target;
-      const trigger = (event as CustomEvent<HTMLElement>).detail;
+      const { trigger, close } = (event as CustomEvent<{ trigger: HTMLElement; close?: () => void }>).detail;
       if (!(box instanceof HTMLElement) || !trigger || !box.matches(outputSelector) || !box.closest('.answer-block')) return;
       const label = outputBoxes.find(([selector]) => box.matches(selector))?.[1];
       if (label && !box.matches(':popover-open')) {
         // A render may have appeared between the catalog's scan and our RAF.
         if (!controls.has(box)) refresh();
-        expand(box, trigger, label);
+        expand(box, trigger, label, close ? { trigger, close } : undefined);
       }
     }
     app.addEventListener(outputEvent, onOutput);

@@ -127,6 +127,9 @@ export type WarmSessionPreview = { id: string; modified: string; preview: Sessio
 export const browserPreviewLimit = 48;
 export const browserPreviewCacheBytes = 48 * 1024 * 1024;
 
+export type OutputSummary = { id: string; itemId: string; index: number; kind: 'code' | 'diagram' | 'table' | 'image' | 'video'; type: string; label: string; media: boolean };
+export type SessionOutput = OutputSummary & { source: string };
+
 export type Snapshot = {
   state: SessionState | null; cwd: string; transcript: Transcript; history: HistoryPosition; usage?: UsageReadout; error?: string;
   runningSessions: string[]; wakePendingSessions?: PendingCommandWake[]; goal?: ThreadGoal | null; goalUnavailable?: boolean;

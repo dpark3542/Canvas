@@ -28,7 +28,7 @@ test('selecting a chat dismisses the narrow sidebar without changing desktop pre
     await open.click();
     await expect(page.getByRole('button', { name: 'Collapse sidebar' })).toBeFocused();
     await page.getByRole('button', { name: /^First chat/ }).click();
-    await expect(page.locator('.session-header strong')).toHaveText('First chat');
+    await expect(page.getByRole('button', { name: 'Rename session: First chat', exact: true })).toHaveText('First chat');
     await expect(open).toBeFocused();
     await expect(page.getByRole('textbox', { name: 'Prompt' })).toBeEditable();
   }

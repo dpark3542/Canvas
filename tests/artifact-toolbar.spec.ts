@@ -79,6 +79,12 @@ test('inline artifacts are centered and borderless with hover and keyboard-only 
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
     const rows = pane.locator('.output-row');
+    await expect(rows).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await prompt.fill(markdown);
+    await page.getByRole('button', { name: 'Send prompt' }).click();
+    await expect(page.getByRole('article', { name: 'Codex message' })).toHaveCount(2);
+    await page.getByRole('button', { name: 'Open conversation details' }).click();
     await expect(rows).toHaveCount(4);
     await expect(rows.locator('.output-row-type')).toHaveText(['Table', 'Mermaid', 'Code', 'Image']);
     await expect(rows.locator('.output-row-label')).toHaveText(['Stage / Status', 'Read input', 'def greet(name):', 'Mountain illustration']);
@@ -123,42 +129,56 @@ test('touch-only browsers keep existing artifact actions visible and tappable', 
   } finally { await context.close(); await app.close(); await fixture.close(); }
 });
 
-test('earlier outputs are available through paged history and open without a conversation jump', async ({ page }) => {
+test('legacy history is never backfilled; generated outputs survive reopening independently of history', async ({ page }) => {
   const fixture = await createFixture();
-  const chat = fixture.codex.seedConversation(fixture.cwd, 'Show another example.', '~~~python\nprint("latest")\n~~~', '~~~python\nprint("earliest")\n~~~');
+  const chat = fixture.codex.seedConversation(fixture.cwd, 'Old session', '~~~python\nprint("legacy")\n~~~', '~~~python\nprint("earliest")\n~~~');
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
     await app.agent.open({ path: chat.path });
     await page.goto(`${app.url}/#${app.token}`);
     await page.getByRole('button', { name: 'Open conversation details' }).click();
     const pane = page.getByRole('complementary', { name: 'Conversation details' });
-    await expect(pane.locator('.output-row-label')).toHaveText(['print("latest")']);
-    for (let i = 0; i < 5; i++) {
-      const earlier = pane.getByRole('button', { name: 'Load earlier outputs', exact: true });
-      if (!await earlier.count()) break;
-      await earlier.click();
-      await expect(pane.getByRole('button', { name: 'Loading earlier outputs…' })).toHaveCount(0);
+    await expect(pane.locator('.output-row')).toHaveCount(0);
+    await expect(pane.getByRole('button', { name: /load earlier outputs/i })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true });
+    for (const label of ['first new', 'second new']) {
+      await prompt.fill(`Example:\n\n~~~python\nprint("${label}")\n~~~`);
+      await page.getByRole('button', { name: 'Send prompt' }).click();
+      await expect.poll(async () => (await app.agent.outputs.list(chat.path)).some(output => output.label.includes(label))).toBe(true);
     }
-    await expect(pane.locator('.output-row-label')).toHaveText(['print("latest")', 'print("earliest")']);
-    const early = pane.getByTitle('print("earliest")', { exact: true });
+    // Force the first generated output beyond the initial transcript page.
+    for (let i = 0; i < 23; i++) {
+      await app.agent.command(chat.path, { type: 'prompt', message: `Filler ${i}` });
+      await expect.poll(() => app.agent.view.transcript.busy).toBe(false);
+    }
+    await app.agent.open({ cwd: fixture.otherCwd });
+    await app.agent.open({ path: chat.path });
+    await page.reload();
+    await page.getByRole('button', { name: 'Open conversation details' }).click();
+    await expect(pane.locator('.output-row-label')).toHaveText(['print("second new")', 'print("first new")']);
+    const early = pane.getByTitle('print("first new")', { exact: true });
+    await expect(page.locator('.conversation .answer-block').filter({ hasText: 'print("first new")' })).toHaveCount(0);
+    const count = await page.locator('.conversation [data-message]').count();
     const scroller = page.locator('.conversation');
-    // Streamdown can replace a lazy off-screen code placeholder with its
-    // measured height after opening it. Preserve the visible reading position,
-    // not the absolute scrollTop when content above it changes height.
-    const geometry = () => scroller.evaluate(el => ({
-      bottomGap: el.scrollHeight - el.clientHeight - el.scrollTop,
-      latestTop: [...el.querySelectorAll('[data-message]')].at(-1)?.getBoundingClientRect().top ?? 0,
-    }));
-    const before = await geometry();
+    const before = await scroller.evaluate(el => el.scrollTop);
+    const historyRequests: string[] = [];
+    page.on('request', request => { if (request.url().endsWith('/api/history')) historyRequests.push(request.url()); });
     await early.click();
     const expanded = page.getByRole('dialog', { name: 'Expanded code block' });
-    await expect(expanded.locator('pre')).toContainText('earliest');
-    await expanded.getByRole('button', { name: 'Close expanded view' }).click();
+    await expect(expanded.locator('pre')).toContainText('first new');
+    await expanded.locator('pre').evaluate(el => {
+      const range = document.createRange(); range.selectNodeContents(el);
+      const selection = window.getSelection()!; selection.removeAllRanges(); selection.addRange(range);
+    });
+    await page.keyboard.press('Escape');
+    await expect(expanded).toBeVisible();
+    expect(await page.evaluate(() => window.getSelection()?.isCollapsed)).toBe(true);
+    await page.keyboard.press('Escape');
     await expect(expanded).toHaveCount(0);
-    await expect(page.locator('[data-box-expanded]')).toHaveCount(0);
     await expect(early).toBeFocused();
-    const after = await geometry();
-    expect(Math.abs(after.bottomGap - before.bottomGap)).toBeLessThanOrEqual(2);
-    expect(Math.abs(after.latestTop - before.latestTop)).toBeLessThanOrEqual(2);
+    expect(historyRequests).toHaveLength(0);
+    expect(await page.locator('.conversation [data-message]').count()).toBe(count);
+    expect(await scroller.evaluate(el => el.scrollTop)).toBeCloseTo(before, 0);
   } finally { await page.close(); await app.close(); await fixture.close(); }
 });

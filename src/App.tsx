@@ -1,7 +1,7 @@
 import { ToolRenderingSettings } from './ToolRenderingSettings.tsx';
 import { ToolRenderingScope } from './ToolRenderingScope.tsx';
 import type { LoadedToolScript } from '../tool-scripts.ts';
-import { focusOutput, useBoxFocus } from './box-focus.ts';
+import { useBoxFocus } from './box-focus.ts';
 import type { CanvasHook, HookAction, HooksView } from '../hooks.ts';
 import type { Capability, CapabilitySelection } from '../capabilities.ts';
 import { flushSync } from 'react-dom';
@@ -10,6 +10,8 @@ import { browserPreviewCacheBytes, browserPreviewLimit, emptyTranscript, reduceT
 import { removeFolder, UNSORTED } from '../folders.ts';
 import { Sidebar, sessionTitle } from './Sidebar.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
+import { IndexedOutput } from './Outputs.tsx';
+import type { OutputSummary, SessionOutput } from '../shared.ts';
 import { RightPane } from './RightPane.tsx';
 import { hasUnsentNoteDraft, removeNote } from './Notes.tsx';
 import { Conversation, type RewriteRequest } from './Conversation.tsx';
@@ -111,6 +113,11 @@ export function App() {
   const rightResize = useRef({ revision: 0, writes: Promise.resolve() });
   const [viewportWidth, setViewportWidth] = useState(() => document.documentElement.clientWidth);
   const [rightPaneOpen, setRightPaneOpen] = useState(false);
+  const [outputRevision, setOutputRevision] = useState(0);
+  const [indexedOutput, setIndexedOutput] = useState<{ sessionId: string; output: SessionOutput; trigger: HTMLElement }>();
+  const outputRequest = useRef(0);
+  const closeIndexedOutput = useCallback((id: string) => setIndexedOutput(current => current?.output.id === id ? undefined : current), []);
+  const failIndexedOutput = useCallback((id: string) => { closeIndexedOutput(id); setNotice('Output could not be rendered.'); }, [closeIndexedOutput]);
   const [narrow, setNarrow] = useState(() => matchMedia(mobileLayout).matches);
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
   const [focused, setFocused] = useState(() => document.visibilityState === 'visible' && document.hasFocus());
@@ -351,6 +358,7 @@ export function App() {
         setConnected(true);
         setSessionPreview(undefined);
         setView(snapshot);
+        setOutputRevision(value => value + 1);
         const resumeSession = takeUpdateResume();
         restoreOnMetadata = firstSnapshot && !snapshot.state && !resumeSession;
         if (resumeSession && snapshot.state?.sessionId !== resumeSession) {
@@ -370,6 +378,7 @@ export function App() {
         if (state && event.type === 'queue_update') state = { ...state, pendingMessageCount: event.steering.length + event.followUp.length };
         return { ...v, state, transcript: reduceTranscript(v.transcript, event) };
       }));
+      listen<string>('outputs-changed', () => setOutputRevision(value => value + 1));
       listen<Metadata>('metadata', metadata => {
         setMetadata(metadata);
         if (!restoreOnMetadata) return;
@@ -419,22 +428,25 @@ export function App() {
       if (matches(event, 'expand') || matches(event, 'shrink')) { if (selection.current.change(matches(event, 'expand') ? 'expand' : 'shrink')) event.preventDefault(); return; }
       if (document.querySelector('dialog[open]')) return;
       if (matches(event, 'dismiss')) {
-        // Sidebar's own document listener also dismisses menus. Check the
-        // event target/focus rather than only `[open]`, whose attribute may
-        // already have been removed by the time this listener runs.
+        if (event.repeat) { event.preventDefault(); return; }
+        // Focused controls and native top-layer surfaces consume Escape first.
         const target = event.target instanceof Element ? event.target : undefined;
         const focused = document.activeElement instanceof Element ? document.activeElement : undefined;
-        const menu = target?.closest<HTMLDetailsElement>('.row-menu') ?? focused?.closest<HTMLDetailsElement>('.row-menu') ?? document.querySelector<HTMLDetailsElement>('.row-menu[open]');
-        if (menu) { menu.open = false; event.preventDefault(); return; }
+        // Native popovers get their own Escape first. Keyboard handling in
+        // focused editors and pickers must not also change the work log.
+        if (document.querySelector(':popover-open, .annotation-editor, .capability-picker') ||
+            target?.closest('select, .session-header-edit')) return;
         if (drawer) {
           event.preventDefault();
           if (drawer === 'sidebar') setMobileSidebarOpen(false); else setRightPaneOpen(false);
           return;
         }
-        // Native popovers get their own Escape first. Keyboard handling in
-        // focused editors and pickers must not also change the work log.
-        if (event.repeat || document.querySelector(':popover-open, .annotation-editor, .capability-picker') ||
-            target?.closest('select, .session-header-edit')) return;
+        if (rightPaneOpen) {
+          event.preventDefault();
+          if (focused?.closest('.right-pane')) desktopFocus.current = 'details';
+          setRightPaneOpen(false);
+          return;
+        }
         const open = [...document.querySelectorAll<HTMLButtonElement>('.conversation :is(.work-log-toggle, .progress-step-toggle[data-step-disclosed])[aria-expanded="true"]')];
         const focusedLog = focused?.closest('.work-log');
         const mostRecent = (buttons: HTMLButtonElement[]) => buttons.reduce<HTMLButtonElement | undefined>((latest, button) =>
@@ -449,7 +461,7 @@ export function App() {
       } else if (matches(event, 'sidebar') && metadata) { event.preventDefault(); toggleSidebar(); }
     };
     window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key);
-  }, [metadata, view.transcript.busy, sessionId, narrow, drawer]);
+  }, [metadata, view.transcript.busy, sessionId, narrow, drawer, rightPaneOpen]);
   const active = view.state?.sessionFile;
   useEffect(() => {
     if (detailSearchFocus?.path === active && detailSearchFocus) setRightPaneOpen(true);
@@ -777,13 +789,16 @@ export function App() {
       catch (error) { setSearchFocus(undefined); setDetailSearchFocus(undefined); throw error; }
     });
   }
-  function openOutput(box: HTMLElement, trigger: HTMLButtonElement) {
-    if (narrow) {
-      // A mobile drawer makes main inert. Release it before lifting the
-      // original render into the top layer; restore focus to the drawer toggle.
-      flushSync(() => setRightPaneOpen(false));
-      focusOutput(box, detailsToggle.current ?? trigger);
-    } else focusOutput(box, trigger);
+  useEffect(() => { outputRequest.current++; setIndexedOutput(undefined); }, [sessionId, sessionPreview]);
+  async function openOutput(summary: OutputSummary, trigger: HTMLButtonElement) {
+    if (!sessionId) return;
+    const request = ++outputRequest.current;
+    try {
+      const output = await api<SessionOutput>('/api/outputs?' + new URLSearchParams({ session: sessionId, id: summary.id }));
+      if (request !== outputRequest.current || !trigger.isConnected) return;
+      if (narrow) flushSync(() => setRightPaneOpen(false));
+      setIndexedOutput({ sessionId, output, trigger: narrow ? detailsToggle.current ?? trigger : trigger });
+    } catch (error) { if (request === outputRequest.current) report(error); }
   }
   const width = sidebarWidth ?? metadata?.sidebarWidth ?? sidebarSizes.left;
   // Leave room for the conversation on narrower desktops without changing the
@@ -839,7 +854,8 @@ export function App() {
     </div>}
     {metadata && rightPaneOpen && !narrow && <SidebarResize side="right" width={rightWidth} max={rightMax} onResize={previewDetailsWidth} onCommit={saveDetailsWidth} />}
     {drawer === 'details' && <button className="details-backdrop" aria-label="Dismiss conversation details" tabIndex={-1} onClick={() => setRightPaneOpen(false)} />}
-    {metadata && rightPaneOpen && !sessionPreview && <RightPane key={sessionId} searchFocus={detailSearchFocus?.path === active ? detailSearchFocus?.target : undefined} onSearchFocusDone={finishDetailSearch} sessionId={sessionId} notePolishEnabled={metadata.notePolishEnabled === true} onOpenOutput={openOutput} onClose={toggleDetailsPane} />}
+    {metadata && rightPaneOpen && !sessionPreview && <RightPane key={sessionId} outputRevision={outputRevision} searchFocus={detailSearchFocus?.path === active ? detailSearchFocus?.target : undefined} onSearchFocusDone={finishDetailSearch} sessionId={sessionId} notePolishEnabled={metadata.notePolishEnabled === true} onOpenOutput={openOutput} onClose={toggleDetailsPane} />}
+    {indexedOutput && indexedOutput.sessionId === sessionId && !sessionPreview && <IndexedOutput key={indexedOutput.output.id} {...indexedOutput} cwd={view.cwd} sshHost={vscodeSSHHost} onClose={closeIndexedOutput} onError={failIndexedOutput} />}
     {modal?.kind === 'goal' && <GoalDialog initial={modal.initial} onClose={() => setModal(undefined)} onSubmit={objective => transact(() => { if (modal.sessionId !== sessionId) throw new Error('The conversation changed. Open the goal again.'); return changeGoal({action:'set', objective}); })} />}
     {modal?.kind === 'rename' && <TextDialog title="Rename chat" label="Name" initial={sessionTitle(modal.session)} onClose={() => setModal(undefined)} onSubmit={name => api('/api/rename', { path: modal.session.path, name })} />}
     {modal?.kind === 'folder' && metadata && <FolderDialog folder={modal.folder} onClose={() => setModal(undefined)} onSubmit={async name => {

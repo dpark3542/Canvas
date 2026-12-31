@@ -190,7 +190,7 @@ function imagePath(src: string | undefined) {
 // All Markdown inside a conversation inherits the same local-link resolution
 // scope, including progress prose and branch summaries. Embed images only
 // when the caller supplies an image session (the final user-facing reply).
-const LocalFileLinkScope = createContext<{ cwd: string; sshHost?: string } | undefined>(undefined);
+export const LocalFileLinkScope = createContext<{ cwd: string; sshHost?: string } | undefined>(undefined);
 const workspaceFileMarker = '#canvas-workspace-file-';
 const chatImageEndpoint = '/api/chat-image?';
 const pendingImageMarker = '/#canvas-image-pending';

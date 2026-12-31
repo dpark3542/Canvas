@@ -319,7 +319,7 @@ test('copy and edit actions share hover and focus visibility', async ({ page }) 
   }
 });
 
-test('outputs list includes renders automatically, newest first, and reopens from history', async ({ page }) => {
+test('outputs list includes new artifacts automatically, newest first, and reopens from the index', async ({ page }) => {
   await writeFile(join(fixture.cwd, 'output.png'), testPng);
   await connect(page);
   await createChat(page);
