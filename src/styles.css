@@ -345,6 +345,13 @@ pre, code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospac
 .markdown [data-streamdown="code-block-body"] span[style] { color: var(--sdm-c, inherit); }
 .markdown [data-streamdown="code-block-body"] code { display: block; font-size: inherit; }
 .markdown [data-streamdown="code-block-body"] code > span { display: block; }
+.markdown [data-streamdown="code-block-body"] code { counter-reset: line; }
+.markdown [data-streamdown="code-block-body"] code > span::before {
+  counter-increment: line; content: counter(line); display: inline-block;
+  width: 3ch; margin-right: 2ch; text-align: right; color: var(--muted);
+  opacity: .65; user-select: none;
+}
+::highlight(canvas-code-occurrences) { background: #dbeafe; }
 /* The stage is the sole owner of fitted diagram geometry. An SVG viewBox
    handles aspect ratio/centering; explicit user zoom and pan are relative
    to that fitted view, not the size of the inline thumbnail. */

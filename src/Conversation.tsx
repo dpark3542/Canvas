@@ -30,6 +30,7 @@ import { EmbeddedVideo, isWorkspaceVideoPath, WorkspaceVideo } from './Workspace
 import { Tikz } from './Tikz.tsx';
 import { JsxGraph } from './JsxGraph.tsx';
 import { MermaidDiagram } from './Mermaid.tsx';
+import { watchCodeOccurrences } from './code-occurrences.ts';
 
 const textPlugins = { code, math: createMathPlugin({ singleDollarTextMath: true }) };
 const plugins = { ...textPlugins, renderers: [{ language: 'mermaid', component: MermaidDiagram }, { language: 'tikz', component: Tikz }, { language: 'jsxgraph', component: JsxGraph }] };
@@ -290,6 +291,7 @@ function MarkdownPre(props: ComponentProps<typeof StreamdownPre>) {
     observer.observe(element, { childList: true });
     return () => observer.disconnect();
   }, []);
+  useEffect(() => box ? watchCodeOccurrences(box) : undefined, [box]);
   return <div ref={host} style={{ display: 'contents' }}>
     <StreamdownPre {...props} />
     {box && source !== undefined && createPortal(<CopyButton
@@ -346,7 +348,7 @@ export const Markdown = memo(function Markdown({ text, streaming = false, capabi
     },
   }), [capabilities, imageSession, eagerImages, fileCwd, vscodeSSHHost, streaming, text]);
   const imageScope = useMemo(() => ({ imageSession, eagerImages: eagerImages || streaming, streaming }), [imageSession, eagerImages, streaming]);
-  return <div><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} remarkPlugins={streaming && imageSession ? streamingRemark : standardRemark} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} codeBlockMaxHeight="var(--canvas-code-max-height, 400px)" lineNumbers={false} skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
+  return <div><ImageScope.Provider value={imageScope}><MarkdownRenderBoundary text={text}><Streamdown className="markdown" rehypePlugins={rehypePlugins} remarkPlugins={streaming && imageSession ? streamingRemark : standardRemark} components={components} plugins={diagrams ? plugins : textPlugins} shikiTheme={code.getThemes()} mode="streaming" isAnimating={streaming} controls={markdownControls} codeBlockMaxHeight="var(--canvas-code-max-height, 400px)" lineNumbers skipHtml>{source}</Streamdown></MarkdownRenderBoundary></ImageScope.Provider></div>;
 });
 export type RewriteRequest = { position: number; text: string };
 export type AnnotationEdit = { position: number; index: number };
