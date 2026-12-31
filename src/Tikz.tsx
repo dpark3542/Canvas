@@ -10,6 +10,7 @@ type Result = { code: string; image?: string; error?: string };
 
 export function Tikz({ code, isIncomplete }: CustomRendererProps) {
   const [result, setResult] = useState<Result>();
+  const [loadedImage, setLoadedImage] = useState<string>();
   useEffect(() => {
     if (isIncomplete) return;
     const controller = new AbortController();
@@ -37,9 +38,11 @@ export function Tikz({ code, isIncomplete }: CustomRendererProps) {
   const imageFailed = () => setResult(current => current === result ? { code, error: 'The browser could not decode the TikZ SVG.' } : current);
   return <figure className="tikz-diagram">
     <CopyButton text={code} label="Copy TikZ source" className="block-copy" disabled={isIncomplete} />
-    {ready && result.image
-      ? <img src={`data:image/svg+xml;base64,${result.image}`} alt="TikZ diagram" onError={imageFailed}
-          onLoad={event => { if (!event.currentTarget.naturalWidth || !event.currentTarget.naturalHeight) imageFailed(); }} />
-      : <pre>{ready && <span role="status">Couldn’t render TikZ. {result.error}{'\n'}</span>}<code>{code}</code></pre>}
+    {ready && result.error ? <pre><span role="status">Couldn’t render TikZ. {result.error}{'\n'}</span><code>{code}</code></pre> : <>
+      {ready && result.image && <img src={`data:image/svg+xml;base64,${result.image}`} alt="TikZ diagram" onError={imageFailed}
+        style={{ display: loadedImage === result.image ? undefined : 'none' }}
+        onLoad={event => { if (!event.currentTarget.naturalWidth || !event.currentTarget.naturalHeight) imageFailed(); else setLoadedImage(result.image); }} />}
+      {(!ready || !result.image || loadedImage !== result.image) && <div className="mermaid-loading" role="status" data-selection-ignore><span className="update-spinner" aria-hidden="true" />Loading diagram…</div>}
+    </>}
   </figure>;
 }

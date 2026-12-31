@@ -130,7 +130,8 @@ function InteractiveBoard({ spec, onError }: { spec: GraphSpec; onError: () => v
   }, [playing, step, spec]);
 
   return <>
-    <div className="jsxgraph-board" ref={container} role="group" aria-label="Interactive geometry" data-selection-ignore />
+    <div className="jsxgraph-board" ref={container} role="group" aria-label="Interactive geometry" data-selection-ignore style={{ visibility: ready ? 'visible' : 'hidden', position: ready ? undefined : 'absolute' }} />
+    {!ready && <div className="mermaid-loading" role="status" data-selection-ignore><span className="update-spinner" aria-hidden="true" />Loading diagram…</div>}
     {ready && values.size > 0 && <div className="jsxgraph-sliders" data-selection-ignore>
       {spec.elements.flatMap(e => e.type === 'slider' ? [
         <label key={e.id}>
@@ -170,6 +171,6 @@ function GraphBlock({ code }: { code: string }) {
 export function JsxGraph({ code, isIncomplete }: CustomRendererProps) {
   return <figure className="jsxgraph-diagram">
     <CopyButton text={code} label="Copy JSXGraph source" className="block-copy" disabled={isIncomplete} />
-    {isIncomplete ? <pre><code>{code}</code></pre> : <GraphBlock key={code} code={code} />}
+    {isIncomplete ? <div className="mermaid-loading" role="status" data-selection-ignore><span className="update-spinner" aria-hidden="true" />Loading diagram…</div> : <GraphBlock key={code} code={code} />}
   </figure>;
 }

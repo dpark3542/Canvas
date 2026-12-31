@@ -49,7 +49,7 @@ export function MermaidDiagram({ code, isIncomplete }: CustomRendererProps) {
   const [rendered, setRendered] = useState<Diagram>();
   const [failedCode, setFailedCode] = useState<string>();
   const [view, setView] = useState(fitted);
-  const diagram = rendered?.code === code ? rendered : undefined;
+  const diagram = !isIncomplete && rendered?.code === code ? rendered : undefined;
   useEffect(() => {
     if (isIncomplete) return;
     let current = true;
