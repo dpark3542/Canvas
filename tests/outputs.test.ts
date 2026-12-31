@@ -71,3 +71,19 @@ test('background assistant completion is persisted and API is authenticated and 
     assert.equal((await fetch(url, { headers })).status, 404);
   } finally { await app.close(); await fixture.close(); }
 });
+
+test('server shutdown waits for pending output writes', async () => {
+  const fixture = await createFixture();
+  const dataDir = join(fixture.root, 'ui');
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir, codex: fixture.codex });
+  try {
+    const output = extractOutputs('last-item', '```js\nlastOutput()\n```');
+    let written = false;
+    const pending = app.agent.outputs.add('session', output).then(result => { written = true; return result; });
+    await app.close();
+    assert.equal(written, true);
+    assert.equal(await pending, true);
+    const reopened = new OutputStore(join(dataDir, 'outputs'));
+    assert.deepEqual((await reopened.list('session')).map(item => item.label), ['lastOutput()']);
+  } finally { await fixture.close(); }
+});

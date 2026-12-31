@@ -3192,5 +3192,6 @@ export class Agent {
       await this.deleteExitSubmissions(run, run.queued);
       if (_reason !== 'auto-update' && run.activeTurnId) await this.interruptTurn(run, run.activeTurnId).catch(error => this.error(error));
     }));
+    await this.outputs.flush();
   }
 }
