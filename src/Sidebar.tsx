@@ -26,13 +26,14 @@ export function sessionTitle(session: Pick<SessionItem, 'name' | 'firstMessage'>
 type MenuTarget = { kind: 'session' | 'folder'; key: string } | { kind: 'tree' };
 type RowMenu = { trigger: HTMLElement; x: number; y: number } & MenuTarget;
 
-export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, updateAvailable, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, toolRendering, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
+export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHHost, autoUpdateAvailable, updateAvailable, sessionDiscovery, sessions, active, sessionId, loadHooks, changeHook, loadMcpServers, saveMcpIcon, toolRendering, working, wakePending, pending, usage, onNew, onResume, onRename, onArchiveChat, onUndoArchiveChat, onDeleteChat, onNewFolder, onRenameFolder, onChangeFolderDirectory, onEditFolderPrompt, onDeleteFolder, onSave, onClose }: {
   toolRendering?: ReactNode;
   loadMcpServers: (sessionId: string | undefined, signal?: AbortSignal) => Promise<{ servers: McpServerRow[] }>; saveMcpIcon: (server: string, src: string | null) => Promise<void>;
   sessionId?: string; loadHooks: () => Promise<HooksView>; changeHook: (action: HookAction, hook: CanvasHook, sessionId: string | null) => Promise<HooksView>;
   metadata: Metadata; homeDirectory: string; vscodeSSHHost: string; saveVSCodeSSHHost: (alias: string) => void; autoUpdateAvailable?: boolean; updateAvailable?: boolean; sessionDiscovery: SessionDiscoveryStatus; sessions: SessionItem[]; active?: string; working: Set<string>; wakePending: Set<string>; pending: boolean; usage?: UsageReadout;
   onNew: (folderId: string) => void; onResume: (path: string) => void; onRename: (session: SessionItem) => void;
   onArchiveChat: (session: SessionItem) => void;
+  onUndoArchiveChat: () => void;
   onDeleteChat: (session: SessionItem) => void; onDeleteFolder: (folder: Folder) => void;
   onNewFolder: () => void; onRenameFolder: (folder: Folder) => void; onEditFolderPrompt: (folder: Folder) => void; onChangeFolderDirectory: (folder: Folder, cwd: string) => Promise<unknown>; onSave: (value: Preferences) => void; onClose: () => void;
 }) {
@@ -247,7 +248,14 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
   }
   return <>
     <button className="sidebar-backdrop" aria-label="Close sidebar" tabIndex={-1} onClick={onClose} />
-    <aside className="sidebar" ref={sidebar}>
+    <aside className="sidebar" ref={sidebar} onKeyDown={event => {
+      const target = event.target;
+      if (event.defaultPrevented || event.repeat || pending || !metadata.archivedSessions?.length ||
+          event.key.toLowerCase() !== 'z' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey ||
+          (target instanceof HTMLElement && (target.isContentEditable || !!target.closest('input, textarea, select, dialog')))) return;
+      event.preventDefault();
+      onUndoArchiveChat();
+    }}>
       <div className="sidebar-header"><div className="sidebar-brand"><strong>Canvas</strong>{__CANVAS_BUILD_VERSION__ && <>{' '}<span className="sidebar-version">{__CANVAS_BUILD_VERSION__}</span></>}{updateAvailable && <span className="sidebar-update-available" role="status">Update available</span>}</div><button className="icon-button" aria-label="Collapse sidebar" title={`Toggle sidebar · ${shortcuts.sidebar.label}`} onClick={onClose}><Icon name="panel" /></button>
         {draggedFolder && <div className="folder-root-drop" data-drop-active={rootTarget || undefined} onDragOver={event => {
           if (pending || !event.dataTransfer.types.includes(folderDragType)) return;
@@ -304,7 +312,7 @@ export function Sidebar({ metadata, homeDirectory, vscodeSSHHost, saveVSCodeSSHH
         {menuTree && <button disabled={pending} onClick={() => { closeRowMenu(true); onNewFolder(); }}><Icon name="folder" size={16} />New folder</button>}
         {menuSession && <>
           <button onClick={() => { closeRowMenu(true); onRename(menuSession); }}><Icon name="edit" size={16} />Rename</button>
-          <button disabled={pending || working.has(menuSession.path)} title="Hide this chat in Canvas without deleting it" onClick={() => { closeRowMenu(); onArchiveChat(menuSession); }}><Icon name="archive" size={16} />Archive chat</button>
+          <button disabled={pending || working.has(menuSession.path)} title="Hide this chat in Canvas without deleting it" onClick={() => { closeRowMenu(); tree.current?.focus({ preventScroll: true }); onArchiveChat(menuSession); }}><Icon name="archive" size={16} />Archive chat</button>
           <button className="danger" disabled={pending || working.has(menuSession.path)} title="This may also delete spawned subagent chats" onClick={() => { closeRowMenu(); onDeleteChat(menuSession); }}><Icon name="trash" size={16} />Delete chat</button>
         </>}
         {menuFolder && <>

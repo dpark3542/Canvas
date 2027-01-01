@@ -99,6 +99,41 @@ test('archive hides the logical chat without changing either native version', as
   }
 });
 
+test('sidebar undo restores archived chats newest first without taking text undo', async ({ page }) => {
+  const fixture = await createFixture();
+  const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });
+  try {
+    const first = seedHistory(fixture.codex, fixture.cwd, 1).path;
+    const second = seedHistory(fixture.codex, fixture.cwd, 1).path;
+    await app.agent.rename(first, 'First archive');
+    await app.agent.rename(second, 'Second archive');
+    await page.goto(`${app.url}/#${app.token}`);
+    const firstRow = page.getByRole('button', { name: /^First archive Finished/ });
+    const secondRow = page.getByRole('button', { name: /^Second archive Finished/ });
+    for (const row of [firstRow, secondRow]) {
+      await expect(row).toBeVisible();
+      await row.click({ button: 'right' });
+      await page.getByRole('button', { name: 'Archive chat', exact: true }).click();
+      await expect(row).toHaveCount(0);
+    }
+    expect(app.metadata.get().archivedSessions).toEqual([first, second]);
+    await expect(page.getByRole('navigation', { name: 'Sessions' })).toBeFocused();
+    await page.keyboard.press('Control+z');
+    await expect(secondRow).toBeVisible();
+    await expect(firstRow).toHaveCount(0);
+    await page.keyboard.press('Meta+z');
+    await expect(firstRow).toBeVisible();
+    expect(app.metadata.get().archivedSessions).toEqual([]);
+
+    await firstRow.click({ button: 'right' });
+    await page.getByRole('button', { name: 'Archive chat', exact: true }).click();
+    await expect(firstRow).toHaveCount(0);
+    await page.getByRole('textbox', { name: 'Prompt', exact: true }).focus();
+    await page.keyboard.press('Control+z');
+    expect(app.metadata.get().archivedSessions).toEqual([first]);
+  } finally { await app.close(); await fixture.close(); }
+});
+
 test('deletes an edited chat and its hidden history from the sidebar', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, dataDir: join(fixture.root, 'ui'), codex: fixture.codex });

@@ -2442,6 +2442,19 @@ export class Agent {
     } finally { this.finishChange(); }
   }
 
+  async undoArchiveChat() {
+    if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
+    this.changing = true;
+    try {
+      const next = await this.sessions.metadata.update(value => ({
+        ...value,
+        archivedSessions: (value.archivedSessions ?? []).slice(0, -1),
+      }));
+      this.publish('metadata', next);
+      this.publish('sessions-changed', null);
+    } finally { this.finishChange(); }
+  }
+
   async deleteChat(path: string) {
     if (this.changing) throw new Conflict('Wait for the conversation change to finish.');
     this.changing = true;
