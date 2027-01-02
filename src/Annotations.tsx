@@ -422,7 +422,7 @@ export function Annotations({ root, annotations, focus, sentJump, historyStatus,
       <div className="annotation-editor-actions">
         <button type="button" disabled={busy} onClick={() => { closeEditor(); root.current?.focus({ preventScroll: true }); }}>Cancel</button>
         {draft.edit ? <button className="send" type="submit" aria-label="Send prompt" aria-busy={busy} title={`Send · ${shortcuts.send.label}`} disabled={busy || !comment.trim() || comment.trim() === draft.original}><Icon name="arrow" size={21} /></button>
-          : <button className="primary" disabled={!comment.trim()}>Add annotation</button>}
+          : <button className="send" type="submit" aria-label="Add annotation" title={`Add annotation · ${shortcuts.send.label}`} disabled={busy || !comment.trim()}><Icon name="arrow" size={21} /></button>}
       </div>
     </form>}
   </>;

@@ -44,8 +44,12 @@ test('creates and controls a native Codex goal from the composer', async ({ page
     await expect(card.getByRole('status')).toHaveText('Paused goal');
 
     await card.getByRole('button', { name:'Edit goal' }).click();
-    await page.getByRole('textbox', { name:'Objective' }).fill('Verify the build');
-    await page.getByRole('button', { name:'Save', exact:true }).click();
+    const objective = page.getByRole('textbox', { name:'Objective' });
+    await objective.fill('Verify the build');
+    await objective.press('Shift+Enter');
+    await expect(objective).toHaveValue('Verify the build\n');
+    await expect(page.getByRole('button', { name:'Save goal' })).toHaveClass('send');
+    await objective.press('Enter');
     await expect(card).toContainText('Verify the build');
     await expect(card.getByRole('status')).toHaveText('Paused goal');
 

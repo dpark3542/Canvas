@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { Markdown } from './Conversation.tsx';
 import { Icon } from './Icon.tsx';
+import { matches, shortcuts } from './shortcuts.ts';
 import { isNotePolishFailure, NOTE_LIMIT, normalizePolishedNote, type NotePolishFailure } from '../note-format.ts';
 
 const legacyKey = (sessionId: string) => `canvas.notes.${sessionId}`;
@@ -83,8 +84,7 @@ export function removeNote(sessionId: string) {
 }
 
 function plainEnter(event: KeyboardEvent<HTMLTextAreaElement>) {
-  return event.key === 'Enter' && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey
-    && !event.nativeEvent.isComposing && event.keyCode !== 229;
+  return matches(event.nativeEvent, 'send') && event.keyCode !== 229;
 }
 
 function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: boolean }) {
@@ -266,13 +266,13 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
                 finishEdit(event.currentTarget.closest('li')!);
               } else if (plainEnter(event)) {
                 event.preventDefault();
-                saveEdit(event.currentTarget.closest('li')!);
+                if (!event.repeat) saveEdit(event.currentTarget.closest('li')!);
               }
             }} />
           {editError && <span className="right-pane-status" role="alert">{editError}</span>}
           <div className="private-note-editor-actions">
             <button type="button" onClick={event => finishEdit(event.currentTarget.closest('li')!)}>Cancel</button>
-            <button className="private-notes-add" type="submit" disabled={!edit.text.trim()}>Save</button>
+            <button className="send" type="submit" aria-label="Save note" title={`Save note · ${shortcuts.send.label}`} disabled={!edit.text.trim()}><Icon name="arrow" size={21} /></button>
           </div>
         </form> : <>
         <div className="private-note-text"><Markdown text={note.text} diagrams={false} /></div>
@@ -298,9 +298,9 @@ function NoteEditor({ sessionId, autoPolish }: { sessionId: string; autoPolish: 
         onChange={event => saveDraft(event.currentTarget.value)} onKeyDown={event => {
           if (!plainEnter(event)) return;
           event.preventDefault();
-          submit();
+          if (!event.repeat) submit();
         }} />
-      <button className="private-notes-add" type="submit" disabled={!state.draft.trim()}>Add note</button>
+      <button className="send" type="submit" aria-label="Add note" title={`Add note · ${shortcuts.send.label}`} disabled={!state.draft.trim()}><Icon name="arrow" size={21} /></button>
     </form>
     {saveFailed && <p className="right-pane-status" role="alert">Couldn’t save notes.</p>}
   </>;

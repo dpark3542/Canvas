@@ -585,11 +585,9 @@ dialog[open]::backdrop, .sidebar-backdrop, .details-backdrop { animation: backdr
 .private-notes-edit:hover { color: var(--text); }
 .private-notes-list > .private-note-editing { padding: 8px; }
 .private-note-editor-actions { display: flex; justify-content: flex-end; align-items: center; gap: 5px; margin-top: 6px; }
-.private-note-editor-actions button { padding: 5px 8px; font-size: 12px; }
+.private-note-editor-actions button:not(.send) { padding: 5px 8px; font-size: 12px; }
 .private-notes-delete:hover { color: var(--error); }
 .private-notes-form { display: grid; justify-items: end; gap: 5px; }
-.private-notes-add { background: var(--button); color: var(--button-text); padding: 5px 8px; font-size: 12px; }
-.private-notes-add:hover, .private-notes-add:disabled { background: var(--button); opacity: 1; }
 .private-notes-undo { color: var(--muted); padding: 3px 5px; font-size: 12px; }
 
 .update-screen { position: fixed; inset: 0; z-index: 2147483647; background: rgb(62 62 66 / 81%); color: #090909; display: grid; place-items: center; font-size: 18px; font-weight: 600; outline: none; touch-action: none; user-select: none; }

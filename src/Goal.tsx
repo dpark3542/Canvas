@@ -4,6 +4,7 @@ import { Dialog } from './Dialog.tsx';
 import { Icon } from './Icon.tsx';
 import { formatDuration } from './duration.ts';
 import { StatusBadge } from './StatusBadge.tsx';
+import { matches, shortcuts } from './shortcuts.ts';
 import { ComposerStatusDetails, ComposerStatusRow } from './ComposerStatus.tsx';
 
 const statusLabels: Record<GoalStatus, string> = {
@@ -39,12 +40,16 @@ export function GoalDialog({ initial, onClose, onSubmit }: { initial?: string; o
   const [error, setError] = useState('');
   return <Dialog title={initial === undefined ? 'Set goal' : 'Edit goal'} onClose={() => { if (!saving) onClose(); }}>
     <form onSubmit={event => {
-      event.preventDefault(); setSaving(true); setError('');
+      event.preventDefault(); if (saving || !objective.trim()) return; setSaving(true); setError('');
       void onSubmit(objective.trim()).then(onClose, error => setError(error.message)).finally(() => setSaving(false));
     }}>
-      <label>Objective<textarea data-dialog-autofocus required rows={5} maxLength={goalObjectiveLimit} value={objective} onChange={event => setObjective(event.target.value)} disabled={saving} placeholder="What should Codex accomplish?" /></label>
+      <label>Objective<textarea data-dialog-autofocus required rows={5} maxLength={goalObjectiveLimit} value={objective} onChange={event => setObjective(event.target.value)} onKeyDown={event => {
+        if (matches(event.nativeEvent, 'send') && event.keyCode !== 229) {
+          event.preventDefault(); if (!event.repeat && !saving && objective.trim()) event.currentTarget.form?.requestSubmit();
+        }
+      }} disabled={saving} placeholder="What should Codex accomplish?" /></label>
       {error && <p className="dialog-error" role="alert">{error}</p>}
-      <div className="dialog-actions"><button type="button" disabled={saving} onClick={onClose}>Cancel</button><button className="primary" disabled={saving || !objective.trim()}>{initial === undefined ? 'Set goal' : 'Save'}</button></div>
+      <div className="dialog-actions"><button type="button" disabled={saving} onClick={onClose}>Cancel</button><button className="send" type="submit" aria-label={initial === undefined ? "Set goal" : "Save goal"} title={`${initial === undefined ? "Set goal" : "Save goal"} · ${shortcuts.send.label}`} disabled={saving || !objective.trim()}><Icon name="arrow" size={21} /></button></div>
     </form>
   </Dialog>;
 }
