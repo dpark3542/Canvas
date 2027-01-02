@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@astral-sh/ruff-wasm-web": "0.17.8",
-    "@dpark3542/smart-select": "git+https://github.com/dpark3542/smart-select.git#c9986b5537ed84317f4d27230b347eacde4a1cce",
+    "@dpark3542/smart-select": "git+https://github.com/dpark3542/smart-select.git#421238d25252921ce374194d84489f560d49c373",
     "@streamdown/code": "2.0.1",
     "@streamdown/math": "1.0.4",
     "@streamdown/mermaid": "1.0.4",
