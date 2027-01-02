@@ -1,5 +1,6 @@
 # Canvas
 
+- Prioritize responsiveness during use over startup latency. Prefer doing initialization and loading at startup when that avoids delays during later interactions; a slower startup is an acceptable tradeoff for a faster in-the-moment experience.
 - Never install anything globally. npm dependencies belong in this project's `node_modules`; Python, if needed, must use a project-local venv. Browser downloads belong in `.cache/`.
 - Canvas is an interaction layer for Codex app-server, not a new agent harness. Delegate agent behavior and native session storage to Codex.
 - Prefer native browser/Node APIs and simple, focused changes. No database, state library, component framework, or speculative abstractions.
