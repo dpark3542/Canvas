@@ -132,7 +132,7 @@ export function Composer({ draft, update, busy, pending, sendBlocked, connected,
   useEffect(() => { if (draft.annotations.length > previousNotes.current) textarea.current?.focus(); previousNotes.current = draft.annotations.length; }, [draft.annotations.length]);
   const currentModel = model;
   const choices = currentModel && !models.some(m => m.id === currentModel.id && m.provider === currentModel.provider) ? [currentModel, ...models] : models;
-  const sendModel = busy && state?.nextModelSelected ? state.activeModel : currentModel;
+  const sendModel = currentModel;
   const imageUnsupported = !!(draft.images.length && sendModel?.input && !sendModel.input.includes('image'));
   const hasContent = !!(draft.text.trim() || draft.annotations.length || draft.images.length);
   const canSend = hasContent && !sendBlocked && !reading && !restoring && !imageUnsupported && connected;
@@ -228,8 +228,8 @@ export function Composer({ draft, update, busy, pending, sendBlocked, connected,
         {reading && <span className="attachment-status" role="status">Reading images…</span>}
         <div className="model-controls">
           {!!state?.pendingMessageCount && <span className="queue-status" role="status" title="Codex will apply follow-up messages after the current turn">{state.pendingMessageCount} follow-up{state.pendingMessageCount === 1 ? '' : 's'}</span>}
-          {currentModel ? <span className="select-control"><select aria-label="Model" title={busy ? "Model for the next new turn" : "Codex model"} disabled={pending || !connected} value={JSON.stringify([currentModel.provider, currentModel.id])} onChange={event => { const [provider, modelId] = JSON.parse(event.target.value); onCommand({ type: 'set_model', provider, modelId }); }}>{[...new Set(choices.map(m => m.provider))].map(provider => <optgroup label={provider} key={provider}>{choices.filter(m => m.provider === provider).map(m => <option key={m.id} value={JSON.stringify([m.provider, m.id])}>{m.name || m.id}</option>)}</optgroup>)}</select><Icon name="chevron" size={12} /></span> : null}
-          {levels.length > 1 && <span className="select-control"><select aria-label="Thinking level" title={busy ? "Thinking level for the next new turn" : "Thinking level"} disabled={pending || !connected} value={thinkingLevel} onChange={event => onCommand({ type: 'set_thinking_level', level: event.target.value as SessionState['thinkingLevel'] })}>{levels.map(level => <option key={level} value={level}>{thinkingLabel(level)}</option>)}</select><Icon name="chevron" size={12} /></span>}
+          {currentModel ? <span className="select-control"><select aria-label="Model" title="Codex model" disabled={pending || !connected} value={JSON.stringify([currentModel.provider, currentModel.id])} onChange={event => { const [provider, modelId] = JSON.parse(event.target.value); onCommand({ type: 'set_model', provider, modelId }); }}>{[...new Set(choices.map(m => m.provider))].map(provider => <optgroup label={provider} key={provider}>{choices.filter(m => m.provider === provider).map(m => <option key={m.id} value={JSON.stringify([m.provider, m.id])}>{m.name || m.id}</option>)}</optgroup>)}</select><Icon name="chevron" size={12} /></span> : null}
+          {levels.length > 1 && <span className="select-control"><select aria-label="Thinking level" title="Thinking level" disabled={pending || !connected} value={thinkingLevel} onChange={event => onCommand({ type: 'set_thinking_level', level: event.target.value as SessionState['thinkingLevel'] })}>{levels.map(level => <option key={level} value={level}>{thinkingLabel(level)}</option>)}</select><Icon name="chevron" size={12} /></span>}
           {onReviewLevel && <span className={`select-control review-select${reviewLevel ? ' review-selected' : ''}`}><select aria-label="Review thinking level"
             disabled={pending || !connected} value={shownReviewLevel ?? ''}
             onChange={event => {

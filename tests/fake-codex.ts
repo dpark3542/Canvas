@@ -37,10 +37,14 @@ export class FakeCodex implements CodexRpc {
   private readonly goals = new Map<string, ThreadGoal>();
   private readonly planEnabled = new Set<string>();
   private readonly incrementalSummaries = new Set<string>();
+  private readonly stepModelSwitching = new Set<string>();
   private readonly held = new Map<string, Held>();
   private readonly detached = new Set<string>();
   private readonly releaseRequested = new Set<string>();
   readonly requests: Array<{ method: string; params: unknown }> = [];
+  readonly steeredSettings: Array<{ model?: string; effort?: string }> = [];
+  rejectTurnSettings = false;
+  private readonly turnSettings = new Map<string, { model?: string; effort?: string }>();
   mcpServerStatuses: unknown[] = [];
   omitEmptyThreadsFromList = false;
   readonly backgroundRequests: Array<{ method: string; params: unknown }> = [];
@@ -188,6 +192,7 @@ export class FakeCodex implements CodexRpc {
         if (typeof params.developerInstructions === 'string') this.configuredInstructions.set(thread.id, params.developerInstructions);
         if (config['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         if (config['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
+        if (config['features.step_model_switching'] === true) this.stepModelSwitching.add(thread.id);
         this.emit('thread/started', { thread: this.publicThread(thread) });
         return this.response(thread) as T;
       }
@@ -215,6 +220,7 @@ export class FakeCodex implements CodexRpc {
         if (typeof params.developerInstructions === 'string') this.configuredInstructions.set(thread.id, params.developerInstructions);
         if (record(params.config)['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         if (record(params.config)['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
+        if (record(params.config)['features.step_model_switching'] === true) this.stepModelSwitching.add(thread.id);
         if (this.updateTimestampOnResume) thread.recencyAt = thread.updatedAt = this.now();
         return this.response(thread, params.excludeTurns === true) as T;
       }
@@ -295,6 +301,7 @@ export class FakeCodex implements CodexRpc {
         if (typeof params.developerInstructions === 'string') this.configuredInstructions.set(thread.id, params.developerInstructions);
         if (config['tools.update_plan.enabled'] === true) this.planEnabled.add(thread.id);
         if (config['features.concurrent_reasoning_summaries'] === false) this.incrementalSummaries.add(thread.id);
+        if (config['features.step_model_switching'] === true) this.stepModelSwitching.add(thread.id);
         const goal = this.goals.get(source.id);
         if (goal && params.deferGoalContinuation === true) this.goals.set(thread.id, { ...copy(goal), threadId: thread.id });
         this.emit('thread/started', { thread: this.publicThread(thread), threadId: thread.id });
@@ -383,10 +390,22 @@ export class FakeCodex implements CodexRpc {
         } else setTimeout(() => this.begin(thread, turn, input, clientId), 0);
         return { turn: copy(turn) } as T;
       }
+      case 'turn/settings/update': {
+        const thread = this.requireThread(params);
+        if (!this.stepModelSwitching.has(thread.id)) throw new Error('turn settings updates require the step_model_switching feature');
+        const turn = thread.turns.find(value => value.id === params.turnId && value.status === 'inProgress');
+        if (!turn || this.rejectTurnSettings) return { status: 'targetUnavailable' } as T;
+        this.turnSettings.set(turn.id, {
+          model: typeof params.model === 'string' ? params.model : turn.model,
+          effort: typeof params.effort === 'string' ? params.effort : turn.reasoningEffort,
+        });
+        return { status: 'applied' } as T;
+      }
       case 'turn/steer': {
         const thread = this.requireThread(params);
         const turn = thread.turns.find(value => value.id === params.expectedTurnId && value.status === 'inProgress');
         if (!turn) throw new Error('Expected active test turn.');
+        this.steeredSettings.push(copy(this.turnSettings.get(turn.id) ?? { model: turn.model, effort: turn.reasoningEffort }));
         const input = Array.isArray(params.input) ? copy(params.input) : [];
         const clientId = typeof params.clientUserMessageId === 'string' ? params.clientUserMessageId : this.id('client');
         if (inputText(input) === 'steer to a separate reply') {

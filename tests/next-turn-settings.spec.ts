@@ -4,7 +4,7 @@ import { createCanvasServer } from '../server/index.ts';
 import { newUnsortedChat } from './browser-helpers.ts';
 import { createFixture } from './fixture.ts';
 
-test('changing model and thinking while busy affects the next new turn, not steer or the native queue', async ({ page }) => {
+test('changing model and thinking while busy applies them when steering and to later turns', async ({ page }) => {
   const fixture = await createFixture();
   const app = await createCanvasServer({ port: 0, cwd: fixture.cwd, homeDirectory: fixture.cwd, dataDir: join(fixture.root, 'ui'), dev: true, codex: fixture.codex });
   try {
@@ -34,20 +34,22 @@ test('changing model and thinking while busy affects the next new turn, not stee
     await prompt.fill('Keep steering the running turn');
     await page.getByRole('button', { name: 'Steer response' }).click();
     await expect(page.getByText('Keep steering the running turn', { exact: true })).toBeVisible();
+    expect(fixture.codex.steeredSettings.at(-1)).toEqual({ model: 'fixture-text', effort: 'low' });
+    expect(fixture.requests.filter(request => request.method === 'thread/settings/update')).toHaveLength(before + 1);
     const steer = fixture.requests.find(request => request.method === 'turn/steer')!.params as Record<string, unknown>;
     expect(steer.model).toBeUndefined();
     expect(steer.effort).toBeUndefined();
     fixture.releaseThoughts();
     await expect(page.getByText('Fixture reply: Native queued before the next manual turn', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Send prompt' })).toBeVisible();
-    expect(await settings()).toEqual([['fixture', 'medium'], ['fixture', 'medium']]);
+    expect(await settings()).toEqual([['fixture', 'medium'], ['fixture-text', 'low']]);
     await expect(model).toHaveValue(JSON.stringify(['openai', 'fixture-text']));
     await expect(effort).toHaveValue('low');
 
     await prompt.fill('Start with my next-turn choices');
     await page.getByRole('button', { name: 'Send prompt' }).click();
     await expect(page.getByText('Fixture reply: Start with my next-turn choices', { exact: true })).toBeVisible();
-    expect(await settings()).toEqual([['fixture', 'medium'], ['fixture', 'medium'], ['fixture-text', 'low']]);
+    expect(await settings()).toEqual([['fixture', 'medium'], ['fixture-text', 'low'], ['fixture-text', 'low']]);
     expect(fixture.requests.filter(request => request.method === 'thread/queue/add')).toHaveLength(1);
     expect(fixture.requests.filter(request => request.method === 'thread/queue/start')).toHaveLength(0);
   } finally { fixture.releaseThoughts(); await app.close(); await fixture.close(); }

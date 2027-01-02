@@ -32,7 +32,7 @@ import { notificationPreview } from './notification-preview.ts';
 // Codex 0.179 uses sequential-cutoff delivery by default: it drops summary
 // deltas and forwards a section only when the provider reports it complete.
 // Canvas needs the ordinary incremental summary stream for its live titles.
-const progressToolConfig = { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto', 'features.concurrent_reasoning_summaries': false };
+const progressToolConfig = { 'tools.update_plan.enabled': true, model_reasoning_summary: 'auto', 'features.concurrent_reasoning_summaries': false, 'features.step_model_switching': true };
 
 // Keep protocol payloads deliberately structural. Codex app-server evolves rapidly;
 // Canvas only reads fields it displays and leaves unknown fields owned by Codex.
@@ -1639,8 +1639,26 @@ export class Agent {
       try {
         if (busy) {
           if (!run.activeTurnId) throw new Conflict('Codex has not reported the active turn yet. Try again in a moment.');
-          const response = await admit<{ turnId?: string }>('turn/steer', { threadId: run.thread.id, expectedTurnId: run.activeTurnId, input: value.input, clientUserMessageId });
+          const turnId = run.activeTurnId;
+          const next = this.nextTurnSettings.get(run.key);
+          if (next) {
+            // Keep the selected settings for future turns as well as the next
+            // model step of this turn. Do not admit the message if Codex can
+            // no longer apply the active-turn update.
+            await this.codex.request('thread/settings/update', { threadId: run.thread.id,
+              ...(next.model ? { model: next.model.id } : {}), ...(next.effort ? { effort: next.effort } : {}) });
+            const result = await this.codex.request<{ status: string }>('turn/settings/update', { threadId: run.thread.id, turnId,
+              ...(next.model ? { model: next.model.id } : {}), ...(next.effort ? { effort: next.effort } : {}) });
+            if (result.status !== 'applied') throw new Conflict('The active turn ended before the selected settings could be applied. Send the message again.');
+          }
+          const response = await admit<{ turnId?: string }>('turn/steer', { threadId: run.thread.id, expectedTurnId: turnId, input: value.input, clientUserMessageId });
           run.activeTurnId = response.turnId ?? run.activeTurnId;
+          if (next) {
+            if (next.model) { run.modelId = next.model.id; run.provider = next.model.provider; }
+            if (next.effort) run.effort = next.effort;
+            if (this.nextTurnSettings.get(run.key) === next) this.nextTurnSettings.delete(run.key);
+            this.refreshState(run);
+          }
           // This starts a visible work segment, not a new Codex turn. Prefer
           // an exact native echo already buffered during admission.
           const echo = deferred.find(event => event.method === 'item/started' && nativeItem(event.params.item)?.clientId === clientUserMessageId);
@@ -1792,7 +1810,7 @@ export class Agent {
     if (!run || run.disposed) throw new Conflict('Codex is not running. Resume or create a conversation.');
     if (run.key !== sessionId) throw new Conflict('The active conversation changed in another tab. Please try again.');
     if (command.type === 'prompt') {
-      const model = (!run.view.transcript.busy && !run.queued.length && this.nextTurnSettings.get(run.key)?.model) || this.modelFor(run);
+      const model = (command.streamingBehavior !== 'followUp' && (run.view.transcript.busy || !run.queued.length) && this.nextTurnSettings.get(run.key)?.model) || this.modelFor(run);
       if (command.images?.length && model?.input && !model.input.includes('image')) throw new Conflict('This model does not accept images. Choose an image-capable model first.');
       if (this.submitting.has(run)) throw new Conflict('A prompt is already being submitted.');
       if (command.streamingBehavior !== 'followUp') this.reviewInputChanged(run);
