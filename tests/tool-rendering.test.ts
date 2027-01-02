@@ -31,6 +31,31 @@ test('file management commands use folder icons and preserve raw commands', () =
   }
 });
 
+test('PowerShell file-management cmdlets and aliases use folder presentations', () => {
+  for (const [tool, command, label, hint] of [
+    ['commandExecution', 'Move-Item -Path "old name.txt" -Destination new.txt', 'Moved', 'old name.txt → new.txt'],
+    ['powershell', 'mv old.txt new.txt', 'Moved', 'old.txt → new.txt'],
+    ['commandExecution', 'pwsh -Command "mv -Force old.txt new.txt"', 'Moved', 'old.txt → new.txt'],
+    ['powershell', 'Copy-Item -Recurse src backup', 'Copied', 'src → backup'],
+    ['powershell', 'cpi -LiteralPath src -Destination backup -Force', 'Copied', 'src → backup'],
+    ['powershell', 'Remove-Item -Recurse -Force old', 'Removed', 'old'],
+    ['powershell', 'del file.txt', 'Removed', 'file.txt'],
+    ['powershell', 'Rename-Item -Path old.txt -NewName new.txt', 'Renamed', 'old.txt → new.txt'],
+    ['powershell', 'ni -ItemType File -Path notes.md', 'Created file', 'notes.md'],
+    ['powershell', 'New-Item src -ItemType Directory', 'Created directory', 'src'],
+    ['powershell', 'mkdir src', 'Created directory', 'src'],
+    ['powershell', 'md C:\\code\\src -Force', 'Created directory', 'C:\\code\\src'],
+  ]) {
+    const v = toolPresentation(tool, {command}, 'complete');
+    assert.deepEqual([v.icon, v.label, v.hint, v.target], ['folder', label, hint, command], command);
+  }
+  assert.equal(toolPresentation('powershell', {command:'Remove-Item old'}, 'running').label, 'Removing');
+  assert.equal(toolPresentation('powershell', {command:'Rename-Item a b'}, 'error').label, 'Rename failed:');
+  for (const command of ['Remove-Item -WhatIf old', 'New-Item -ItemType SymbolicLink link', 'Move-Item $source dest', 'Copy-Item a,b dest', 'New-Item -Path src -Name app -ItemType File', 'Move-Item -Path a -NewName b']) {
+    assert.equal(toolPresentation('powershell', {command}, 'complete').hint, command);
+  }
+});
+
 test('count and package utilities use Starlark semantic labels and keep original payloads', () => {
   for (const [command, icon, label, hint] of [
     ['wc -l src/app.ts', 'file', 'Counted lines in', 'src/app.ts'],
