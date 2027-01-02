@@ -47,3 +47,21 @@ test('runtime terminates a stalled worker and leaves the caller on fallback',asy
     assert.equal(runtime.lookup(script,context),undefined);
   }finally{runtime.dispose();}
 });
+
+test('startup prepares the worker before the first tool presentation', async () => {
+  const fake = new FakeWorker();
+  let created = 0;
+  const runtime = new ToolScriptRuntime(() => { created++; return fake as unknown as Worker; });
+  try {
+    const warming = runtime.warm();
+    assert.equal(created, 1);
+    fake.deliver({ ready: true });
+    await warming;
+    runtime.lookup(script, context);
+    await microtasks();
+    assert.equal(created, 1);
+    assert.equal(fake.sent.length, 1);
+    fake.deliver({ requestId: fake.sent[0].requestId, value: { headline: 'Ran Git' } });
+    assert.equal(runtime.lookup(script, context)?.headline, 'Ran Git');
+  } finally { runtime.dispose(); }
+});

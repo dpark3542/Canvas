@@ -22,7 +22,7 @@ import { searchAll, previewSearchMessage } from './search.ts';
 import { suggestDirectories } from './directory-suggestions.ts';
 import { NOTE_LIMIT } from '../note-format.ts';
 import { BackgroundFailure } from './background.ts';
-import { isTikzPicture, renderTikz, tikzSourceLimit } from './tikz.ts';
+import { isTikzPicture, TikzRenderer, tikzSourceLimit } from './tikz.ts';
 import { isMainModule } from './entrypoint.ts';
 
 const root = resolve(dirnameOf(import.meta.url), '..');
@@ -142,6 +142,8 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
   sessions.watch(items => publish('sessions', items));
   sessions.watchStatus(status => publish('session-discovery', status));
   sessions.discoverInBackground();
+  const tikzRenderer = new TikzRenderer();
+  await tikzRenderer.warm();
   const token = supervisor?.launchToken ?? randomBytes(32).toString('hex');
   let writes = 0, draining = false, updateStopping = false, preparingUpdate = false;
   let toolRenderingClosing = false;
@@ -432,7 +434,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
           res.once('close', abort);
           if (res.destroyed) abort();
           try {
-            const result = await renderTikz(source, controller.signal);
+            const result = await tikzRenderer.render(source, controller.signal);
             if (res.destroyed) return;
             return 'image' in result ? json(res, 200, result) : json(res, result.status, { error: result.error });
           } finally { res.off('close', abort); }
@@ -620,6 +622,7 @@ export async function createCanvasServer(options: { port?: number; cwd?: string;
       // This process is shutting down; do not wait for the browser to close it.
       server.closeAllConnections();
       sessions.close();
+      await tikzRenderer.close();
       await agent.stop(reason);
       await codex.close();
       await metadata.flush();

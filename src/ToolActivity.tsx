@@ -345,7 +345,7 @@ function ToolDetailCard({ command, args, raw, execution, state, busy, source, ed
 }
 
 /** Tick only a live sleep; derive the displayed countdown from native time. */
-const toolScriptRuntime = new ToolScriptRuntime();
+export const toolScriptRuntime = new ToolScriptRuntime();
 export function useLiveToolPresentation(name: string, args: unknown, state: ToolState, rules: readonly LoadedToolScript[], server?: string, execution?: ToolExecution) {
   useSyncExternalStore(toolScriptRuntime.subscribe,toolScriptRuntime.snapshot);
   const [, tick] = useState(0);

@@ -8,6 +8,7 @@ const EXECUTION_MS=150, STARTUP_MS=8_000;
 export class ToolScriptRuntime {
   private worker?:Worker;
   private ready=false;
+  private warmResolve?:()=>void;
   private stopped=false;
   private active?:Active;
   private timer?:ReturnType<typeof setTimeout>;
@@ -41,14 +42,19 @@ export class ToolScriptRuntime {
   private clearTimer(){if(this.timer!==undefined)clearTimeout(this.timer);this.timer=undefined;}
   private stopWorker(){
     this.clearTimer();this.worker?.terminate();this.worker=undefined;this.ready=false;
+    this.warmResolve?.();this.warmResolve=undefined;
   }
   private failActive(){
     const active=this.active;this.active=undefined;this.stopWorker();
     if(active)this.publish(active.key,undefined);
     this.pump();
   }
-  private pump(){
-    if(this.stopped || this.active || !this.queue.size)return;
+  warm():Promise<void>{
+    if(this.ready || this.stopped)return Promise.resolve();
+    return new Promise(resolve=>{this.warmResolve=resolve;this.pump(true);if(!this.worker){this.warmResolve=undefined;resolve();}});
+  }
+  private pump(warming=false){
+    if(this.stopped || this.active || (!warming && !this.queue.size))return;
     if(!this.worker){
       let worker:Worker;
       try{worker=this.createWorker();}catch{
@@ -67,7 +73,7 @@ export class ToolScriptRuntime {
       worker.onerror=fail;worker.onmessageerror=fail;
       worker.onmessage=({data})=>{
         if(this.worker!==worker)return;
-        if(data?.ready===true && !this.ready){this.clearTimer();this.ready=true;this.pump();return;}
+        if(data?.ready===true && !this.ready){this.clearTimer();this.ready=true;this.warmResolve?.();this.warmResolve=undefined;this.pump();return;}
         const active=this.active;if(!active || data?.requestId!==active.requestId)return;
         this.clearTimer();this.active=undefined;
         let value:ToolScriptPresentation|undefined;
@@ -78,7 +84,7 @@ export class ToolScriptRuntime {
       this.timer=setTimeout(fail,STARTUP_MS);
       return;
     }
-    if(!this.ready)return;
+    if(!this.ready || !this.queue.size)return;
     const entry=this.queue.values().next().value!;
     this.queue.delete(entry.key);
     const requestId=++this.lastId;

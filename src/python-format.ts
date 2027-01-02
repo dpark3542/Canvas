@@ -18,9 +18,7 @@ export function formatPythonSource(source: string, formatter: Pick<Workspace, 'f
 
 let formatterPromise: Promise<Workspace> | undefined;
 
-function loadFormatter(): Promise<Workspace> {
-  // Ship the formatter with Canvas but don't load the WASM while opening a
-  // chat, rendering tool rows or viewing any other kind of command.
+export function loadPythonFormatter(): Promise<Workspace> {
   formatterPromise ??= Promise.all([
     import('@astral-sh/ruff-wasm-web'),
     import('@astral-sh/ruff-wasm-web/ruff_wasm_bg.wasm?url'),
@@ -37,7 +35,7 @@ function loadFormatter(): Promise<Workspace> {
 export async function prettyPython(source: string): Promise<string> {
   if (!source || source.length > maxSourceLength) return source;
   try {
-    return formatPythonSource(source, await loadFormatter());
+    return formatPythonSource(source, await loadPythonFormatter());
   } catch {
     return source;
   }
