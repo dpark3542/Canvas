@@ -17,6 +17,15 @@ function expansions(text: string, cursor: number, context = {}) {
   }
   assert.fail('Expansion did not terminate.');
 }
+test('nested C++ template declarations expand through balanced type levels', () => {
+  const text = '// before\nvoid solve(istream& in, ostream& out) {\n  deque<pair<long long, long long>> q;\n}\n// after';
+  assert.deepEqual(expansions(text, text.indexOf('long')), [
+    'long', 'long long', 'long long, long long', 'pair<long long, long long>',
+    'deque<pair<long long, long long>>', 'deque<pair<long long, long long>> q;',
+    '{\n  deque<pair<long long, long long>> q;\n}',
+    'void solve(istream& in, ostream& out) {\n  deque<pair<long long, long long>> q;\n}', text,
+  ]);
+});
 test('word → sentence → paragraph → message, with strict containment', () => {
   const text = 'First sentence. Second sentence.\n\nLast paragraph.';
   assert.deepEqual(expansions(text, 8), ['sentence', 'First sentence.', 'First sentence. Second sentence.', text]);

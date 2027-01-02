@@ -9,6 +9,28 @@ test('rejects legacy declarative rules and duplicate identities', () => {
   assert.throws(()=>validateToolScriptRegistrations([{id:'x',match:'shell',target:'rg',script:'rg.star'}, {id:'y',match:'shell',target:'RG.exe',script:'rg.star'}]));
 });
 
+test('file management commands use folder icons and preserve raw commands', () => {
+  for (const [command, label, hint] of [
+    ['mv old.txt new.txt', 'Moved', 'old.txt → new.txt'],
+    ['cp -r src backup', 'Copied', 'src → backup'],
+    ['mkdir -p src/components', 'Created directory', 'src/components'],
+    ['touch notes.md', 'Touched', 'notes.md'],
+    ['rm -r old', 'Removed', 'old'],
+    ['rm -rf old', 'Removed', 'old'],
+    ['rmdir empty', 'Removed directory', 'empty'],
+    ['ln -s target link', 'Created symbolic link', 'target → link'],
+    ['mv -- -old new', 'Moved', '-old → new'],
+  ]) {
+    const view = toolPresentation('commandExecution', {command}, 'complete');
+    assert.deepEqual([view.icon, view.label, view.hint, view.target], ['folder', label, hint, command]);
+  }
+  assert.equal(toolPresentation('bash', {command:'mv a b'}, 'running').label, 'Moving');
+  assert.equal(toolPresentation('bash', {command:'rm a'}, 'error').label, 'Removal failed:');
+  for (const command of ['mv --help', 'touch -t 202001010000 a', 'cp --target-directory dir a']) {
+    assert.equal(toolPresentation('bash', {command}, 'complete').hint, command);
+  }
+});
+
 test('count and package utilities use Starlark semantic labels and keep original payloads', () => {
   for (const [command, icon, label, hint] of [
     ['wc -l src/app.ts', 'file', 'Counted lines in', 'src/app.ts'],
